@@ -43,6 +43,7 @@ import {
   rentRefundExpense,
   rentRefundsToRecord,
   moveRoomAvailability,
+  MOVE_LEASE_CHANGED_MESSAGE,
   unrecordedRentRefunds,
   type Allocation,
   type DepositSettlement,
@@ -744,9 +745,16 @@ export function useLeaseActions() {
       // the dialog's check (moveRoomAvailability) again on fresh rows: another phone may have booked or filled the room
       // since the screen was read, and the database guard does not check room moves (SPEC 2b.9, 7.7). A booking that
       // starts after the lease's last billed night does not block (SPEC 7.32).
+      // The moving lease is read fresh too: its last billed night (or Rencana keluar) decides whether a later booking
+      // fits, and another phone may have extended it, checked it out or moved it since the dialog was opened.
+      const fresh = await repo.get('leases', lease.id)
+      if (!fresh || fresh.status !== 'active' || fresh.room_id !== lease.room_id) {
+        await invalidate('leases', 'rooms')
+        throw new Error(MOVE_LEASE_CHANGED_MESSAGE)
+      }
       const target = (await repo.get('rooms', toRoom.id)) ?? toRoom
       const targetLeases = await repo.list('leases', { where: { room_id: toRoom.id } })
-      const availability = moveRoomAvailability(target, targetLeases, lease, dateISO, todayISO())
+      const availability = moveRoomAvailability(target, targetLeases, fresh, dateISO, todayISO())
       if (availability !== 'kosong') {
         await invalidate('leases', 'rooms')
         throw new Error(`Kamar ${toRoom.name} sudah tidak kosong (${ROOM_AVAILABILITY_LABEL[availability]}). Datanya baru saja berubah di HP lain: muat ulang lalu pilih kamar lain.`)
@@ -755,7 +763,7 @@ export function useLeaseActions() {
         room_id: toRoom.id,
         // only sent when it changes: staff may move rooms but the database refuses any price change by them
         ...(priceChanged ? { price_per_period: newPrice } : {}),
-        notes: appendMoveNote(lease.notes, fromRoom?.name ?? '?', toRoom.name, dateISO),
+        notes: appendMoveNote(fresh.notes, fromRoom?.name ?? '?', toRoom.name, dateISO),
       })
       await invalidate('leases')
     }

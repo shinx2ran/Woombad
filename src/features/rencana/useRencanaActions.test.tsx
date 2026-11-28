@@ -19,6 +19,7 @@ vi.mock('../../hooks/useTable', () => ({ useInvalidate: () => invalidate }))
 
 import { useRencanaActions, WAITLIST_CHANGED_MESSAGE, WAITLIST_DELETE_STAFF_MESSAGE, type BookStayInput } from './useRencanaActions'
 import { useLeaseActions } from '../leases/useLeaseActions'
+import { MOVE_LEASE_CHANGED_MESSAGE } from '../leases/leaseUtils'
 
 const TODAY = '2026-11-01'
 let repo: OrgRepo
@@ -342,6 +343,28 @@ describe('Pindah kamar into a room booked meanwhile (SPEC 2b.9, 7.7, 7.32)', () 
     // the database guard (mirrored by LocalRepo) still keeps Budi's nights: an extension up to 7 Nov is fine, into 8 Nov is not
     await repo.update('leases', sari.id, { end_date: '2026-11-07' })
     await expect(repo.update('leases', sari.id, { end_date: '2026-11-08' })).rejects.toThrow(LEASE_OVERLAP_MESSAGE)
+  })
+
+  it('the moving lease is read fresh: one extended, checked out or moved on another phone is not moved on old numbers', async () => {
+    const r2 = await repo.insert('rooms', { id: 'R2', property_id: 'P1', name: 'B1', floor: '1', price_daily: 100_000, price_weekly: 600_000, price_monthly: null, status: 'active', notes: null })
+    const sari = await bookedBy('Sari', '2026-10-29', '2026-11-04')
+    await bookedBy('Budi', '2026-11-08', '2026-11-09', 'R2')
+    const leaseActions = renderHook(() => useLeaseActions()).result.current
+    // another phone extends Sari to last night 11 Nov (her own room is free, so the guard lets it): Budi's nights would clash
+    await repo.update('leases', sari.id, { end_date: '2026-11-11' })
+    await expect(leaseActions.moveRoom(sari, room, r2, null, TODAY)).rejects.toThrow('Kamar B1 sudah tidak kosong (Dipesan).')
+    expect((await repo.get('leases', sari.id))!.room_id).toBe('R1')
+    // a note added meanwhile is kept under the move line
+    await repo.update('leases', sari.id, { end_date: '2026-11-04', notes: 'Titip kunci di pos' })
+    // checked out on another phone: nothing to move
+    await repo.update('leases', sari.id, { status: 'ended', checkout_date: TODAY })
+    await expect(leaseActions.moveRoom(sari, room, r2, null, TODAY)).rejects.toThrow(MOVE_LEASE_CHANGED_MESSAGE)
+    expect(invalidate).toHaveBeenCalledWith('leases', 'rooms')
+    await repo.update('leases', sari.id, { status: 'active', checkout_date: null })
+    await leaseActions.moveRoom(sari, room, r2, null, TODAY)
+    expect((await repo.get('leases', sari.id))!).toMatchObject({ room_id: 'R2', notes: 'Titip kunci di pos\nPindah dari A3 ke B1 pada 2026-11-01' })
+    // already moved: the dialog's copy still says A3
+    await expect(leaseActions.moveRoom(sari, room, r2, null, TODAY)).rejects.toThrow(MOVE_LEASE_CHANGED_MESSAGE)
   })
 
   it('a booking that starts on the lease\'s last night, or today, still refuses the move', async () => {

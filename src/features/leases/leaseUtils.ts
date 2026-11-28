@@ -24,7 +24,7 @@ import {
 import { reminderText } from '../../domain/messages'
 import { addDaysISO, daysBetween, periodEnd, periodsToCover } from '../../domain/period'
 import { plateMatches } from '../../domain/plate'
-import { compareRoomNames, isCancelledWithoutStay, isLeaseActiveOn, isLeaseReservedOn, leaseOverlaps, nextReservation } from '../../domain/occupancy'
+import { compareRoomNames, isCancelledWithoutStay, isLeaseActiveOn, isLeaseReservedOn, leaseOverlaps, nextReservation, plannedCheckoutOf } from '../../domain/occupancy'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, lastNightISO, todayISO } from '../../lib/format'
 
 // ---------- billing state presentation ----------
@@ -841,9 +841,16 @@ export function roomAvailability(
   return 'kosong'
 }
 
-/** The last night a moving lease still holds: its billed-through night, or the move day once that has passed. */
-export function moveStayEnd(lease: Pick<Lease, 'end_date'>, dateISO: string): string {
-  return lease.end_date >= dateISO ? lease.end_date : dateISO
+/**
+ * The last night a moving lease still holds: its billed-through night, the night before a later Rencana keluar (SPEC
+ * 7.8: the tenant said he stays until then, and setPlannedCheckout would refuse that plan in a room booked before it),
+ * or the move day once both have passed.
+ */
+export function moveStayEnd(lease: Pick<Lease, 'end_date' | 'status' | 'planned_checkout_date'>, dateISO: string): string {
+  const planned = plannedCheckoutOf(lease)
+  const plannedLastNight = planned ? lastNightISO(planned) : null
+  const held = plannedLastNight !== null && plannedLastNight > lease.end_date ? plannedLastNight : lease.end_date
+  return held >= dateISO ? held : dateISO
 }
 
 /**
@@ -853,18 +860,39 @@ export function moveStayEnd(lease: Pick<Lease, 'end_date'>, dateISO: string): st
  * into the booking is refused by the database guard (leases_overlap_guard). Without a valid move date nothing is let
  * around a booking. One function for the dialog and for the fresh check right before saving, so they cannot differ.
  */
-export function moveRoomAvailability(room: Room, leases: Lease[], lease: Pick<Lease, 'id' | 'end_date'>, dateISO: string, today: string): RoomAvailability {
+export function moveRoomAvailability(
+  room: Room,
+  leases: Lease[],
+  lease: Pick<Lease, 'id' | 'end_date' | 'status' | 'planned_checkout_date'>,
+  dateISO: string,
+  today: string,
+): RoomAvailability {
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(dateISO)
   return roomAvailability(room, leases, dateISO, moveStayEnd(lease, dateISO), lease.id, valid ? today : undefined)
 }
 
 /**
- * The booking a moved lease has to leave the room for (SPEC 7.32): the lease that holds the room's next night after the
- * later of the move day and today (nextReservation); null when the room is not booked.
+ * The booking named in the Pindah kamar list for a target room (SPEC 7.32), by what moveRoomAvailability said:
+ *  - 'kosong': the booking the moved lease has to leave the room for, i.e. the lease that holds the room's next night
+ *    after the later of the move day and today (nextReservation);
+ *  - 'dipesan': the booking that refuses the move, i.e. the earliest active lease of the room that starts after the move
+ *    day (for a back-dated move that can be a guest who has arrived since);
+ *  - anything else, or no valid move date: none.
  */
-export function moveNextBooking(leases: readonly Lease[], roomId: string, dateISO: string, today: string): Lease | null {
-  return nextReservation(leases, roomId, dateISO > today ? dateISO : today)
+export function moveNextBooking(leases: readonly Lease[], roomId: string, dateISO: string, today: string, availability: RoomAvailability): Lease | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return null
+  if (availability === 'kosong') return nextReservation(leases, roomId, dateISO > today ? dateISO : today)
+  if (availability !== 'dipesan') return null
+  let first: Lease | null = null
+  for (const l of leases) {
+    if (l.room_id !== roomId || l.status !== 'active' || l.start_date.slice(0, 10) <= dateISO) continue
+    if (!first || l.start_date < first.start_date) first = l
+  }
+  return first
 }
+
+/** moveRoom: the lease was checked out, cancelled or moved on another device since the dialog read it. */
+export const MOVE_LEASE_CHANGED_MESSAGE = 'Sewa ini baru saja diubah dari perangkat lain (check-out, batal atau sudah pindah kamar). Muat ulang, lalu periksa lagi.'
 
 /** 'D10 (Lt. 1) · Kosong s/d 10 Des' / '· Dipesan mulai 10 Des' / '· Terisi': a target room in the Pindah kamar list. */
 export function moveRoomOptionLabel(room: Pick<Room, 'name' | 'floor'>, availability: RoomAvailability, booking: Pick<Lease, 'start_date'> | null): string {
