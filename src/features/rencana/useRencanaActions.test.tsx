@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, renderHook } from '@testing-library/react'
 import type { Lease, MemberRole, OrgInsert, Room } from '../../types/db'
 import { LocalRepo, emptyLocalDb } from '../../lib/repo/localRepo'
-import { bindOrg, type OrgRepo } from '../../lib/repo/types'
+import { LEASE_OVERLAP_MESSAGE, bindOrg, type OrgRepo } from '../../lib/repo/types'
 import { roomDisplayState } from '../properties/roomUtils'
 import { buildBoard } from '../quick/boardModel'
 import { QuickCheckInError } from '../quick/quickCheckIn'
@@ -306,12 +306,13 @@ describe('daftar tunggu', () => {
   })
 })
 
-describe('Pindah kamar into a room booked meanwhile (SPEC 2b.9, 7.7)', () => {
+describe('Pindah kamar into a room booked meanwhile (SPEC 2b.9, 7.7, 7.32)', () => {
   it('is refused on fresh rows with the reason, and works once the room is free again', async () => {
     const r2 = await repo.insert('rooms', { id: 'R2', property_id: 'P1', name: 'B1', floor: '1', price_daily: 100_000, price_weekly: 600_000, price_monthly: null, status: 'active', notes: null })
     const sari = await bookedBy('Sari', '2026-10-29', '2026-11-04')
-    // the dialog (stale screen) still lists B1 as Kosong; another phone books it meanwhile
-    const budi = await bookedBy('Budi', '2026-11-08', '2026-11-09', 'R2')
+    // the dialog (stale screen) still lists B1 as Kosong; another phone books it meanwhile for 3-5 Nov, nights Sari
+    // still holds (her last night is 4 Nov)
+    const budi = await bookedBy('Budi', '2026-11-03', '2026-11-05', 'R2')
     const leaseActions = renderHook(() => useLeaseActions()).result.current
     await expect(leaseActions.moveRoom(sari, room, r2, null, TODAY)).rejects.toThrow(
       'Kamar B1 sudah tidak kosong (Dipesan). Datanya baru saja berubah di HP lain: muat ulang lalu pilih kamar lain.',
@@ -326,6 +327,34 @@ describe('Pindah kamar into a room booked meanwhile (SPEC 2b.9, 7.7)', () => {
     await repo.update('rooms', 'R2', { status: 'active' })
     await leaseActions.moveRoom(sari, room, r2, null, TODAY)
     expect((await repo.get('leases', sari.id))!).toMatchObject({ room_id: 'R2', notes: 'Pindah dari A3 ke B1 pada 2026-11-01' })
+  })
+
+  // SPEC 7.32 (the owner's case: David, weekly to 3 Dec, into D10 booked from 10 Dec)
+  it('a room booked for after the lease\'s last night is free to move into; the booked nights stay refused for an extension', async () => {
+    const r2 = await repo.insert('rooms', { id: 'R2', property_id: 'P1', name: 'B1', floor: '1', price_daily: 100_000, price_weekly: 600_000, price_monthly: null, status: 'active', notes: null })
+    const sari = await bookedBy('Sari', '2026-10-29', '2026-11-04')
+    // Budi arrives 8 Nov: Sari's last night is 4 Nov, so B1 is hers until then
+    await bookedBy('Budi', '2026-11-08', '2026-11-09', 'R2')
+    const leaseActions = renderHook(() => useLeaseActions()).result.current
+    await leaseActions.moveRoom(sari, room, r2, null, TODAY)
+    const moved = (await repo.get('leases', sari.id))!
+    expect(moved).toMatchObject({ room_id: 'R2', end_date: '2026-11-04', notes: 'Pindah dari A3 ke B1 pada 2026-11-01' })
+    // the database guard (mirrored by LocalRepo) still keeps Budi's nights: an extension up to 7 Nov is fine, into 8 Nov is not
+    await repo.update('leases', sari.id, { end_date: '2026-11-07' })
+    await expect(repo.update('leases', sari.id, { end_date: '2026-11-08' })).rejects.toThrow(LEASE_OVERLAP_MESSAGE)
+  })
+
+  it('a booking that starts on the lease\'s last night, or today, still refuses the move', async () => {
+    const r2 = await repo.insert('rooms', { id: 'R2', property_id: 'P1', name: 'B1', floor: '1', price_daily: 100_000, price_weekly: 600_000, price_monthly: null, status: 'active', notes: null })
+    const sari = await bookedBy('Sari', '2026-10-29', '2026-11-04')
+    const leaseActions = renderHook(() => useLeaseActions()).result.current
+    const onLastNight = await bookedBy('Budi', '2026-11-04', '2026-11-05', 'R2')
+    await expect(leaseActions.moveRoom(sari, room, r2, null, TODAY)).rejects.toThrow('Kamar B1 sudah tidak kosong (Dipesan).')
+    await repo.update('leases', onLastNight.id, { status: 'cancelled', end_date: onLastNight.start_date })
+    // a guest booked from today is the room's tenant today (SPEC 7.18)
+    await bookedBy('Cici', TODAY, '2026-11-02', 'R2')
+    await expect(leaseActions.moveRoom(sari, room, r2, null, TODAY)).rejects.toThrow('Kamar B1 sudah tidak kosong (Terisi).')
+    expect((await repo.get('leases', sari.id))!.room_id).toBe('R1')
   })
 })
 

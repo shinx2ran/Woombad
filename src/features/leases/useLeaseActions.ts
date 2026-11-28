@@ -42,7 +42,7 @@ import {
   plannedCheckoutHeldNights,
   rentRefundExpense,
   rentRefundsToRecord,
-  roomAvailability,
+  moveRoomAvailability,
   unrecordedRentRefunds,
   type Allocation,
   type DepositSettlement,
@@ -741,11 +741,12 @@ export function useLeaseActions() {
     async function moveRoom(lease: Lease, fromRoom: Room | undefined, toRoom: Room, newPrice: number | null, dateISO: string): Promise<void> {
       const priceChanged = newPrice !== null && newPrice !== lease.price_per_period
       if (priceChanged && !canEditLeaseTerms) throw new Error(STAFF_TERMS_ERROR)
-      // the dialog's check (roomAvailability) again on fresh rows: another phone may have booked or filled the room since
-      // the screen was read, and the database guard does not check room moves (SPEC 2b.9, 7.7)
+      // the dialog's check (moveRoomAvailability) again on fresh rows: another phone may have booked or filled the room
+      // since the screen was read, and the database guard does not check room moves (SPEC 2b.9, 7.7). A booking that
+      // starts after the lease's last billed night does not block (SPEC 7.32).
       const target = (await repo.get('rooms', toRoom.id)) ?? toRoom
       const targetLeases = await repo.list('leases', { where: { room_id: toRoom.id } })
-      const availability = roomAvailability(target, targetLeases, dateISO, lease.end_date >= dateISO ? lease.end_date : dateISO, lease.id)
+      const availability = moveRoomAvailability(target, targetLeases, lease, dateISO, todayISO())
       if (availability !== 'kosong') {
         await invalidate('leases', 'rooms')
         throw new Error(`Kamar ${toRoom.name} sudah tidak kosong (${ROOM_AVAILABILITY_LABEL[availability]}). Datanya baru saja berubah di HP lain: muat ulang lalu pilih kamar lain.`)

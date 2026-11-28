@@ -12,11 +12,15 @@ import {
   cancelledLeaseEndDate,
   futureInvoicesAtCheckout,
   openInvoicesSorted,
+  moveBookingNote,
+  moveNextBooking,
+  moveRoomAvailability,
+  moveRoomOptionLabel,
   roomAvailability,
   roomPriceFor,
   unrecordedRentRefunds,
   validateSettlement,
-  ROOM_AVAILABILITY_LABEL,
+  MOVE_ROOM_HINT,
   type DepositSettlement,
   type RentRefund,
 } from './leaseUtils'
@@ -448,16 +452,22 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const stayEnd = lease.end_date >= date ? lease.end_date : date
+  const today = todayISO()
   const candidates = useMemo(
     () =>
       rooms
         .filter((r) => r.property_id === lease.property_id && r.id !== lease.room_id)
-        // a new lease (another kind of stay) has its own length, checked by the Sewa baru form: here the room only has to
-        // be free on the move day (SPEC 7.20: a later booking does not block it)
-        .map((r) => ({ room: r, availability: changesType ? roomAvailability(r, leases, date, date, lease.id, todayISO()) : roomAvailability(r, leases, date, stayEnd, lease.id) }))
+        .map((r) => ({
+          room: r,
+          // a new lease (another kind of stay) has its own length, checked by the Sewa baru form: here the room only has
+          // to be free on the move day. An ordinary move needs it free to the lease's last billed night. Either way a
+          // booking that starts later does not block (SPEC 7.20, 7.32).
+          availability: changesType ? roomAvailability(r, leases, date, date, lease.id, today) : moveRoomAvailability(r, leases, lease, date, today),
+          /** the booked guest this lease would have to leave the room for (SPEC 7.32) */
+          booking: moveNextBooking(leases, r.id, date, today),
+        }))
         .sort((a, b) => a.room.name.localeCompare(b.room.name, undefined, { numeric: true })),
-    [rooms, leases, lease, date, stayEnd, changesType],
+    [rooms, leases, lease, date, today, changesType],
   )
   const target = candidates.find((c) => c.room.id === roomId)
   // SPEC 7.24: nights already paid in the old stay that the move leaves unused
@@ -517,8 +527,9 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
     })
   }
   const canChange = Boolean(date) && Boolean(target) && target?.availability === 'kosong'
-  // "Pakai dulu" moves THIS lease into the room first, under the ordinary move rule (a later booking refuses it)
-  const canUseFirst = canChange && target !== undefined && roomAvailability(target.room, leases, date, stayEnd, lease.id) === 'kosong'
+  // "Pakai dulu" moves THIS lease into the room first, under the ordinary move rule (a booking that starts before the
+  // lease's last billed night refuses it)
+  const canUseFirst = canChange && target !== undefined && moveRoomAvailability(target.room, leases, lease, date, today) === 'kosong'
 
   return (
     <Modal
@@ -581,11 +592,16 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
           required
           options={candidates.map((c) => ({
             value: c.room.id,
-            label: `${c.room.name}${c.room.floor ? ` (Lt. ${c.room.floor})` : ''} · ${ROOM_AVAILABILITY_LABEL[c.availability]}`,
+            label: moveRoomOptionLabel(c.room, c.availability, c.booking),
             disabled: c.availability !== 'kosong',
           }))}
-          hint={candidates.length === 0 ? 'Tidak ada kamar lain di kos ini.' : 'Hanya kamar kosong tanpa jadwal bentrok yang bisa dipilih.'}
+          hint={candidates.length === 0 ? 'Tidak ada kamar lain di kos ini.' : MOVE_ROOM_HINT}
         />
+        {target && target.availability === 'kosong' && target.booking && !changesType && (
+          <p className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900" data-testid="move-booking-note">
+            {moveBookingNote(target.room.name, target.booking)}
+          </p>
+        )}
         {target && !changesType && !actions.canEditLeaseTerms && (
           <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
             Harga sewa tetap {formatRupiah(lease.price_per_period)} / {PERIOD_UNIT_LABEL[lease.period_type]}. Hanya pemilik/admin yang dapat mengubah harga sewa.
@@ -625,7 +641,12 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
               Sewa {PERIOD_TYPE_LABEL[newType].toLowerCase()} mulai {formatDate(date)}; tagihan pertamanya dipotong {formatRupiah(unused.amount)}.
             </p>
             {!canChange && <p className="text-xs font-medium">Pilih kamar tujuan dulu.</p>}
-            {canChange && !canUseFirst && <p className="text-xs font-medium">Kamar ini sudah dipesan sesudahnya, jadi "Pakai dulu" tidak bisa: pakai "Potong dari harga", atau pilih kamar lain.</p>}
+            {canChange && !canUseFirst && (
+              <p className="text-xs font-medium">
+                Kamar ini dipesan{target?.booking ? ` mulai ${formatDate(target.booking.start_date, 'd MMM')}` : ''} sebelum sewa lama selesai, jadi "Pakai dulu" tidak bisa: pakai "Potong dari harga", atau pilih
+                kamar lain.
+              </p>
+            )}
           </div>
         )}
       </div>

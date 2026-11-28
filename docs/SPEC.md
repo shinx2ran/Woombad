@@ -83,7 +83,7 @@ Postgres tidak bisa menjaga aturan berikut; UI wajib:
 6. **Pembayaran** rent selalu `invoice_id` terisi; deposit/other selalu `invoice_id = null` (DB: `(kind = 'rent') = (invoice_id is not null)`). `property_id` pembayaran = `property_id` tagihan/sewa.
 7. **Kelebihan bayar**: `validateRentPayment` menolak jumlah > sisa. Form menawarkan: "Catat kelebihan Rp X sebagai Pemasukan Lain" (payment `other`, `lease_id`) atau "Jadikan diskon tagihan berikutnya" (isi `discount_amount` pada draft tagihan berikutnya lewat catatan sewa). **Kekurangan yang disepakati** ("kurang 50 ribu, anggap lunas"): tambahkan `discount_amount` sebesar selisih lalu status menjadi paid.
 8. **Double-booking**: saat membuat/mengubah sewa, tolak kamar yang punya sewa non-cancelled yang tumpang tindih dengan `[start_date, end_date]` (`leaseOverlaps`). Kamar dengan sewa aktif berawal di masa depan ditampilkan **Dipesan**. Sejak 7.7 database juga menjaganya (trigger `leases_overlap_guard`, dua HP sekaligus): sewa aktif baru dan perpanjangan ditolak bila mengambil malam **mulai hari ini (WIB)** yang sudah dipegang sewa lain di kamar itu ('Kamar sudah terisi atau dipesan pada tanggal itu.'); riwayat, pindah kamar, koreksi tanggal mulai, checkout dan pembatalan tidak diperiksa (lihat 7.7).
-9. **Pindah kamar** dalam kos yang sama: ubah `room_id` (+ `price_per_period` bila beda) pada sewa aktif dan tambahkan catatan otomatis "Pindah dari A1 ke B2 pada <tanggal>" di `leases.notes`; pindah antar kos = checkout + sewa baru. Cek double-booking berlaku (aturan dialog `roomAvailability`, diulang pada data segar tepat sebelum disimpan sejak 7.7: kamar yang baru dipesan/diisi dari HP lain ditolak dengan alasannya).
+9. **Pindah kamar** dalam kos yang sama: ubah `room_id` (+ `price_per_period` bila beda) pada sewa aktif dan tambahkan catatan otomatis "Pindah dari A1 ke B2 pada <tanggal>" di `leases.notes`; pindah antar kos = checkout + sewa baru. Cek double-booking berlaku (aturan dialog `moveRoomAvailability`, diulang pada data segar tepat sebelum disimpan sejak 7.7: kamar yang baru dipesan/diisi dari HP lain ditolak dengan alasannya). Sejak 7.32 kamar yang dipesan untuk nanti boleh dituju selama sewa ini selesai sebelum tamu pemesan datang.
 10. **Perpanjangan**: jumlah periode (`quantity`) yang menentukan `end_date` (`end_date = period_end` tagihan terakhir). Jika pengguna memasukkan tanggal akhir, tampilkan jumlah periode hasil `periodsToCover` dan tanggal akhir hasil perhitungan, minta konfirmasi bila berbeda. Pro-rata ("tambah 2 minggu saja" pada sewa bulanan) memakai `periodEnd` + `baseAmount` pada `InvoiceDraftInput`.
 11. **Nomor tagihan**: `nextInvoiceSequence` dari seluruh tagihan org (termasuk void). Pada error unik (dua perangkat bersamaan), ulangi dengan nomor berikutnya.
 12. **Jatuh tempo**: `due_date = period_start`; status `overdue` baru setelah `graceDays` (default 3) lewat; dashboard tidak menampilkan sewa yang sama dua kali (due/overdue vs akan berakhir).
@@ -1231,7 +1231,8 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   pertama pesanan tetap "Dipesan", dengan alasan bertanggal: "Kamar 10A dipesan mulai 15 Nov 2026: check-out paling lambat
   15 Nov 2026. Kurangi lamanya, atau pilih kamar lain." Sewa aktif lain yang belum di-check-out tetap memegang kamar (celah di
   antara dua pesanan baru terbuka setelah tamu pertama dicatat check-out). **Pindah kamar** (2b.9, `LifecycleModals`,
-  `useLeaseActions.moveRoom`) tetap memakai aturan lama (`fixedEnd` mati): penyewa yang pindah biasanya terus memperpanjang.
+  `useLeaseActions.moveRoom`) awalnya tetap memakai aturan lama (`fixedEnd` mati, dengan alasan penyewa yang pindah biasanya
+  terus memperpanjang); pemilik memintanya diubah, lihat **7.32**.
 - `nextReservation(leases, roomId, date)` (`src/domain/occupancy.ts`): sewa yang memegang malam berikutnya kamar itu sesudah
   tanggal: dari sewa yang mulai sesudah tanggal itu dan memegang minimal satu malam (pesanan aktif, atau pesanan yang sudah
   di-check-out lebih dulu tetapi masih memegang malam sampai checkout-nya, seperti trigger menghitungnya), yang mulai paling
@@ -1302,7 +1303,8 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 - Checkout tidak mengembalikan sewa lunas di muka secara otomatis (hanya catatan), jadi potongan tidak terhitung dua kali.
 - **Dari review**: nilai sisa hanya dari **sewa** (`base_amount − discount_amount`; add-on, denda dan biaya lain tidak dikembalikan);
   hanya rangkaian malam terbayar yang **tidak terputus** sejak tanggal pindah yang dihitung (celah tagihan belum lunas memutusnya);
-  "Pakai dulu" nonaktif dengan alasannya bila kamar tujuan sudah dipesan sesudahnya (pindah biasa menolaknya); setelah checkout,
+  "Pakai dulu" nonaktif dengan alasannya bila pesanan kamar tujuan mulai sebelum sewa lama selesai (aturan pindah biasa, 7.32;
+  sebelum 7.32: bila kamar itu dipesan kapan pun sesudahnya); setelah checkout,
   sisa dihitung ulang untuk tanggal checkout yang benar-benar dipakai (bila diubah di lembar checkout), jadi tidak ada malam yang
   dibayar atau dipotong dua kali; lembar checkout menulis langkahnya ("Langkah 2 dari 3 …" / "… jangan dicatat lagi sebagai
   Pengembalian Sewa"); membatalkan checkout setelah "Pakai dulu" memberi tahu apa yang belum; potongan yang melebihi tagihan
@@ -1459,3 +1461,33 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   membatalkan atau menghapusnya tetap hanya pemilik/admin. Database live: kolom ditambah (tanpa DROP) setelah disetujui pemilik;
   sebelum itu menyimpan biaya menampilkan "Biaya tambahan belum bisa disimpan: database server belum diperbarui…".
 
+### 7.32 Pindah kamar ke kamar yang kosong sekarang tetapi dipesan nanti
+- **Permintaan pemilik** (28 Nov 2026, tangkapan layar dialog Pindah kamar): David (mingguan di B3, check-out 3 Des) mau pindah
+  ke D10. D10 kosong dan baru dipesan mulai 10 Des, tetapi daftar Kamar tujuan menulis "D10 · Dipesan" dan tidak bisa dipilih:
+  "seharusnya masih bisa pindah ke 10D karena status 10D kosong".
+- **Penyebab**: 7.20 membuka kamar yang dipesan nanti untuk Check-in cepat dan Sewa baru, tetapi Pindah kamar sengaja dibiarkan
+  memakai aturan lama (pesanan kapan pun sesudahnya = "Dipesan").
+- **Aturan baru** (`moveRoomAvailability(room, leases, lease, tanggalPindah, hariIni)`, `src/features/leases/leaseUtils.ts`,
+  dipakai dialog dan pemeriksaan data segar `useLeaseActions.moveRoom`, jadi keduanya tidak bisa berbeda): kamar tujuan harus
+  kosong dari tanggal pindah sampai **malam terakhir yang sudah ditagih** sewa itu (`moveStayEnd` = `end_date`, atau tanggal
+  pindah bila `end_date` sudah lewat). Pesanan yang mulai **sesudah** malam itu **dan sesudah hari ini** tidak menghalangi
+  (aturan 7.20). Pesanan yang mulai pada malam yang masih dipegang sewa ini tetap "Dipesan"; tamu yang mulai hari ini = "Terisi"
+  (7.18); kamar perbaikan dan bentrok jadwal tetap ditolak; tanpa tanggal pindah yang sah aturan lama berlaku.
+- **Yang tetap menjaga pesanan**: trigger `leases_overlap_guard` (7.7) menolak perpanjangan/tagihan berikutnya yang mengambil
+  malam tamu pemesan ("Kamar sudah terisi atau dipesan pada tanggal itu."). Jadi penyewa yang dipindahkan harus check-out atau
+  dipindahkan lagi paling lambat di hari tamu pemesan datang; untuk penyewa bulanan itu berarti tagihan bulan berikutnya ditolak
+  bila melewati tanggal itu (pakai Periode khusus sampai tanggal itu, atau pindahkan lagi).
+- **Dialog Pindah kamar**: pilihan kamar menulis "D10 (Lt. 1) · Kosong s/d 10 Des" (bisa dipilih) atau "· Dipesan mulai 1 Des"
+  (pesanan mulai sebelum sewa ini selesai; `moveRoomOptionLabel`, pesanan = `moveNextBooking` = `nextReservation` sesudah
+  tanggal pindah/hari ini). Setelah kamar seperti itu dipilih (pindah biasa): kotak ungu "Kamar D10 dipesan mulai 10 Des 2026:
+  sewa ini bisa di sini sampai check-out paling lambat 10 Des. Perpanjangan atau tagihan yang melewati tanggal itu ditolak."
+  (`moveBookingNote`, `data-testid="move-booking-note"`). Petunjuk di bawah daftar: "Hanya kamar kosong yang bisa dipilih. Kamar
+  yang dipesan untuk nanti tetap bisa dipakai sampai tamunya datang." Ganti jenis sewa (7.22) sudah memakai aturan 7.20 dan
+  kini memakai label yang sama; catatannya diserahkan ke Sewa baru. "Pakai dulu" (7.24) ikut aturan baru.
+- **Papan kamar** sesudah pindah: kamar terisi dengan garis ungu "ada pesanan berikutnya" (7.23), tanpa perubahan kode.
+- **Data live**: sewa David dipindahkan ke D10 pada 28 Nov 2026 atas permintaan pemilik (satu baris `leases`: `room_id` dan
+  catatan "Pindah dari B3 ke D10 pada 2026-11-28"; harga mingguan kedua kamar sama, tagihan dan pembayaran tidak disentuh).
+- **Uji**: `leaseUtils.test.ts` (`moveRoomAvailability`: kasus David/D10, pesanan di malam terakhir, sewa lewat masa tagih,
+  tamu mulai hari ini, perbaikan, tanpa tanggal), `moveRoomBooked.test.tsx` (label, catatan, simpan, ganti jenis sewa),
+  `useRencanaActions.test.tsx` (data segar: ditolak / lolos, lalu perpanjangan ke malam pemesan ditolak penjaga),
+  `e2e/pindah-dipesan.spec.ts` (HP 360 px: dipesan 14 Nov ditolak, dipesan 20 Nov bisa, papan menandai pesanan berikutnya).

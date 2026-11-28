@@ -23,6 +23,11 @@ import {
   parseLeaseSort,
   proRataSuggestion,
   remainingDays,
+  moveBookingNote,
+  moveNextBooking,
+  moveRoomAvailability,
+  moveRoomOptionLabel,
+  moveStayEnd,
   roomAvailability,
   roomPriceFor,
   sortLeaseItems,
@@ -378,7 +383,7 @@ describe('roomAvailability', () => {
     expect(roomAvailability(room, [booking], '2026-11-10', '2026-12-09', undefined, TODAY)).toBe('dipesan')
     // after the booking (a stay from its last night on) is not this rule's: the guest is there that day
     expect(roomAvailability(room, [booking], '2026-11-16', '2026-11-20', undefined, TODAY)).toBe('terisi')
-    // a room move (no fixed end: the tenant stays on and extends) keeps any later booking as dipesan
+    // without today (no fixed end known) any later booking keeps the room dipesan
     expect(roomAvailability(room, [booking], '2026-11-10', '2026-11-14')).toBe('dipesan')
     // two bookings: the stay must end before the earlier one
     const later: Lease = { ...booking, id: 'B2', start_date: '2026-11-25', end_date: '2026-11-26' }
@@ -407,6 +412,64 @@ describe('roomAvailability', () => {
     const booked: Lease = { ...occupying, id: 'B15', start_date: '2026-11-15', end_date: '2026-11-16' }
     expect(roomAvailability(room, [booked], '', '', undefined, '2026-11-10')).toBe('dipesan')
     expect(roomAvailability(room, [{ ...occupying, start_date: '2026-10-01', end_date: '2026-10-31' }], '', '', undefined, '2026-11-10')).toBe('dipesan')
+  })
+
+  // SPEC 7.32: Pindah kamar follows the 7.20 rule (the owner's case: David, weekly 26 Nov - last night 2 Dec, moves on
+  // 28 Nov into D10, which is empty and booked from 10 Dec)
+  describe('moveRoomAvailability', () => {
+    const TODAY = '2026-11-28'
+    const d10: Room = { ...room, id: 'D10', name: 'D10', floor: '1' }
+    const david: Lease = { ...occupying, id: 'DAVID', room_id: 'B3', period_type: 'weekly', start_date: '2026-11-26', end_date: '2026-12-02' }
+    const yosaphat: Lease = { ...occupying, id: 'YOS', room_id: 'D10', period_type: 'monthly', start_date: '2026-12-10', end_date: '2027-01-09' }
+
+    it('a room booked for after the lease\'s last night is kosong, labelled with the day it has to be left', () => {
+      expect(moveStayEnd(david, '2026-11-28')).toBe('2026-12-02')
+      expect(moveRoomAvailability(d10, [david, yosaphat], david, '2026-11-28', TODAY)).toBe('kosong')
+      const booking = moveNextBooking([david, yosaphat], 'D10', '2026-11-28', TODAY)
+      expect(booking?.id).toBe('YOS')
+      expect(moveRoomOptionLabel(d10, 'kosong', booking)).toBe('D10 (Lt. 1) · Kosong s/d 10 Des')
+      expect(moveBookingNote('D10', booking!)).toBe(
+        'Kamar D10 dipesan mulai 10 Des 2026: sewa ini bisa di sini sampai check-out paling lambat 10 Des. Perpanjangan atau tagihan yang melewati tanggal itu ditolak.',
+      )
+    })
+
+    it('a booking that starts on or before the lease\'s last night is dipesan', () => {
+      // the booked guest arrives 3 Dec, the day David checks out: fine. 2 Dec is still David's night.
+      expect(moveRoomAvailability(d10, [david, { ...yosaphat, start_date: '2026-12-03' }], david, '2026-11-28', TODAY)).toBe('kosong')
+      const early = { ...yosaphat, start_date: '2026-12-02' }
+      expect(moveRoomAvailability(d10, [david, early], david, '2026-11-28', TODAY)).toBe('dipesan')
+      expect(moveRoomOptionLabel(d10, 'dipesan', moveNextBooking([david, early], 'D10', '2026-11-28', TODAY))).toBe('D10 (Lt. 1) · Dipesan mulai 2 Des')
+      // a monthly tenant billed past the booking does not fit either
+      const monthly: Lease = { ...david, period_type: 'monthly', end_date: '2026-12-25' }
+      expect(moveRoomAvailability(d10, [monthly, yosaphat], monthly, '2026-11-28', TODAY)).toBe('dipesan')
+    })
+
+    it('a lease past its billed end holds the move day only; a guest in the room, a repair or a clash still refuse', () => {
+      const overdue: Lease = { ...david, end_date: '2026-11-26' }
+      expect(moveStayEnd(overdue, '2026-11-28')).toBe('2026-11-28')
+      expect(moveRoomAvailability(d10, [overdue, yosaphat], overdue, '2026-11-28', TODAY)).toBe('kosong')
+      // booked from today: that guest is the room's tenant today
+      expect(moveRoomAvailability(d10, [david, { ...yosaphat, start_date: TODAY }], david, '2026-11-28', TODAY)).toBe('terisi')
+      expect(moveRoomAvailability({ ...d10, status: 'maintenance' }, [david, yosaphat], david, '2026-11-28', TODAY)).toBe('perbaikan')
+      // a guest who already left but held nights the lease still needs
+      const left: Lease = { ...yosaphat, status: 'ended', start_date: '2026-11-30', end_date: '2026-12-01', checkout_date: '2026-12-02' }
+      expect(moveRoomAvailability(d10, [david, left], david, '2026-11-28', TODAY)).not.toBe('kosong')
+    })
+
+    it('the lease itself never blocks its own target, and without a move date nothing is let around a booking', () => {
+      expect(moveRoomAvailability(d10, [{ ...david, room_id: 'D10' }], david, '2026-11-28', TODAY)).toBe('kosong')
+      expect(moveRoomAvailability(d10, [david, yosaphat], david, '', TODAY)).toBe('dipesan')
+    })
+
+    it('a move dated ahead looks for the booking after that day; plain labels without a booking', () => {
+      const soon: Lease = { ...yosaphat, id: 'SOON', start_date: '2026-11-29', end_date: '2026-11-29' }
+      expect(moveNextBooking([soon, yosaphat], 'D10', '2026-11-28', TODAY)?.id).toBe('SOON')
+      expect(moveNextBooking([soon, yosaphat], 'D10', '2026-11-30', TODAY)?.id).toBe('YOS')
+      expect(moveNextBooking([{ ...yosaphat, status: 'cancelled' }], 'D10', '2026-11-28', TODAY)).toBeNull()
+      expect(moveRoomOptionLabel(d10, 'kosong', null)).toBe('D10 (Lt. 1) · Kosong')
+      expect(moveRoomOptionLabel({ name: 'A1', floor: null }, 'terisi', yosaphat)).toBe('A1 · Terisi')
+      expect(moveRoomOptionLabel(d10, 'dipesan', null)).toBe('D10 (Lt. 1) · Dipesan')
+    })
   })
 
   it('reads the room price for a period type', () => {
