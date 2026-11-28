@@ -765,7 +765,7 @@ export function LeaseDetailPage() {
           // check-out that follows is dated the day after the last paid night
           if (move.mode === 'useFirst') {
             try {
-              await actions.moveRoom(lease, room, move.room, null, move.date)
+              await actions.moveRoom(lease, room, move.room, null, move.date, { checkoutFollows: true })
               toast.success(`Pindah ke kamar ${move.room.name} dicatat. Lanjut: check-out ${formatDate(move.newStart, 'd MMM')}, lalu sewa baru.`)
             } catch (err) {
               toast.error(err instanceof Error ? err.message : 'Gagal memindahkan kamar.')

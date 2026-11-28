@@ -24,7 +24,7 @@ import {
 import { reminderText } from '../../domain/messages'
 import { addDaysISO, daysBetween, periodEnd, periodsToCover } from '../../domain/period'
 import { plateMatches } from '../../domain/plate'
-import { compareRoomNames, isCancelledWithoutStay, isLeaseActiveOn, isLeaseReservedOn, leaseOverlaps } from '../../domain/occupancy'
+import { compareRoomNames, isCancelledWithoutStay, isLeaseActiveOn, isLeaseReservedOn, leaseOverlaps, nextReservation, plannedCheckoutOf } from '../../domain/occupancy'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, lastNightISO, todayISO } from '../../lib/format'
 
 // ---------- billing state presentation ----------
@@ -815,12 +815,12 @@ export const ROOM_AVAILABILITY_LABEL: Record<RoomAvailability, string> = {
  * room occupied on the start date is 'terisi'; one booked by a future lease is 'dipesan'; a free room whose planned
  * stay still collides with another lease (leaseOverlaps) is 'bentrok'; otherwise 'kosong'.
  *
- * `fixedEndToday` (SPEC 7.20), today's date for a new stay with a known last night (Check-in cepat, Sewa baru): a booking
- * that starts after both that last night and today does not block it; the room is let until the booked guest arrives
- * (check-out on the day he checks in), as the database's overlap guard allows. A lease that has already started by today
- * (its tenant lives in the room, a back-dated stay notwithstanding) still blocks, and so does every booking while the
- * stay has no valid last night. Without it (a room move: the tenant stays on and extends) any later booking keeps the
- * room 'dipesan'.
+ * `fixedEndToday` (SPEC 7.20), today's date for a stay with a known last night (Check-in cepat, Sewa baru and, since
+ * SPEC 7.32, Pindah kamar: moveRoomAvailability): a booking that starts after both that last night and today does not
+ * block it; the room is let until the booked guest arrives (check-out on the day he checks in), as the database's
+ * overlap guard allows. A lease that has already started by today (its tenant lives in the room, a back-dated stay
+ * notwithstanding) still blocks, and so does every booking while the stay has no valid last night. Without it any
+ * later booking keeps the room 'dipesan'.
  */
 export function roomAvailability(
   room: Room,
@@ -840,6 +840,98 @@ export function roomAvailability(
   if (leaseOverlaps(leases, room.id, startISO, endISO, excludeLeaseId)) return 'bentrok'
   return 'kosong'
 }
+
+export interface MoveRuleOptions {
+  /**
+   * "Pakai dulu" (SPEC 7.24): the lease is checked out right after the move, at the end of its paid nights, so its
+   * Rencana keluar ends with it and only the billed nights count.
+   */
+  ignorePlan?: boolean
+}
+
+/**
+ * The last night a moving lease still holds: its billed-through night, the night before a later Rencana keluar (SPEC
+ * 7.8: the tenant said he stays until then, and setPlannedCheckout would refuse that plan in a room booked before it),
+ * or the move day once both have passed.
+ */
+export function moveStayEnd(lease: Pick<Lease, 'end_date' | 'status' | 'planned_checkout_date'>, dateISO: string, opts: MoveRuleOptions = {}): string {
+  const planned = opts.ignorePlan ? null : plannedCheckoutOf(lease)
+  const plannedLastNight = planned ? lastNightISO(planned) : null
+  const held = plannedLastNight !== null && plannedLastNight > lease.end_date ? plannedLastNight : lease.end_date
+  return held >= dateISO ? held : dateISO
+}
+
+/**
+ * Pindah kamar (SPEC 2b.9 + 7.32): the target room for an ordinary move of `lease` on `dateISO`. The room must be free
+ * from the move day to the lease's last billed night (moveStayEnd). A booking that starts after that night and after
+ * today does not block (the 7.20 rule): the tenant uses the room until the booked guest arrives, and a later extension
+ * into the booking is refused by the database guard (leases_overlap_guard). Without a valid move date nothing is let
+ * around a booking. One function for the dialog and for the fresh check right before saving, so they cannot differ.
+ */
+export function moveRoomAvailability(
+  room: Room,
+  leases: Lease[],
+  lease: Pick<Lease, 'id' | 'end_date' | 'status' | 'planned_checkout_date'>,
+  dateISO: string,
+  today: string,
+  opts: MoveRuleOptions = {},
+): RoomAvailability {
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(dateISO)
+  return roomAvailability(room, leases, dateISO, moveStayEnd(lease, dateISO, opts), lease.id, valid ? today : undefined)
+}
+
+/**
+ * True when the room is refused for an ordinary move only because of the lease's Rencana keluar: the billed nights end
+ * before the booking, the plan does not (SPEC 7.32). The dialog then says so, with the way out.
+ */
+export function moveBlockedByPlan(room: Room, leases: Lease[], lease: Pick<Lease, 'id' | 'end_date' | 'status' | 'planned_checkout_date'>, dateISO: string, today: string): boolean {
+  return moveRoomAvailability(room, leases, lease, dateISO, today) === 'dipesan' && moveRoomAvailability(room, leases, lease, dateISO, today, { ignorePlan: true }) === 'kosong'
+}
+
+/** Under the Kamar tujuan list when moveBlockedByPlan holds for a room. */
+export function movePlanNote(plannedCheckout: string): string {
+  return `Sewa ini punya Rencana keluar ${formatDate(plannedCheckout)}, jadi kamar yang dipesan sebelum tanggal itu tidak bisa dipilih. Ubah atau batalkan Rencana keluar dulu bila penyewa memang keluar lebih awal.`
+}
+
+/**
+ * The booking named in the Pindah kamar list for a target room (SPEC 7.32), by what moveRoomAvailability said:
+ *  - 'kosong': the booking the moved lease has to leave the room for, i.e. the lease that holds the room's next night
+ *    after the later of the move day and today (nextReservation);
+ *  - 'dipesan': the booking that refuses the move, i.e. the earliest active lease of the room that starts after the move
+ *    day (for a back-dated move that can be a guest who has arrived since);
+ *  - anything else, or no valid move date: none.
+ */
+export function moveNextBooking(leases: readonly Lease[], roomId: string, dateISO: string, today: string, availability: RoomAvailability): Lease | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return null
+  if (availability === 'kosong') return nextReservation(leases, roomId, dateISO > today ? dateISO : today)
+  if (availability !== 'dipesan') return null
+  let first: Lease | null = null
+  for (const l of leases) {
+    if (l.room_id !== roomId || l.status !== 'active' || l.start_date.slice(0, 10) <= dateISO) continue
+    if (!first || l.start_date < first.start_date) first = l
+  }
+  return first
+}
+
+/** moveRoom: the lease was checked out, cancelled or moved on another device since the dialog read it. */
+export const MOVE_LEASE_CHANGED_MESSAGE = 'Sewa ini baru saja diubah dari perangkat lain (check-out, batal atau sudah pindah kamar). Muat ulang, lalu periksa lagi.'
+
+/** 'D10 (Lt. 1) · Kosong s/d 10 Des' / '· Dipesan mulai 10 Des' / '· Terisi': a target room in the Pindah kamar list. */
+export function moveRoomOptionLabel(room: Pick<Room, 'name' | 'floor'>, availability: RoomAvailability, booking: Pick<Lease, 'start_date'> | null): string {
+  const name = `${room.name}${room.floor ? ` (Lt. ${room.floor})` : ''}`
+  const from = booking ? formatDate(booking.start_date, 'd MMM') : null
+  if (availability === 'kosong') return `${name} · ${from ? `Kosong s/d ${from}` : ROOM_AVAILABILITY_LABEL.kosong}`
+  if (availability === 'dipesan') return `${name} · ${from ? `Dipesan mulai ${from}` : ROOM_AVAILABILITY_LABEL.dipesan}`
+  return `${name} · ${ROOM_AVAILABILITY_LABEL[availability]}`
+}
+
+/** What the Pindah kamar dialog says under a free room that is booked for later (SPEC 7.32). */
+export function moveBookingNote(roomName: string, booking: Pick<Lease, 'start_date'>): string {
+  return `Kamar ${roomName} dipesan mulai ${formatDate(booking.start_date)}: sewa ini bisa di sini sampai check-out paling lambat ${formatDate(booking.start_date, 'd MMM')}. Perpanjangan atau tagihan yang melewati tanggal itu ditolak.`
+}
+
+/** Under the Kamar tujuan list of Pindah kamar. */
+export const MOVE_ROOM_HINT = 'Hanya kamar kosong yang bisa dipilih. Kamar yang dipesan untuk nanti tetap bisa dipakai sampai tamunya datang.'
 
 /** Default price of a room for a period type (null when the room has none). */
 export function roomPriceFor(room: Room | undefined, periodType: Lease['period_type']): number | null {
