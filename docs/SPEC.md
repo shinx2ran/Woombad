@@ -1476,8 +1476,16 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   (7.18); kamar perbaikan dan bentrok jadwal tetap ditolak; tanpa tanggal pindah yang sah aturan lama berlaku.
 - **Data segar**: `moveRoom` membaca ulang **sewa yang dipindah** (bukan hanya kamar tujuan) tepat sebelum menyimpan, karena
   malam terakhirnya kini menentukan boleh-tidaknya: sewa yang baru diperpanjang dari HP lain dinilai dengan `end_date` terbaru;
-  sewa yang sudah check-out, batal atau sudah pindah ditolak ("Sewa ini baru saja diubah dari perangkat lain (check-out, batal
-  atau sudah pindah kamar). Muat ulang, lalu periksa lagi."); catatan pindah ditambahkan pada catatan terbaru.
+  sewa yang sudah check-out, batal atau sudah pindah ke kamar lain ditolak ("Sewa ini baru saja diubah dari perangkat lain
+  (check-out, batal atau sudah pindah kamar). Muat ulang, lalu periksa lagi."); sewa yang ternyata **sudah di kamar tujuan**
+  (ketukan kedua saat simpan pertama masih berjalan) dianggap selesai tanpa menulis apa pun; catatan pindah ditambahkan pada
+  catatan terbaru.
+- **Rencana keluar yang menghalangi**: bila sebuah kamar ditolak hanya karena Rencana keluar sewa ini melewati pesanannya
+  (`moveBlockedByPlan`), dialog menulis kotak kuning "Sewa ini punya Rencana keluar 20 Des 2026, jadi kamar yang dipesan
+  sebelum tanggal itu tidak bisa dipilih. Ubah atau batalkan Rencana keluar dulu bila penyewa memang keluar lebih awal."
+  (`data-testid="move-plan-note"`). **"Pakai dulu"** (7.24) tidak menghitung Rencana keluar (`ignorePlan` /
+  `moveRoom(…, { checkoutFollows: true })`): sewa lama langsung di-check-out di akhir malam yang sudah dibayar, jadi rencananya
+  ikut berakhir.
 - **Yang tetap menjaga pesanan**: trigger `leases_overlap_guard` (7.7) menolak perpanjangan/tagihan berikutnya yang mengambil
   malam tamu pemesan ("Kamar sudah terisi atau dipesan pada tanggal itu."). Jadi penyewa yang dipindahkan harus check-out atau
   dipindahkan lagi paling lambat di hari tamu pemesan datang; untuk penyewa bulanan itu berarti tagihan bulan berikutnya ditolak

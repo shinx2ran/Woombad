@@ -363,8 +363,27 @@ describe('Pindah kamar into a room booked meanwhile (SPEC 2b.9, 7.7, 7.32)', () 
     await repo.update('leases', sari.id, { status: 'active', checkout_date: null })
     await leaseActions.moveRoom(sari, room, r2, null, TODAY)
     expect((await repo.get('leases', sari.id))!).toMatchObject({ room_id: 'R2', notes: 'Titip kunci di pos\nPindah dari A3 ke B1 pada 2026-11-01' })
-    // already moved: the dialog's copy still says A3
+    // a second tap with the dialog's old copy (still A3): she is already in B1, so nothing happens and no second note is added
+    await leaseActions.moveRoom(sari, room, r2, null, TODAY)
+    expect((await repo.get('leases', sari.id))!.notes).toBe('Titip kunci di pos\nPindah dari A3 ke B1 pada 2026-11-01')
+    // moved on to a third room on another phone: the dialog's copy is refused
+    const r3 = await repo.insert('rooms', { id: 'R3', property_id: 'P1', name: 'C1', floor: '1', price_daily: 100_000, price_weekly: 600_000, price_monthly: null, status: 'active', notes: null })
+    await repo.update('leases', sari.id, { room_id: r3.id })
     await expect(leaseActions.moveRoom(sari, room, r2, null, TODAY)).rejects.toThrow(MOVE_LEASE_CHANGED_MESSAGE)
+  })
+
+  // SPEC 7.24 + 7.32: "Pakai dulu" checks the lease out right after the move, so its Rencana keluar does not count
+  it('a Rencana keluar past the booking refuses an ordinary move but not a move that a check-out follows', async () => {
+    const r2 = await repo.insert('rooms', { id: 'R2', property_id: 'P1', name: 'B1', floor: '1', price_daily: 100_000, price_weekly: 600_000, price_monthly: null, status: 'active', notes: null })
+    const sari = await bookedBy('Sari', '2026-10-29', '2026-11-04')
+    await bookedBy('Budi', '2026-11-08', '2026-11-09', 'R2')
+    // she said she leaves on 12 Nov (her nights are billed to 4 Nov only)
+    await repo.update('leases', sari.id, { planned_checkout_date: '2026-11-12' })
+    const planned = (await repo.get('leases', sari.id))!
+    const leaseActions = renderHook(() => useLeaseActions()).result.current
+    await expect(leaseActions.moveRoom(planned, room, r2, null, TODAY)).rejects.toThrow('Kamar B1 sudah tidak kosong (Dipesan).')
+    await leaseActions.moveRoom(planned, room, r2, null, TODAY, { checkoutFollows: true })
+    expect((await repo.get('leases', sari.id))!.room_id).toBe('R2')
   })
 
   it('a booking that starts on the lease\'s last night, or today, still refuses the move', async () => {

@@ -739,7 +739,18 @@ export function useLeaseActions() {
       }
     }
 
-    async function moveRoom(lease: Lease, fromRoom: Room | undefined, toRoom: Room, newPrice: number | null, dateISO: string): Promise<void> {
+    /**
+     * `opts.checkoutFollows` ("Pakai dulu", SPEC 7.24): the lease is checked out next, at the end of its paid nights, so a
+     * Rencana keluar beyond them does not count against a booking of the target room.
+     */
+    async function moveRoom(
+      lease: Lease,
+      fromRoom: Room | undefined,
+      toRoom: Room,
+      newPrice: number | null,
+      dateISO: string,
+      opts: { checkoutFollows?: boolean } = {},
+    ): Promise<void> {
       const priceChanged = newPrice !== null && newPrice !== lease.price_per_period
       if (priceChanged && !canEditLeaseTerms) throw new Error(STAFF_TERMS_ERROR)
       // the dialog's check (moveRoomAvailability) again on fresh rows: another phone may have booked or filled the room
@@ -748,13 +759,18 @@ export function useLeaseActions() {
       // The moving lease is read fresh too: its last billed night (or Rencana keluar) decides whether a later booking
       // fits, and another phone may have extended it, checked it out or moved it since the dialog was opened.
       const fresh = await repo.get('leases', lease.id)
+      // already in the target room (a second tap while the first save was still on its way): nothing left to do
+      if (fresh && fresh.status === 'active' && fresh.room_id === toRoom.id && fresh.room_id !== lease.room_id) {
+        await invalidate('leases')
+        return
+      }
       if (!fresh || fresh.status !== 'active' || fresh.room_id !== lease.room_id) {
         await invalidate('leases', 'rooms')
         throw new Error(MOVE_LEASE_CHANGED_MESSAGE)
       }
       const target = (await repo.get('rooms', toRoom.id)) ?? toRoom
       const targetLeases = await repo.list('leases', { where: { room_id: toRoom.id } })
-      const availability = moveRoomAvailability(target, targetLeases, fresh, dateISO, todayISO())
+      const availability = moveRoomAvailability(target, targetLeases, fresh, dateISO, todayISO(), { ignorePlan: opts.checkoutFollows })
       if (availability !== 'kosong') {
         await invalidate('leases', 'rooms')
         throw new Error(`Kamar ${toRoom.name} sudah tidak kosong (${ROOM_AVAILABILITY_LABEL[availability]}). Datanya baru saja berubah di HP lain: muat ulang lalu pilih kamar lain.`)

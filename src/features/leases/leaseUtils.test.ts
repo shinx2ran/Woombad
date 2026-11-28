@@ -23,7 +23,9 @@ import {
   parseLeaseSort,
   proRataSuggestion,
   remainingDays,
+  moveBlockedByPlan,
   moveBookingNote,
+  movePlanNote,
   moveNextBooking,
   moveRoomAvailability,
   moveRoomOptionLabel,
@@ -484,6 +486,17 @@ describe('roomAvailability', () => {
       expect(moveStayEnd({ ...planning, planned_checkout_date: '2026-11-30' }, '2026-11-28')).toBe('2026-12-02')
       // the plan of a lease that is no longer active is history
       expect(moveStayEnd({ ...planning, status: 'ended' }, '2026-11-28')).toBe('2026-12-02')
+      // "Pakai dulu": a check-out follows the move, so only the billed nights count
+      expect(moveStayEnd(planning, '2026-11-28', { ignorePlan: true })).toBe('2026-12-02')
+      expect(moveRoomAvailability(d10, [planning, yosaphat], planning, '2026-11-28', TODAY, { ignorePlan: true })).toBe('kosong')
+      // the dialog can tell a refusal that only the plan causes, and says how to get out of it
+      expect(moveBlockedByPlan(d10, [planning, yosaphat], planning, '2026-11-28', TODAY)).toBe(true)
+      expect(moveBlockedByPlan(d10, [fits, yosaphat], fits, '2026-11-28', TODAY)).toBe(false)
+      const billedPast: Lease = { ...planning, end_date: '2026-12-25', planned_checkout_date: null }
+      expect(moveBlockedByPlan(d10, [billedPast, yosaphat], billedPast, '2026-11-28', TODAY)).toBe(false)
+      expect(movePlanNote('2026-12-20')).toBe(
+        'Sewa ini punya Rencana keluar 20 Des 2026, jadi kamar yang dipesan sebelum tanggal itu tidak bisa dipilih. Ubah atau batalkan Rencana keluar dulu bila penyewa memang keluar lebih awal.',
+      )
     })
 
     it('a move dated ahead looks for the booking after that day; plain labels without a booking', () => {

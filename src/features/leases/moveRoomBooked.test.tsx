@@ -80,6 +80,27 @@ describe('Pindah kamar into a room booked for later (SPEC 7.32)', () => {
     expect(option('D10 (Lt. 1) · Terisi').disabled).toBe(true)
   })
 
+  it('a Rencana keluar past the booking keeps the room refused, and the dialog says why', () => {
+    cleanup()
+    const planning = { ...david, period_type: 'monthly', planned_checkout_date: '2026-12-20' } as Lease
+    render(
+      <MemoryRouter>
+        <ToastProvider>
+          <MoveRoomModal open onClose={() => {}} lease={planning} rooms={rooms} leases={[planning, yosaphat]} currentRoom={rooms[0]} actions={{ canEditLeaseTerms: true, moveRoom: vi.fn() } as unknown as LeaseActions} />
+        </ToastProvider>
+      </MemoryRouter>,
+    )
+    expect(option('D10 (Lt. 1) · Dipesan mulai 10 Des').disabled).toBe(true)
+    expect(screen.getByTestId('move-plan-note').textContent).toBe(
+      'Sewa ini punya Rencana keluar 20 Des 2026, jadi kamar yang dipesan sebelum tanggal itu tidak bisa dipilih. Ubah atau batalkan Rencana keluar dulu bila penyewa memang keluar lebih awal.',
+    )
+  })
+
+  it('without a plan in the way there is no plan note', () => {
+    open()
+    expect(screen.queryByTestId('move-plan-note')).toBeNull()
+  })
+
   it('another kind of stay keeps its own rule: the room is offered, the note is left to Sewa baru', () => {
     open(() => {})
     fireEvent.click(screen.getByRole('radio', { name: 'Harian' }))

@@ -12,8 +12,10 @@ import {
   cancelledLeaseEndDate,
   futureInvoicesAtCheckout,
   openInvoicesSorted,
+  moveBlockedByPlan,
   moveBookingNote,
   moveNextBooking,
+  movePlanNote,
   moveRoomAvailability,
   moveRoomOptionLabel,
   roomAvailability,
@@ -528,9 +530,13 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
   const canChange = Boolean(date) && Boolean(target) && target?.availability === 'kosong'
   // "Pakai dulu" moves THIS lease into the room first, under the ordinary move rule (a booking that starts before the
   // lease's last billed night refuses it)
-  const useFirstAvailability = target ? moveRoomAvailability(target.room, leases, lease, date, today) : null
+  // (the lease is checked out right after, at the end of its paid nights, so its Rencana keluar does not count)
+  const useFirstAvailability = target ? moveRoomAvailability(target.room, leases, lease, date, today, { ignorePlan: true }) : null
   const canUseFirst = canChange && useFirstAvailability === 'kosong'
   const useFirstBlocker = target && useFirstAvailability === 'dipesan' ? moveNextBooking(leases, target.room.id, date, today, 'dipesan') : null
+  // an ordinary move refused only because the tenant's Rencana keluar runs past a booking: say so (SPEC 7.32)
+  const planned = plannedCheckoutOf(lease)
+  const planBlocks = !changesType && planned !== null && candidates.some((c) => c.availability === 'dipesan' && moveBlockedByPlan(c.room, leases, lease, date, today))
 
   return (
     <Modal
@@ -598,6 +604,11 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
           }))}
           hint={candidates.length === 0 ? 'Tidak ada kamar lain di kos ini.' : MOVE_ROOM_HINT}
         />
+        {planBlocks && planned && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="move-plan-note">
+            {movePlanNote(planned)}
+          </p>
+        )}
         {target && target.availability === 'kosong' && target.booking && !changesType && (
           <p className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900" data-testid="move-booking-note">
             {moveBookingNote(target.room.name, target.booking)}

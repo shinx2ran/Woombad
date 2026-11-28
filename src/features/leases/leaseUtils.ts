@@ -841,13 +841,21 @@ export function roomAvailability(
   return 'kosong'
 }
 
+export interface MoveRuleOptions {
+  /**
+   * "Pakai dulu" (SPEC 7.24): the lease is checked out right after the move, at the end of its paid nights, so its
+   * Rencana keluar ends with it and only the billed nights count.
+   */
+  ignorePlan?: boolean
+}
+
 /**
  * The last night a moving lease still holds: its billed-through night, the night before a later Rencana keluar (SPEC
  * 7.8: the tenant said he stays until then, and setPlannedCheckout would refuse that plan in a room booked before it),
  * or the move day once both have passed.
  */
-export function moveStayEnd(lease: Pick<Lease, 'end_date' | 'status' | 'planned_checkout_date'>, dateISO: string): string {
-  const planned = plannedCheckoutOf(lease)
+export function moveStayEnd(lease: Pick<Lease, 'end_date' | 'status' | 'planned_checkout_date'>, dateISO: string, opts: MoveRuleOptions = {}): string {
+  const planned = opts.ignorePlan ? null : plannedCheckoutOf(lease)
   const plannedLastNight = planned ? lastNightISO(planned) : null
   const held = plannedLastNight !== null && plannedLastNight > lease.end_date ? plannedLastNight : lease.end_date
   return held >= dateISO ? held : dateISO
@@ -866,9 +874,23 @@ export function moveRoomAvailability(
   lease: Pick<Lease, 'id' | 'end_date' | 'status' | 'planned_checkout_date'>,
   dateISO: string,
   today: string,
+  opts: MoveRuleOptions = {},
 ): RoomAvailability {
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(dateISO)
-  return roomAvailability(room, leases, dateISO, moveStayEnd(lease, dateISO), lease.id, valid ? today : undefined)
+  return roomAvailability(room, leases, dateISO, moveStayEnd(lease, dateISO, opts), lease.id, valid ? today : undefined)
+}
+
+/**
+ * True when the room is refused for an ordinary move only because of the lease's Rencana keluar: the billed nights end
+ * before the booking, the plan does not (SPEC 7.32). The dialog then says so, with the way out.
+ */
+export function moveBlockedByPlan(room: Room, leases: Lease[], lease: Pick<Lease, 'id' | 'end_date' | 'status' | 'planned_checkout_date'>, dateISO: string, today: string): boolean {
+  return moveRoomAvailability(room, leases, lease, dateISO, today) === 'dipesan' && moveRoomAvailability(room, leases, lease, dateISO, today, { ignorePlan: true }) === 'kosong'
+}
+
+/** Under the Kamar tujuan list when moveBlockedByPlan holds for a room. */
+export function movePlanNote(plannedCheckout: string): string {
+  return `Sewa ini punya Rencana keluar ${formatDate(plannedCheckout)}, jadi kamar yang dipesan sebelum tanggal itu tidak bisa dipilih. Ubah atau batalkan Rencana keluar dulu bila penyewa memang keluar lebih awal.`
 }
 
 /**
