@@ -1508,3 +1508,129 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   `useRencanaActions.test.tsx` (data segar: ditolak / lolos, lalu perpanjangan ke malam pemesan ditolak penjaga; sewa yang
   diperpanjang, di-check-out atau sudah dipindah dari HP lain),
   `e2e/pindah-dipesan.spec.ts` (HP 360 px: dipesan 14 Nov ditolak, dipesan 20 Nov bisa, papan menandai pesanan berikutnya).
+
+### 7.33 Perbaikan hasil audit fitur (29 Nov 2026)
+- **Permintaan pemilik**: "recheck fitur app, apakah ada yg perlu diimprove?", lalu "kerjakan semua". Audit: lima pemeriksa
+  (alur harian di HP/iPad, uang & laporan, keamanan data, keandalan, fitur yang belum ada), tiap temuan diperiksa ulang, lalu
+  dua belas butir di bawah. Yang sengaja TIDAK dikerjakan: Rencana/Daftar tunggu (belum dipakai), rekap kas per petugas (baru
+  dua akun), mode tanpa sinyal, status "perlu dibersihkan", pengingat otomatis.
+
+#### 7.33.1 Dashboard di tablet
+- iPad potret (820 px; di samping sidebar tersisa ± 580 px): empat kolom angka baru dari `lg` (dulu `md`), Aksi cepat
+  membungkus ke baris berikutnya (di samping sapaan baru dari `xl`). Nilai `StatCard` (`src/components/ui/Card.tsx`, dipakai
+  semua halaman) menyusut mengikuti lebar kartunya (cqw) dan baru membungkus bila tetap tidak muat: tidak pernah terpotong.
+- Uji: `e2e/tablet-layout.spec.ts` (Dashboard 820x1180, 1024x768, 360x780: tanpa gulir samping, tanpa angka terpotong).
+
+#### 7.33.2 Pembayaran sewa tidak tercatat dua kali tanpa sengaja
+- **Alasan**: bila sambungan putus sesudah pembayaran tersimpan, dialog bilang gagal dan ketukan kedua mencatatnya lagi; HP
+  kedua atau layar lama juga bisa mencatat pembayaran yang sama; "Potong jaminan" hanya diperiksa di dialog.
+- `recordRentPayment` (`useLeaseActions.ts`) membaca data segar sebelum menulis apa pun: tagihan masih ada, tidak batal,
+  `total_amount` sama, dan jumlah pembayaran sewanya sama dengan yang di layar (`assertInvoiceUnchanged(invoice, payments,
+  strict)`); bila tidak: `LEASE_DATA_CHANGED_MESSAGE`, tanpa menulis. Jalur "anggap lunas" tetap membandingkan semua komponen
+  tagihan, dan semua pemeriksaan dilakukan sebelum diskonnya ditulis. Potong jaminan: jaminan dipegang dihitung ulang dari
+  baris segar (`depositBalance`) dan harus menutup jumlahnya ("Jaminan yang dipegang hanya Rp X.").
+- Sesudah baris pembayaran tersimpan, aksi tidak pernah melapor gagal: galat sinkron status diabaikan (trigger database
+  menghitung status), tabel selalu dimuat ulang. Bila hanya baris kelebihan (Pemasukan Lain) yang gagal: tetap sukses dengan
+  `excessWarning` ("Pembayaran sewa Rp A sudah dicatat, tetapi kelebihan Rp B mungkin gagal dicatat … Periksa dulu di
+  Pemasukan Lain; bila belum ada, catat kelebihannya sendiri.").
+- Contoh: tagihan Rp 1.500.000, DP Rp 500.000 di layar; HP lain mencatat Rp 300.000; layar lama membayar Rp 500.000: jumlah
+  segar 800.000 ≠ 500.000 → ditolak. Uji: `useLeaseActions.test.tsx` ("a rent payment is never recorded twice by accident").
+
+#### 7.33.3 Pengembalian jaminan tidak dicatat dua kali
+- Form Pengeluaran, kategori **Pengembalian Uang Jaminan** dengan sewa terpilih: "Jaminan dipegang Rp X (diterima Rp A, sudah
+  dikembalikan atau dipotong Rp B)" (`depositHeldForRefund`, `depositRefundSummary`; pengeluaran yang sedang diubah tidak
+  ikut dihitung; X tidak pernah di bawah 0). Jumlah di atas X ditolak: "Melebihi jaminan yang dipegang (Rp X). Pengembalian
+  saat checkout sudah tercatat otomatis." Diperiksa lagi saat Simpan pada data segar (`depositRefundGuard`; sewa yang tidak
+  ditemukan: ditolak).
+- Kategori **Pengembalian Sewa**: catatan (tidak memblokir) "Sudah ada pengembalian sewa Rp 300.000 pada 3 Nov 2026."
+- Contoh: diterima 500.000, checkout sudah mengembalikan 500.000 → dipegang 0 → pengembalian baru ditolak. Jaminan 1.000.000,
+  potong jaminan 200.000 → dipegang 800.000 → 800.000 boleh, 800.001 ditolak. Checkout, batal sewa dan impor tidak lewat
+  form ini dan tidak berubah. Uji: `expenseUtils.test.ts`, `e2e/audit-lain.spec.ts`.
+
+#### 7.33.4 Peringatan penyewa kembar
+- `findTenantMatches(tenants, { phone, nik, idNumber }, excludeId)` (`tenantUtils.ts`): penyewa lain dengan no. HP sama
+  (`normalizePhone`: 0812…, 62812…, +62 812… satu nomor) atau NIK / nomor dokumen sama (tanpa spasi, tanpa beda huruf
+  besar). Kosong tidak pernah cocok. Saat Simpan (`TenantFormModal`, baru maupun ubah): kotak kuning "Sudah ada penyewa
+  dengan no. HP ini: Budi Santoso." + tautan **Buka penyewa itu**; tombol menjadi **Tetap simpan** (ketukan kedua menyimpan);
+  mengubah HP/nomor mengulang. Check-in cepat tidak berubah.
+- Hapus penyewa yang punya foto dokumen menambah: "Foto dokumennya ikut terhapus permanen dan tidak bisa dikembalikan."
+- Uji: `tenantUtils.test.ts` (`findTenantMatches`), `e2e/audit-lain.spec.ts`.
+
+#### 7.33.5 Halaman sewa: tombol utama dan urutan Lainnya
+- Sewa aktif yang masih punya sisa (termasuk biaya tambahan terbuka): **Catat pembayaran** menjadi tombol utama
+  (`data-testid="lease-primary-action"`), **Buat tagihan berikutnya** tombol kedua; tanpa sisa seperti semula.
+- **Lainnya**, urutan baru: Perpanjang, Bayar & perpanjang, Checkout, Biaya tambahan, Catat deposit diterima, Pindah kamar,
+  Rencana keluar, No. kendaraan, Ubah tanggal mulai, Batalkan sewa (syarat dan label tiap butir tidak berubah).
+- Tombol Pengingat WA tetap ikon di HP (dengan teks, baris tombol 360 px menjadi tiga baris). Uji: `e2e/audit-sewa.spec.ts`.
+
+#### 7.33.6 Keluar akun minta konfirmasi; tab "Biaya"
+- Ikon keluar di header HP dan "Keluar" di sidebar membuka `ConfirmDialog` "Keluar dari akun?" (Keluar / Batal).
+- Tab bawah `/pengeluaran` berlabel **Biaya** (dulu "Keluar", sama dengan keluar akun). Uji: `e2e/audit-lain.spec.ts`.
+
+#### 7.33.7 "Belum ditagih (telat)"
+- **Alasan**: pemilik menagih saat dibayar, jadi penyewa yang masa bayarnya habis tidak punya tagihan; papan menyebutnya
+  "Telat bayar", tetapi Piutang (kartu Dashboard, KPI, tabel, ekspor) hanya menghitung tagihan.
+- `unbilledLateRent(leases, invoices, payments, today)` (`src/domain/billing.ts`): sewa aktif yang penyewanya di kamar.
+  `dueDate` = malam pertama yang belum ditagih (`coveredThrough` + 1, atau `start_date`; bukan `nextDueDate`, yang pada sewa
+  bertagihan terbuka adalah jatuh tempo tagihan itu dan sudah ada di Piutang). Dihitung hanya bila `dueDate` < hari ini
+  (seketat tagihan terlambat; jatuh tempo hari ini belum "telat"). `periods` = awal periode (`addPeriods(dueDate, jenis, k)`)
+  yang ≤ hari ini dan sebelum Rencana keluar (maks 60; harian = per malam). `amount` = periods × harga sewa (tanpa add-on,
+  jadi selalu "±"/perkiraan). Sewa yang juga punya tagihan terbuka tetap dihitung. `expectedRenewals` (Tanya AI) tidak diubah.
+- Contoh: bulanan Rp 1.700.000 ditagih s/d 26 Nov, hari ini 29 Nov → jatuh tempo 27 Nov, 1 periode, Rp 1.700.000, telat 2
+  hari. Jatuh tempo 27 Okt → 2 periode, Rp 3.400.000. Mingguan Rp 850.000 jatuh tempo 20 Nov → 2 periode. Harian Rp 180.000
+  jatuh tempo 27 Nov → 3 malam, Rp 540.000.
+- **Tampilan** (angka Piutang berbasis tagihan tidak berubah; ini selalu baris tersendiri, per hari ini): kartu Dashboard
+  "Belum ditagih (telat): ± Rp 3.400.000 · 2 kamar" (`unbilled-late`); KPI Laporan (`kpi-unbilled-late`); tabel Piutang:
+  baris bertanda "Belum ditagih" dengan tautan sewa dan pengingat WA (`unbilledReminderText`: "Sewa kamar X sejak <tanggal>
+  belum dibayar (N bulan), perkiraan ± Rp …, belum termasuk tambahan seperti listrik bila ada."), dua total terpisah; ekspor
+  Ringkasan: baris "Belum ditagih (telat), perkiraan".
+- Uji: `unbilledLate.test.ts`, `unbilledReminder.test.ts`, `e2e/audit-laporan.spec.ts`.
+
+#### 7.33.8 Riwayat perubahan: filter, lebih dari 100 baris, nama pelaku tersimpan
+- Kartu Riwayat perubahan (pemilik/admin, online): **Dari / Sampai** (hari WIB, bawaan 7 hari terakhir; `wibDayBounds`,
+  `wibTodayISO`), **Jenis data**, **Orang**, saklar **Tampilkan perubahan otomatis** (baris trigger "Tanpa perubahan isi"
+  tersembunyi bawaan). Disaring di server (`auditListOptions`); 100 baris, **Muat lebih banyak** sampai 1000, lalu
+  "persempit tanggalnya". **Pulihkan** memeriksa "sudah dipulihkan" dengan query tersendiri di luar filter
+  (`restoreCheckOptions`). Mode Demo tidak mencatat riwayat (kartu hanya menjelaskannya).
+- **Database** (`supabase/schema.sql`): kolom baru `audit_log.changed_by_email`, diisi trigger `audit_row_change` dari
+  `auth.users` saat perubahan terjadi (null untuk operator dan akun tanpa e-mail; pencariannya tidak pernah menggagalkan
+  perubahan yang dicatat; tidak bisa ditulis lewat API). Baris lama milik anggota yang masih ada diisi sekali. Jadi nama
+  pelaku tetap ada sesudah anggotanya dihapus. `actorLabel` memakai e-mail di baris, lalu daftar anggota, lalu "Mantan
+  anggota". Penerapan ke database live: aditif (satu kolom, `create or replace function`, satu `update`), tanpa DROP.
+- Uji: `auditFilter.test.ts`, `AuditCard.test.tsx`, `supabase/tests/33-riwayat-email.sql`, `e2e/audit-riwayat.spec.ts`.
+
+#### 7.33.9 Pendapatan sewa per jenis sewa dan per kamar
+- Laporan, mengikuti periode dan filter kos (`src/domain/rentReport.ts`, `RentBreakdownCards.tsx`). Pendapatan sewa = persis
+  `summarizeFinance().rentRevenue` (pembayaran `kind = 'rent'` menurut `paid_at`, biaya tambahan tidak termasuk,
+  pengembalian sewa tidak dikurangkan), jadi total kedua kartu = angka "Sewa" di kartu Pendapatan.
+- **Per jenis sewa**: Harian, Mingguan, Bulanan (pendapatan, jumlah bayar, %). Jenis = `period_type` tagihan, atau sewa.
+- **Per kamar**: pendapatan, malam terisi, % hunian, rata-rata per malam terisi; urut pendapatan, kamar tanpa pendapatan di
+  bawah. Kamar = kamar sewa saat ini ("Sewa yang pindah kamar dihitung di kamar terakhirnya."). Malam terisi = malam dalam
+  [awal periode, min(akhir periode, hari ini)] yang ada sewa di kamar (aturan `isLeaseActiveOn`; sewa digabung per interval,
+  satu malam tidak dihitung dua kali: `mergedNightCount`). Berbasis kas: pembayaran di muka menaikkan rata-rata periode itu.
+- Ekspor lembar Pembayaran: kolom "Jenis sewa". Uji: `rentReport.test.ts` (termasuk pembanding hitung malam per malam dan
+  "kedua tabel sama dengan rentRevenue"), `export.test.ts`, `e2e/audit-laporan.spec.ts`.
+
+#### 7.33.10 Checkout: malam yang sudah dibayar tetapi belum terpakai
+- `CheckoutModal`, kotak informasi (`checkout-unused`; `checkoutUnused.ts`, memakai `unusedPaidRent`): "Sudah dibayar sampai
+  malam 7 Des: 28 malam (Rp 1.400.000) belum terpakai bila check-out 10 Nov. Aplikasi tidak mengembalikannya otomatis: bila
+  disepakati dikembalikan, catat sebagai pengeluaran 'Pengembalian Sewa' pada sewa ini." Hanya informasi. Catatan lama
+  "Sudah lunas untuk periode sejak hari checkout" kini hanya memuat tagihan yang tidak sudah dihitung kotak itu.
+- Contoh: bulanan Rp 1.500.000, tagihan 8 Nov – 7 Des (30 malam) lunas, checkout 10 Nov → 10 Nov – 7 Des = 28 malam,
+  floor(1.500.000 × 28 / 30) = Rp 1.400.000. Uji: `checkoutUnused.test.ts`, `checkoutUnusedModal.test.tsx`,
+  `e2e/audit-sewa.spec.ts`.
+
+#### 7.33.11 Laporan di HP
+- 360 px: semua tab tanpa gulir samping (grid grafik `minmax(0,1fr)`), "Ringkasan per kos" menampilkan Laba tanpa geser
+  (Pengeluaran pindah ke bawah nama kos), pemilih periode tidak menempel di HP (menempel dari `md`), `describeDelta` tidak
+  menampilkan selisih bila periode pembanding 0. Uji: `reportRange.test.ts`, `e2e/audit-laporan.spec.ts`.
+
+#### 7.33.12 Cadangan foto (ZIP)
+- Pengaturan → Data (online, pemilik/admin): **Unduh foto KTP & struk (ZIP)** (`photoBackup.ts`, `PhotoBackupButton.tsx`):
+  foto KTP/paspor penyewa, struk pengeluaran dan logo kos, diambil paling banyak 4 sekaligus (batas 60 detik per foto), satu
+  ZIP (fflate, tanpa kompresi) berisi `ktp/…`, `struk/…`, `logo/…` dan `daftar.csv`; file yang gagal dilewati dan dihitung
+  ("40 foto diunduh, 3 gagal"); tanpa foto: "Belum ada foto untuk diunduh."; di atas ± 300 MB berhenti dengan pesan. Nama
+  file `woombad-foto-cadangan-online-YYYY-MM-DD.zip`. Cadangan JSON dan salinan server mingguan tetap hanya baris tabel;
+  teks cadangan dan pengingatnya menyebut foto diunduh terpisah. Mode Demo tidak menyimpan foto, jadi tanpa tombol.
+- Uji: `photoBackup.test.ts` (membuka ZIP-nya), `PhotoBackupButton.test.tsx`, `e2e/audit-foto.spec.ts`.
+

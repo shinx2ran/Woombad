@@ -5,8 +5,9 @@
  */
 import { format, getDaysInMonth } from 'date-fns'
 import { id as localeId } from 'date-fns/locale'
-import type { Expense, ExpenseCategory, Lease, MemberRole, OrgInsert, Room, Tenant } from '../../types/db'
+import type { Expense, ExpenseCategory, Lease, MemberRole, OrgInsert, Payment, Room, Tenant } from '../../types/db'
 import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_LABEL, REFUND_CATEGORIES } from '../../types/db'
+import { depositBalance, type DepositBalance } from '../../domain/billing'
 import { inRange, parseISODate, toISODate, type DateRange } from '../../domain/period'
 import { formatDate, formatRupiah } from '../../lib/format'
 import { DELETE_DENIED_MESSAGE, UPDATE_DENIED_MESSAGE } from '../../lib/repo/types'
@@ -297,7 +298,62 @@ export type ExpenseFormErrors = Partial<Record<keyof ExpenseFormValues, string>>
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 
-export function validateExpenseForm(values: ExpenseFormValues): ExpenseFormErrors {
+/**
+ * Deposit position of a lease for the "Pengembalian jaminan" form (SPEC 2a): depositBalance() with the expense being
+ * edited left out, so changing a refund from 500.000 to 400.000 is measured against the deposit as if it were not yet refunded.
+ */
+export function depositHeldForRefund(lease: Lease, payments: Payment[], expenses: Expense[], excludeExpenseId?: string): DepositBalance {
+  return depositBalance(lease, payments, excludeExpenseId ? expenses.filter((e) => e.id !== excludeExpenseId) : expenses)
+}
+
+/** Held is clamped at 0 so the line agrees with depositRefundError.
+ * 'Jaminan dipegang Rp 800.000 (diterima Rp 1.000.000, sudah dikembalikan atau dipotong Rp 200.000)' */
+export function depositRefundSummary(balance: DepositBalance): string {
+  return `Jaminan dipegang ${formatRupiah(Math.max(0, balance.held))} (diterima ${formatRupiah(balance.received)}, sudah dikembalikan atau dipotong ${formatRupiah(balance.applied + balance.returned)})`
+}
+
+/** Error for a deposit refund above what is held (nothing held: any amount is refused); null when it fits. */
+export function depositRefundError(balance: DepositBalance, amount: number): string | null {
+  if (!Number.isFinite(amount) || amount <= balance.held) return null
+  return `Melebihi jaminan yang dipegang (${formatRupiah(Math.max(0, balance.held))}). Pengembalian saat checkout sudah tercatat otomatis.`
+}
+
+/** Rent refunds already recorded for the lease (oldest first), the expense being edited left out. */
+export function earlierRentRefunds(leaseId: string, expenses: Expense[], excludeExpenseId?: string): Expense[] {
+  return expenses
+    .filter((e) => e.category === 'rent_refund' && e.lease_id === leaseId && e.id !== excludeExpenseId)
+    .sort((a, b) => (a.expense_date < b.expense_date ? -1 : a.expense_date > b.expense_date ? 1 : 0))
+}
+
+/** 'Sudah ada pengembalian sewa Rp 300.000 pada 3 Nov 2026.' (several: '… Rp 300.000 pada 3 Nov 2026 dan Rp 100.000 pada 5 Nov 2026.'); null when none. */
+export function rentRefundNote(refunds: Expense[]): string | null {
+  if (refunds.length === 0) return null
+  const parts = refunds.map((e) => `${formatRupiah(e.amount)} pada ${formatDate(e.expense_date)}`)
+  const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} dan ${parts[parts.length - 1]}`
+  return `Sudah ada pengembalian sewa ${list}.`
+}
+
+export interface ExpenseFormChecks {
+  /** deposit position of the picked lease (depositHeldForRefund); only consulted for category deposit_refund */
+  deposit?: DepositBalance
+}
+
+/**
+ * Save-time deposit guard on freshly read rows. A lease that cannot be found is refused, never saved unchecked.
+ * Returns the form errors to show, or {} when the refund fits.
+ */
+export function depositRefundGuard(
+  values: ExpenseFormValues,
+  freshLease: Lease | undefined,
+  payments: Payment[],
+  expenses: Expense[],
+  excludeExpenseId?: string,
+): ExpenseFormErrors {
+  if (!freshLease) return { lease_id: 'Sewa tidak ditemukan; muat ulang.' }
+  return validateExpenseForm(values, { deposit: depositHeldForRefund(freshLease, payments, expenses, excludeExpenseId) })
+}
+
+export function validateExpenseForm(values: ExpenseFormValues, checks?: ExpenseFormChecks): ExpenseFormErrors {
   const errors: ExpenseFormErrors = {}
   if (!ISO_DATE_RE.test(values.expense_date)) errors.expense_date = 'Tanggal wajib diisi.'
   else {
@@ -313,5 +369,9 @@ export function validateExpenseForm(values: ExpenseFormValues): ExpenseFormError
   if (!Number.isFinite(values.amount) || values.amount <= 0) errors.amount = 'Jumlah harus lebih dari 0.'
   if (!values.description.trim()) errors.description = 'Deskripsi wajib diisi.'
   if (refund && !values.lease_id) errors.lease_id = 'Pilih sewa yang menerima pengembalian.'
+  if (values.category === 'deposit_refund' && values.lease_id && checks?.deposit && !errors.amount) {
+    const tooMuch = depositRefundError(checks.deposit, values.amount)
+    if (tooMuch) errors.amount = tooMuch
+  }
   return errors
 }

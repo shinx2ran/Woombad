@@ -7,7 +7,7 @@ import { useOrg } from '../../hooks/useOrg'
 import { GRANULARITY_LABEL, GRANULARITY_OPTIONS, PRESET_OPTIONS, type GranularityChoice, type ReportPreset } from './reportRange'
 import type { ReportRange } from './useReportRange'
 
-/** Height of the app's sticky header, so the controls stick right under it. */
+/** Height of the app's sticky header, so the controls stick right under it (from md; on a phone they scroll away). */
 function useHeaderOffset(): number {
   const [offset, setOffset] = useState(0)
   useEffect(() => {
@@ -55,7 +55,7 @@ export function ReportControls({ report }: { report: ReportRange }) {
 
   return (
     <div
-      className="sticky z-20 -mx-4 mb-4 border-b border-slate-200 bg-slate-50/95 px-4 py-3 backdrop-blur print:hidden md:-mx-6 md:px-6"
+      className="z-20 -mx-4 mb-4 border-b border-slate-200 bg-slate-50/95 px-4 py-3 backdrop-blur print:hidden md:sticky md:-mx-6 md:px-6"
       style={{ top }}
     >
       <div className="mx-auto flex max-w-6xl flex-col gap-3">

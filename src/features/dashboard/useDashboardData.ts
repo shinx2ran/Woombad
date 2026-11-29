@@ -3,6 +3,7 @@ import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
 import { todayISO } from '../../lib/format'
 import { cashflowSeries, comparePeriods, summarizeFinance, type CashflowPoint, type FinanceSummary, type PeriodComparison } from '../../domain/finance'
+import { sumUnbilledLate, unbilledLateRent } from '../../domain/billing'
 import { roomOccupancy, type OccupancySnapshot } from '../../domain/occupancy'
 import { comparableRanges, rangeForPreset } from '../../domain/period'
 import {
@@ -24,6 +25,8 @@ export interface DashboardData {
   month: FinanceSummary
   comparison: PeriodComparison
   isPartial: boolean
+  /** SPEC 7.33.7: rent that is late but has no invoice yet, as of today (estimate, rent only); the invoice figures never include it */
+  unbilledLate: { amount: number; leases: number }
   attention: AttentionSection[]
   attentionCount: number
   expiring: ExpiringItem[]
@@ -72,6 +75,8 @@ export function useDashboardData() {
     const previous = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.previous, financePropertyIds, today)
     const comparison = comparePeriods(current, previous)
 
+    const unbilledLate = sumUnbilledLate(unbilledLateRent(filteredLeases, invoices.data, payments.data, today))
+
     const attention = buildAttentionSections(filteredLeases, invoices.data, payments.data, addons.data, lookups, today)
     const attentionIds = new Set(attention.flatMap((s) => s.items.map((i) => i.lease.id)))
     const expiring = buildExpiringItems(filteredLeases, attentionIds, lookups, today)
@@ -85,6 +90,7 @@ export function useDashboardData() {
       month,
       comparison,
       isPartial: cmp.isPartial,
+      unbilledLate,
       attention,
       attentionCount: attentionIds.size,
       expiring,

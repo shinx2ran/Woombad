@@ -96,8 +96,11 @@ describe('deltas', () => {
     const fmt = (n: number) => `Rp${n}`
     expect(describeDelta(200, 1000, fmt)).toEqual({ direction: 'up', text: '▲ Rp200 (20%)' })
     expect(describeDelta(-500, 1000, fmt)).toEqual({ direction: 'down', text: '▼ Rp500 (50%)' })
-    expect(describeDelta(300, 0, fmt)).toEqual({ direction: 'up', text: '▲ Rp300' })
-    expect(describeDelta(0, 0, fmt).direction).toBe('flat')
+    // previous period 0: nothing to compare with, so no delta (was '▲ Rp300')
+    expect(describeDelta(300, 0, fmt)).toBeNull()
+    expect(describeDelta(-300, 0, fmt)).toBeNull()
+    expect(describeDelta(0, 0, fmt)).toEqual({ direction: 'flat', text: '— tidak berubah' })
+    expect(describeDelta(0, 1000, fmt)?.direction).toBe('flat')
   })
   it('describeRatioDelta uses percentage points', () => {
     expect(describeRatioDelta(0.75, 0.6)).toEqual({ direction: 'up', text: '▲ 15 poin' })

@@ -155,6 +155,8 @@ export function LeaseDetailPage() {
   const openInvoices = openInvoicesSorted(lease.id, leaseInvoices, data.payments)
   // SPEC 7.31: what the tenant still owes = rent + open charges (the summary keeps charges apart)
   const owed = summary.outstanding + summary.chargesOutstanding
+  // SPEC 7.33.5: an active lease that still owes something: recording the payment is the main action, the next bill the second
+  const payFirst = isActive && owed > 0 && openInvoices.length > 0
   // A freshly issued invoice (NextInvoiceModal.onCreated) may not be in the query cache yet: fall back to the inserted row.
   const sharedInvoice = shareInvoice ? (leaseInvoices.find((i) => i.id === shareInvoice.id) ?? shareInvoice) : null
 
@@ -213,16 +215,13 @@ export function LeaseDetailPage() {
   if (isActive) {
     menuItems.push({ label: 'Perpanjang', hint: 'Buat tagihan periode berikutnya', icon: <CalendarPlus className="h-4 w-4" />, onClick: () => openNextInvoice(false) })
     menuItems.push({ label: 'Bayar & perpanjang', hint: 'Tagihan periode berikutnya, langsung lunas', icon: <Wallet className="h-4 w-4" />, onClick: () => openNextInvoice(true) })
+    // Order (SPEC 7.33.5): what the front desk does daily first, rarely used and risky things last.
+    // Staff may check out (SPEC 6.2; the modal explains when future invoices need an admin).
+    menuItems.push({ label: 'Checkout', hint: 'Penyewa keluar; selesaikan jaminan', icon: <DoorOpen className="h-4 w-4" />, onClick: () => setModal('checkout') })
+    menuItems.push(chargeItem)
+    // SPEC 7.26: also for a lease made without a deposit (a daily or weekly check-in whose guest pays one after all)
+    menuItems.push({ label: 'Catat deposit diterima', icon: <PiggyBank className="h-4 w-4" />, onClick: () => setModal('deposit') })
     menuItems.push({ label: 'Pindah kamar', hint: 'Juga pindah sambil ganti harian/mingguan/bulanan', icon: <ArrowLeftRight className="h-4 w-4" />, onClick: () => setModal('move') })
-    // SPEC 7.6: moves the whole billing schedule; owner/admin only (the hook and the database refuse staff too)
-    if (isAdmin) {
-      menuItems.push({
-        label: 'Ubah tanggal mulai',
-        hint: 'Salah input tanggal mulai? Semua periode tagihan ikut digeser',
-        icon: <CalendarClock className="h-4 w-4" />,
-        onClick: () => setModal('redate'),
-      })
-    }
     // SPEC 7.8: a monthly tenant rolls on until he says he leaves; front-desk work, so staff may record it too
     if (lease.period_type === 'monthly' || planned) {
       menuItems.push({
@@ -239,12 +238,16 @@ export function LeaseDetailPage() {
       icon: <Car className="h-4 w-4" />,
       onClick: () => setModal('plate'),
     })
-    // SPEC 7.26: also for a lease made without a deposit (a daily or weekly check-in whose guest pays one after all)
-    menuItems.push({ label: 'Catat deposit diterima', icon: <PiggyBank className="h-4 w-4" />, onClick: () => setModal('deposit') })
-    menuItems.push(chargeItem)
-    // Staff may check out (SPEC 6.2; the modal explains when future invoices need an admin). 'Batalkan sewa'
-    // voids invoices: admin only.
-    menuItems.push({ label: 'Checkout', hint: 'Penyewa keluar; selesaikan jaminan', icon: <DoorOpen className="h-4 w-4" />, onClick: () => setModal('checkout') })
+    // SPEC 7.6: moves the whole billing schedule; owner/admin only (the hook and the database refuse staff too)
+    if (isAdmin) {
+      menuItems.push({
+        label: 'Ubah tanggal mulai',
+        hint: 'Salah input tanggal mulai? Semua periode tagihan ikut digeser',
+        icon: <CalendarClock className="h-4 w-4" />,
+        onClick: () => setModal('redate'),
+      })
+    }
+    // 'Batalkan sewa' voids invoices: admin only.
     if (isAdmin) menuItems.push({ label: 'Batalkan sewa', hint: 'Sewa tidak pernah berjalan', icon: <Ban className="h-4 w-4" />, danger: true, onClick: () => setModal('cancel') })
   } else if (lease.status === 'ended') {
     menuItems.push(chargeItem)
@@ -375,13 +378,24 @@ export function LeaseDetailPage() {
               </Button>
             ) : (
               (isActive || owed > 0) && (
-                <Button variant="secondary" icon={<Wallet className="h-4 w-4" />} onClick={() => openPay()} disabled={openInvoices.length === 0}>
+                <Button
+                  variant={payFirst ? 'primary' : 'secondary'}
+                  data-testid={payFirst ? 'lease-primary-action' : undefined}
+                  icon={<Wallet className="h-4 w-4" />}
+                  onClick={() => openPay()}
+                  disabled={openInvoices.length === 0}
+                >
                   Catat pembayaran
                 </Button>
               )
             )}
             {isActive && (
-              <Button icon={<FilePlus2 className="h-4 w-4" />} onClick={() => openNextInvoice(false)}>
+              <Button
+                variant={payFirst ? 'secondary' : 'primary'}
+                data-testid={payFirst ? undefined : 'lease-primary-action'}
+                icon={<FilePlus2 className="h-4 w-4" />}
+                onClick={() => openNextInvoice(false)}
+              >
                 Buat tagihan berikutnya
               </Button>
             )}

@@ -1,17 +1,22 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { Link } from 'react-router'
 import { ScanLine, X } from 'lucide-react'
 import { Button, Input, Modal, Select, Textarea, useToast } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
-import { useInsert, useInvalidate, useUpdate } from '../../hooks/useTable'
+import { useInsert, useInvalidate, useTable, useUpdate } from '../../hooks/useTable'
 import { GENDER_LABEL, GENDERS, ID_TYPE_LABEL, ID_TYPES, type Tenant } from '../../types/db'
 import { isValidNik } from '../../domain/ktp'
 import { newId } from '../../lib/ids'
+import { normalizePhone } from '../../lib/format'
 import { DocumentScanner } from '../scanner/DocumentScanner'
 import {
   applyScanPrefill,
+  findFormTenantMatches,
+  firstMatchPerTenant,
   formToScanPrefill,
   formToTenantPayload,
   initialTenantForm,
+  tenantMatchMessage,
   tenantToForm,
   validateTenantForm,
   type TenantFormErrors,
@@ -84,6 +89,7 @@ export function TenantFormModal({
   const insert = useInsert('tenants')
   const update = useUpdate('tenants')
   const invalidate = useInvalidate()
+  const tenantsQuery = useTable('tenants')
 
   const [values, setValues] = useState<TenantFormValues>(() => initialTenantForm(selectedPropertyId, properties))
   const [errors, setErrors] = useState<TenantFormErrors>({})
@@ -93,6 +99,8 @@ export function TenantFormModal({
   const [ktpImage, setKtpImage] = useState<Blob | null>(null)
   const [saveKtpPhoto, setSaveKtpPhoto] = useState(true)
   const [saving, setSaving] = useState(false)
+  /** the phone / number the duplicate warning was shown for: the next "Tetap simpan" saves while it is unchanged */
+  const [warnedKey, setWarnedKey] = useState<string | null>(null)
 
   const isEdit = Boolean(tenant)
 
@@ -105,6 +113,7 @@ export function TenantFormModal({
     setScanAutoStart(autoScan && !tenant)
     setKtpImage(null)
     setSaveKtpPhoto(true)
+    setWarnedKey(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, tenant?.id])
 
@@ -131,12 +140,34 @@ export function TenantFormModal({
   const idNumberLabel = isPassport ? 'Nomor paspor' : values.id_type === 'other' ? 'Nomor identitas' : 'NIK'
   const scannerCurrent = formToScanPrefill(values)
 
+  // Another tenant with this phone / number (SPEC 7.33.4): warn once, the second tap saves. Changing the phone or the number
+  // (or the document type) starts over.
+  const matches = useMemo(
+    () => firstMatchPerTenant(findFormTenantMatches(tenantsQuery.data ?? [], values, tenant?.id)),
+    [tenantsQuery.data, values, tenant?.id],
+  )
+  const matchKey = [values.id_type, normalizePhone(values.phone) ?? '', (values.id_type === 'ktp' ? values.nik : values.id_number).replace(/\s+/g, '').toLowerCase()].join('|')
+  const showDuplicate = matches.length > 0 && warnedKey === matchKey
+  // a different phone / number (even one typed back later) starts over: the warning must be earned again
+  useEffect(() => {
+    setWarnedKey((k) => (k === matchKey ? k : null))
+  }, [matchKey])
+  const duplicateRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // the box sits at the end of a long form, above the save button: bring it into view when it appears
+    if (showDuplicate) duplicateRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [showDuplicate])
+
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     const errs = validateTenantForm(values)
     setErrors(errs)
     if (Object.keys(errs).length > 0) {
       toast.error('Periksa kembali data yang ditandai merah.')
+      return
+    }
+    if (matches.length > 0 && warnedKey !== matchKey) {
+      setWarnedKey(matchKey)
       return
     }
     setSaving(true)
@@ -193,7 +224,7 @@ export function TenantFormModal({
             Batal
           </Button>
           <Button type="submit" form="tenant-form" loading={saving}>
-            {isEdit ? 'Simpan perubahan' : 'Simpan'}
+            {showDuplicate ? 'Tetap simpan' : isEdit ? 'Simpan perubahan' : 'Simpan'}
           </Button>
         </>
       }
@@ -346,6 +377,19 @@ export function TenantFormModal({
           </div>
           <Textarea label="Catatan" rows={2} value={values.notes} onChange={(e) => set('notes', e.target.value)} placeholder="Misal: bawa motor, alergi, dsb." />
         </Section>
+        {showDuplicate && (
+          <div ref={duplicateRef} data-testid="tenant-duplicate" role="alert" className="space-y-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm text-amber-900">
+            {matches.map((m) => (
+              <p key={m.tenant.id}>
+                {tenantMatchMessage(m)}{' '}
+                <Link to={`/penyewa/${m.tenant.id}`} onClick={onClose} className="font-medium text-brand-700 underline">
+                  Buka penyewa itu
+                </Link>
+              </p>
+            ))}
+            <p className="text-xs text-amber-800">Bukan orang yang sama? Tekan Tetap simpan.</p>
+          </div>
+        )}
       </form>
     </Modal>
   )

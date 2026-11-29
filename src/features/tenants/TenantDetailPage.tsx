@@ -366,6 +366,7 @@ export function TenantDetailPage() {
           message={
             <>
               Data <strong>{t.full_name}</strong> akan dihapus permanen. Tindakan ini tidak bisa dibatalkan.
+              {t.ktp_image_path && ' Foto dokumennya ikut terhapus permanen dan tidak bisa dikembalikan.'}
             </>
           }
         />

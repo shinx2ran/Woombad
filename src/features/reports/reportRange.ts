@@ -166,14 +166,16 @@ export interface DeltaInfo {
 }
 
 /**
- * Delta of an amount vs the previous period (current - previous), rendered with ▲/▼ and a percentage of
- * the previous value when that is non-zero. `format` renders the absolute delta (e.g. formatRupiah).
+ * Delta of an amount vs the previous period (current - previous), rendered with ▲/▼ and the percentage of
+ * the previous value. `format` renders the absolute delta (e.g. formatRupiah). Null (show no delta) when the previous
+ * period is 0 and the amount changed: there is nothing to compare with, and a bare '▲ Rp 50.515.000' reads as growth.
+ * No change at all stays '— tidak berubah'.
  */
-export function describeDelta(delta: number, previous: number, format: (n: number) => string): DeltaInfo {
+export function describeDelta(delta: number, previous: number, format: (n: number) => string): DeltaInfo | null {
   if (delta === 0) return { direction: 'flat', text: '— tidak berubah' }
+  if (previous === 0) return null
   const arrow = delta > 0 ? '▲' : '▼'
-  const pct = previous !== 0 ? ` (${formatPct(Math.abs(delta) / Math.abs(previous))})` : ''
-  return { direction: delta > 0 ? 'up' : 'down', text: `${arrow} ${format(Math.abs(delta))}${pct}` }
+  return { direction: delta > 0 ? 'up' : 'down', text: `${arrow} ${format(Math.abs(delta))} (${formatPct(Math.abs(delta) / Math.abs(previous))})` }
 }
 
 /** Delta for ratios (margin, collection rate, occupancy) in percentage points: '▲ 3 poin'. */

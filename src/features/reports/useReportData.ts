@@ -3,10 +3,12 @@ import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
 import type { DateRange, Granularity, RangePreset } from '../../domain/period'
 import { comparableRanges } from '../../domain/period'
+import { sumUnbilledLate, unbilledLateRent, type UnbilledLate } from '../../domain/billing'
 import {
   cashflowSeries,
   comparePeriods,
   expensesByCategory,
+  matchesProperty,
   outstandingInvoices,
   profitByProperty,
   revenueByMethod,
@@ -15,11 +17,19 @@ import {
   type OutstandingItem,
 } from '../../domain/finance'
 import { occupancySeries, roomOccupancy, type OccupancySnapshot } from '../../domain/occupancy'
+import { rentIncomeByRoom, rentIncomeByType, type RentByRoom, type RentByType } from '../../domain/rentReport'
 import type { Expense, Invoice, Lease, Payment, Property, Room, Tenant } from '../../types/db'
 import type { ReportPreset } from './reportRange'
 
 export interface ReceivableRow extends OutstandingItem {
   lease: Lease | undefined
+  tenant: Tenant | undefined
+  room: Room | undefined
+  property: Property | undefined
+}
+
+/** Rent that is late but not invoiced yet (SPEC 7.33.7), with the names the table shows. */
+export interface UnbilledRow extends UnbilledLate {
   tenant: Tenant | undefined
   room: Room | undefined
   property: Property | undefined
@@ -53,6 +63,13 @@ export interface ReportData {
   occupancyNow: OccupancySnapshot
   occupancyPrevious: OccupancySnapshot
   receivables: ReceivableRow[]
+  /** SPEC 7.33.7: as of today, whatever the report range; kept apart from `receivables` and from every invoice figure */
+  unbilledLate: UnbilledRow[]
+  unbilledTotal: { amount: number; leases: number }
+  /** SPEC 7.33.9: Pendapatan sewa of the range per jenis sewa; the total equals `summary.rentRevenue` */
+  rentByType: RentByType
+  /** SPEC 7.33.9: the same rent per room of the filtered kos, with the occupied nights; the total equals `summary.rentRevenue` */
+  rentByRoom: RentByRoom
 }
 
 /**
@@ -110,6 +127,16 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
         }
       })
 
+    const unbilledLate: UnbilledRow[] = unbilledLateRent(
+      lea.filter((l) => matchesProperty(l.property_id, financePropertyIds)),
+      inv,
+      pay,
+      today,
+    ).map((item) => {
+      const room = roomById.get(item.lease.room_id)
+      return { ...item, room, tenant: tenantById.get(item.lease.tenant_id), property: propertyById.get(room?.property_id ?? item.lease.property_id) }
+    })
+
     return {
       payments: pay,
       expenses: exp,
@@ -132,6 +159,10 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
       occupancyNow: roomOccupancy(visibleRooms, lea, today),
       occupancyPrevious: roomOccupancy(visibleRooms, lea, cmp.previous.end),
       receivables,
+      unbilledLate,
+      unbilledTotal: sumUnbilledLate(unbilledLate),
+      rentByType: rentIncomeByType(pay, inv, lea, range, financePropertyIds),
+      rentByRoom: rentIncomeByRoom(pay, inv, lea, visibleRooms, range, today, financePropertyIds),
     }
   }, [
     payments.data,

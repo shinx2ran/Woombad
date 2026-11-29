@@ -437,8 +437,13 @@ export function memberEmails(members: Pick<OrganizationMember, 'user_id' | 'emai
   return map
 }
 
-/** Who made the change: the member's email, 'Sistem/Operator' without a signed-in user. */
-export function actorLabel(changedBy: string | null, emails: Map<string, string>): string {
+/**
+ * Who made the change: the e-mail stored on the row itself (survives removing the member), else the member lookup,
+ * else 'Mantan anggota'; 'Sistem/Operator' without a signed-in user.
+ */
+export function actorLabel(changedBy: string | null, emails: Map<string, string>, changedByEmail?: string | null): string {
+  const stored = changedByEmail?.trim()
+  if (stored) return stored
   if (!changedBy) return SYSTEM_ACTOR
   return emails.get(changedBy) ?? FORMER_MEMBER_ACTOR
 }

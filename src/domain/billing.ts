@@ -16,7 +16,8 @@
 import type { Expense, Invoice, InvoiceStatus, Lease, LeaseAddon, Payment, PaymentMethod, PeriodType } from '../types/db'
 import { INVOICE_TYPE_LABEL, PAYMENT_KIND_LABEL, PERIOD_UNIT_LABEL } from '../types/db'
 import { checkoutISO, formatRupiah } from '../lib/format'
-import { addDaysISO, daysBetween, periodBounds, periodEnd, periodsToCover } from './period'
+import { addDaysISO, addPeriods, daysBetween, periodBounds, periodEnd, periodsToCover } from './period'
+import { isLeaseActiveOn, plannedCheckoutOf } from './occupancy'
 
 export interface InvoiceDraftInput {
   lease: Lease
@@ -664,6 +665,62 @@ export function summarizeLeaseBilling(
  */
 export function nextDueSortKey(summary: LeaseBillingSummary): string {
   return summary.nextDueDate ?? '9999-12-31'
+}
+
+// ---------- rent that is late but not billed ----------
+
+/** A tenant in the room whose paid period ran out and who has no invoice for the nights since (SPEC 7.33.7). */
+export interface UnbilledLate {
+  lease: Lease
+  /** first night not billed yet = the start of the first period that is owed ('YYYY-MM-DD') */
+  dueDate: string
+  /** periods whose start is on or before today (and before a Rencana keluar); a daily period is one night */
+  periods: number
+  /** periods x lease.price_per_period: rent only, add-ons left out, so it is always an estimate */
+  amount: number
+  /** days from dueDate to today */
+  daysLate: number
+}
+
+const UNBILLED_PERIOD_CAP = 60
+
+/**
+ * Rent owed by active tenants that nobody has invoiced yet (the owner bills when he is paid, so a tenant whose paid
+ * period ran out has no invoice, and the invoice-based receivables do not see him). Counted per lease:
+ * - the tenant is in the room (status active and `isLeaseActiveOn`: a booking that has not started is not counted);
+ * - dueDate = the first night not covered by a non-void rent invoice (latest period_end + 1 day, or start_date when
+ *   nothing was ever billed). This is `summary.nextDueDate` unless the lease has an open invoice: then nextDueDate is
+ *   that invoice's own due date, which is already in the invoice receivables, so it is not used here;
+ * - counted only when dueDate < today (the strictness of an overdue invoice, `finance.ts`: due_date < today);
+ * - periods = how many k >= 0 have addPeriods(dueDate, type, k) <= today (cap 60); with a Rencana keluar only period
+ *   starts before the planned check-out day count;
+ * - amount = periods x price_per_period; daysLate = days from dueDate to today.
+ * A lease that also has an open invoice is still counted: those periods are owed on top of the invoice. Sorted by
+ * dueDate, then by lease id for a stable order.
+ */
+export function unbilledLateRent(leases: Lease[], invoices: Invoice[], payments: Payment[], todayISO: string): UnbilledLate[] {
+  const out: UnbilledLate[] = []
+  for (const lease of leases) {
+    if (lease.status !== 'active' || !isLeaseActiveOn(lease, todayISO)) continue
+    const summary = summarizeLeaseBilling(lease, invoices, payments, todayISO)
+    const dueDate = summary.coveredThrough !== null ? addDaysISO(summary.coveredThrough, 1) : lease.start_date
+    if (dueDate >= todayISO) continue
+    const leaves = plannedCheckoutOf(lease)
+    let periods = 0
+    while (periods < UNBILLED_PERIOD_CAP) {
+      const start = addPeriods(dueDate, lease.period_type, periods)
+      if (start > todayISO || (leaves !== null && start >= leaves)) break
+      periods++
+    }
+    if (periods === 0) continue
+    out.push({ lease, dueDate, periods, amount: periods * lease.price_per_period, daysLate: daysBetween(dueDate, todayISO) })
+  }
+  return out.sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.lease.id.localeCompare(b.lease.id))
+}
+
+/** Total and number of leases of `unbilledLateRent`, for the dashboard, the KPI and the export. */
+export function sumUnbilledLate(items: readonly UnbilledLate[]): { amount: number; leases: number } {
+  return { amount: items.reduce((s, i) => s + i.amount, 0), leases: items.length }
 }
 
 // ---------- deposit ----------

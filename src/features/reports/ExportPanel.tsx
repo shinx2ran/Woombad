@@ -44,7 +44,7 @@ export function ExportPanel({ data, range, rangeLabel, today }: { data: ReportDa
     for (const s of chosen) {
       switch (s.key) {
         case 'summary':
-          sheets.push(buildSummarySheet(data.summary, data.cashflow, data.byCategory, data.byProperty, range, `Laporan ${rangeLabel}`))
+          sheets.push(buildSummarySheet(data.summary, data.cashflow, data.byCategory, data.byProperty, range, `Laporan ${rangeLabel}`, data.unbilledTotal))
           break
         case 'payments':
           sheets.push(buildPaymentsSheet(data.payments, data.invoices, ctx, range, financePropertyIds))

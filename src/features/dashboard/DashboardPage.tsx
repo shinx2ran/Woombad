@@ -37,14 +37,14 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-4">
-      <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <header className="flex flex-col gap-3 xl:flex-row xl:items-end xl:justify-between">
         <div>
           <p className="text-sm text-slate-500">{formatDate(todayISO(), 'EEEE, d MMMM yyyy')}</p>
           <h1 className="text-xl font-semibold text-slate-900 sm:text-2xl">{greeting} 👋</h1>
           <p className="mt-0.5 truncate text-sm text-slate-600">{kosLabel}</p>
         </div>
         {data && data.totals.rooms > 0 && (
-          <div className="hidden sm:block">
+          <div className="hidden min-w-0 sm:block">
             <QuickActions />
           </div>
         )}

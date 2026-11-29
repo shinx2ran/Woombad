@@ -1036,6 +1036,11 @@ create table if not exists public.audit_log (
   new_data jsonb
 );
 create index if not exists audit_log_org_changed_idx on public.audit_log (org_id, changed_at desc);
+-- Who did it, kept (SPEC 7.33.8; the create above is a no-op on an existing installation): the actor's e-mail at the time
+-- of the change. organization_members holds a member's e-mail only while he is a member, so once he was removed the
+-- history could no longer name him. Null for operator changes (no signed-in user) and for older rows of people who are
+-- no longer members. Added without dropping anything.
+alter table public.audit_log add column if not exists changed_by_email text;
 
 create or replace function public.audit_row_change()
 returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
@@ -1044,15 +1049,31 @@ declare
   new_row jsonb := case when tg_op in ('INSERT', 'UPDATE') then to_jsonb(new) end;
   any_row jsonb := coalesce(new_row, old_row);
   org uuid := (case when tg_table_name = 'organizations' then any_row ->> 'id' else any_row ->> 'org_id' end)::uuid;
+  actor uuid := auth.uid();
+  actor_email text;
 begin
   if tg_op = 'UPDATE' and old_row = new_row then return null; end if;
   -- rows removed while an organisation is being deleted (operator only): its history goes with it
   if not exists (select 1 from public.organizations where id = org) then return null; end if;
+  -- the e-mail only names the actor in the history: looking it up must never stop the change it describes
+  if actor is not null then
+    begin
+      select u.email into actor_email from auth.users u where u.id = actor;
+    exception when others then
+      actor_email := null;
+    end;
+  end if;
   -- clock_timestamp keeps several changes made in one request in order
-  insert into public.audit_log (org_id, table_name, row_id, action, changed_by, changed_at, old_data, new_data)
-  values (org, tg_table_name, (any_row ->> 'id')::uuid, lower(tg_op), auth.uid(), clock_timestamp(), old_row, new_row);
+  insert into public.audit_log (org_id, table_name, row_id, action, changed_by, changed_by_email, changed_at, old_data, new_data)
+  values (org, tg_table_name, (any_row ->> 'id')::uuid, lower(tg_op), actor, actor_email, clock_timestamp(), old_row, new_row);
   return null;
 end $$;
+
+-- Rows written before changed_by_email existed: name the people who are still members (later runs find nothing to do).
+update public.audit_log a
+set changed_by_email = m.email
+from public.organization_members m
+where a.changed_by_email is null and a.changed_by is not null and m.org_id = a.org_id and m.user_id = a.changed_by and m.email is not null;
 
 do $$
 declare t text;
