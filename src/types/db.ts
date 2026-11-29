@@ -140,6 +140,8 @@ export interface AuditLogEntry {
   row_id: string | null
   action: AuditAction
   changed_by: string | null
+  /** the actor's e-mail kept on the row by the trigger, so it survives removing the member (older rows: absent) */
+  changed_by_email?: string | null
   changed_at: string
   old_data: Record<string, unknown> | null
   new_data: Record<string, unknown> | null

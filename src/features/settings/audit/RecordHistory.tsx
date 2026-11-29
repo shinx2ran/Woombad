@@ -45,7 +45,7 @@ function OnlineRecordHistory({ table, rowId }: { table: 'payments' | 'invoices';
           <li key={e.id} className="text-xs text-slate-600">
             <p>
               <span className="font-medium text-slate-900">{s.actionLabel === 'Tambah' ? 'Dibuat' : s.actionLabel === 'Ubah' ? 'Diubah' : 'Dihapus'}</span> ·{' '}
-              {formatDateTime(e.changed_at)} · <span className="break-all">{actorLabel(e.changed_by, emails)}</span>
+              {formatDateTime(e.changed_at)} · <span className="break-all">{actorLabel(e.changed_by, emails, e.changed_by_email)}</span>
             </p>
             {s.changes.length > 0 && (
               <ul className="mt-0.5 list-disc pl-4">

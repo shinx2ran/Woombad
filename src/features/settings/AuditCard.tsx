@@ -1,18 +1,33 @@
 import { useMemo, useState } from 'react'
+import { keepPreviousData } from '@tanstack/react-query'
 import { History, RefreshCw } from 'lucide-react'
-import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, LoadingState, useToast } from '../../components/ui'
+import { Badge, Button, Card, CardBody, CardHeader, ConfirmDialog, Input, LoadingState, Select, useToast } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
 import { formatDateTime } from '../../lib/format'
 import type { AuditAction, AuditLogEntry } from '../../types/db'
 import { actorLabel, memberEmails, relativeTime, summarizeAuditEntry, type RefResolver } from './audit/auditSummary'
+import {
+  AUDIT_MAX,
+  AUDIT_PAGE,
+  AUDIT_TABLE_OPTIONS,
+  auditCountText,
+  auditEmptyText,
+  auditFilterError,
+  auditListOptions,
+  defaultAuditFilters,
+  nextAuditLimit,
+  restoreCheckOptions,
+  splitFetched,
+  visibleEntries,
+  wibTodayISO,
+  type AuditFilters,
+} from './audit/auditFilter'
 import { PROPERTY_PARTIAL_NOTE, restoreState, type RestorableTable, type RestoreState } from './audit/restore'
 import { useRestoreDeleted } from './audit/useRestoreDeleted'
 
 // ---------------------------------------------------------------- Change history (SPEC 6.3, owner/admin)
 
-const LIMIT = 100
-const PAGE = 20
 const CHANGES_COLLAPSED = 3
 
 const ACTION_TONE: Record<AuditAction, 'success' | 'info' | 'danger'> = {
@@ -39,11 +54,21 @@ export function AuditCard({ isLocalMode }: { isLocalMode: boolean }) {
 
 function OnlineAuditCard() {
   const { properties } = useOrg()
-  const log = useTable('audit_log', { orderBy: { column: 'changed_at', ascending: false }, limit: LIMIT }, { staleTime: 0 })
+  const [filters, setFilters] = useState<AuditFilters>(() => defaultAuditFilters(wibTodayISO()))
+  const [limit, setLimit] = useState(AUDIT_PAGE)
+  const filterError = auditFilterError(filters)
+  const log = useTable(
+    'audit_log',
+    auditListOptions(filters, limit),
+    { staleTime: 0, enabled: filterError === null, placeholderData: keepPreviousData },
+  )
+  // The limit the rows in `log.data` were fetched with: while a new limit loads (kept previous data), the old rows
+  // must still be split with the old limit, or the probe row would be counted as a change.
+  const [dataLimit, setDataLimit] = useState(limit)
+  if (!log.isPlaceholderData && dataLimit !== limit) setDataLimit(limit)
   const members = useTable('organization_members')
   const rooms = useTable('rooms')
   const tenants = useTable('tenants')
-  const [shown, setShown] = useState(PAGE)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const { restore } = useRestoreDeleted()
   const toast = useToast()
@@ -51,7 +76,19 @@ function OnlineAuditCard() {
   const [restoring, setRestoring] = useState<AuditLogEntry | null>(null)
   const [restoreBusy, setRestoreBusy] = useState(false)
 
-  const entries = useMemo(() => log.data ?? [], [log.data])
+  const fetched = useMemo(() => splitFetched(log.data ?? [], dataLimit), [log.data, dataLimit])
+  const entries = fetched.rows
+  const visible = useMemo(() => visibleEntries(entries, filters.showAuto), [entries, filters.showAuto])
+  // Inserts of the shown deleted rows, fetched without the card's filters (see restoreCheckOptions).
+  const checkOpts = useMemo(() => restoreCheckOptions(visible), [visible])
+  const restoreCheck = useTable('audit_log', checkOpts ?? {}, { staleTime: 0, enabled: checkOpts !== null })
+  const restoreEvidence = useMemo(() => [...entries, ...(checkOpts ? (restoreCheck.data ?? []) : [])], [entries, checkOpts, restoreCheck.data])
+  const checking = checkOpts !== null && restoreCheck.isPending
+  const reload = () => Promise.all([log.refetch(), checkOpts ? restoreCheck.refetch() : null])
+  const changeFilters = (patch: Partial<AuditFilters>) => {
+    setFilters((f) => ({ ...f, ...patch }))
+    setLimit(AUDIT_PAGE)
+  }
   const emails = useMemo(() => memberEmails(members.data ?? [], entries), [members.data, entries])
   const resolve = useMemo<RefResolver>(() => {
     const names = new Map<string, string>()
@@ -74,7 +111,6 @@ function OnlineAuditCard() {
 
   // Relative times ('3 jam lalu') are measured from when the list was loaded.
   const now = new Date(log.dataUpdatedAt)
-  const visible = entries.slice(0, shown)
   const restoringSummary = restoring ? summarizeAuditEntry(restoring, resolve) : null
 
   const confirmRestore = async () => {
@@ -84,11 +120,11 @@ function OnlineAuditCard() {
       const { fileDropped, note } = await restore(restoring.table_name as RestorableTable, restoring.old_data)
       toast.success(`${restoringSummary?.tableLabel ?? 'Data'} dipulihkan.${fileDropped ? ' Fotonya tidak ikut kembali.' : ''}${note ? ` ${note}` : ''}`)
       setRestoring(null)
-      void log.refetch()
+      void reload()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal memulihkan.')
       setRestoring(null)
-      void log.refetch()
+      void reload()
     } finally {
       setRestoreBusy(false)
     }
@@ -98,42 +134,50 @@ function OnlineAuditCard() {
     <Card className="lg:col-span-2">
       <CardHeader
         title="Riwayat perubahan"
-        subtitle={`${LIMIT} perubahan terakhir: siapa, kapan, apa`}
+        subtitle="Siapa mengubah apa, dan kapan"
         action={
-          <Button variant="ghost" size="sm" icon={<RefreshCw className="h-4 w-4" />} onClick={() => void log.refetch()} loading={log.isFetching} aria-label="Muat ulang riwayat">
+          <Button variant="ghost" size="sm" icon={<RefreshCw className="h-4 w-4" />} onClick={() => void reload()} loading={log.isFetching} aria-label="Muat ulang riwayat">
             <span className="hidden sm:inline">Muat ulang</span>
           </Button>
         }
       />
       <CardBody className="space-y-3">
-        {log.isPending ? (
+        <AuditFilterBar filters={filters} onChange={changeFilters} members={members.data ?? []} error={filterError} />
+        {filterError ? null : log.isPending ? (
           <LoadingState />
         ) : log.isError ? (
           <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">
             Riwayat belum dapat dimuat. {log.error instanceof Error ? log.error.message : ''}
           </p>
-        ) : entries.length === 0 ? (
-          <p className="py-6 text-center text-sm text-slate-500">Belum ada perubahan tercatat.</p>
         ) : (
           <>
-            <ul className="divide-y divide-slate-100">
-              {visible.map((e) => (
-                <AuditRow
-                  key={e.id}
-                  entry={e}
-                  who={actorLabel(e.changed_by, emails)}
-                  resolve={resolve}
-                  now={now}
-                  expanded={expanded.has(e.id)}
-                  onToggle={() => toggle(e.id)}
-                  restore={restoreState(e, entries)}
-                  onRestore={() => setRestoring(e)}
-                />
-              ))}
-            </ul>
-            {entries.length > shown && (
-              <Button variant="outline" fullWidth onClick={() => setShown((n) => n + PAGE)}>
-                Lihat lainnya ({Math.min(PAGE, entries.length - shown)})
+            <p className="text-xs text-slate-600" data-testid="audit-count">
+              {auditCountText(visible.length, fetched.hasMore, dataLimit)}
+            </p>
+            {visible.length === 0 ? (
+              <p className="py-6 text-center text-sm text-slate-500">
+                {auditEmptyText(entries.length, fetched.hasMore, dataLimit)}
+              </p>
+            ) : (
+              <ul className="divide-y divide-slate-100">
+                {visible.map((e) => (
+                  <AuditRow
+                    key={e.id}
+                    entry={e}
+                    who={actorLabel(e.changed_by, emails, e.changed_by_email)}
+                    resolve={resolve}
+                    now={now}
+                    expanded={expanded.has(e.id)}
+                    onToggle={() => toggle(e.id)}
+                    restore={checking ? 'unsupported' : restoreState(e, restoreEvidence)}
+                    onRestore={() => setRestoring(e)}
+                  />
+                ))}
+              </ul>
+            )}
+            {fetched.hasMore && dataLimit < AUDIT_MAX && (
+              <Button variant="outline" fullWidth loading={log.isFetching} onClick={() => setLimit(nextAuditLimit(limit))}>
+                Muat lebih banyak
               </Button>
             )}
           </>
@@ -160,6 +204,37 @@ function OnlineAuditCard() {
         }
       />
     </Card>
+  )
+}
+
+function AuditFilterBar({
+  filters,
+  onChange,
+  members,
+  error,
+}: {
+  filters: AuditFilters
+  onChange: (patch: Partial<AuditFilters>) => void
+  members: { user_id: string; email: string | null }[]
+  error: string | null
+}) {
+  const people = [{ value: '', label: 'Semua' }, ...members.map((m) => ({ value: m.user_id, label: m.email ?? 'Anggota tanpa e-mail' }))]
+  return (
+    <div className="space-y-2 rounded-lg bg-slate-50 p-3" role="group" aria-label="Filter riwayat">
+      <div className="grid grid-cols-2 gap-2">
+        <Input label="Dari" type="date" value={filters.from} max={filters.to || undefined} onChange={(e) => onChange({ from: e.target.value })} />
+        <Input label="Sampai" type="date" value={filters.to} min={filters.from || undefined} onChange={(e) => onChange({ to: e.target.value })} />
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <Select label="Jenis data" value={filters.table} options={AUDIT_TABLE_OPTIONS} onChange={(e) => onChange({ table: e.target.value })} />
+        <Select label="Orang" value={filters.actor} options={people} onChange={(e) => onChange({ actor: e.target.value })} />
+      </div>
+      {error && <p className="text-xs text-red-600">{error}</p>}
+      <label className="flex items-center gap-2 text-sm text-slate-700">
+        <input type="checkbox" role="switch" checked={filters.showAuto} onChange={(e) => onChange({ showAuto: e.target.checked })} />
+        Tampilkan perubahan otomatis
+      </label>
+    </div>
   )
 }
 
