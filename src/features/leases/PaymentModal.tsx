@@ -118,6 +118,7 @@ export function PaymentModal(props: PaymentModalProps) {
       })
       toast.success(result.remaining <= 0 ? 'Pembayaran dicatat (Lunas)' : 'Pembayaran dicatat (DP / Sebagian)')
       if (result.excessRecorded > 0) toast.toast(`Kelebihan ${formatRupiah(result.excessRecorded)} dicatat sebagai Pemasukan Lain.`)
+      if (result.excessWarning) toast.error(result.excessWarning, { durationMs: 12_000 })
       setReceipt({
         remaining: result.remaining,
         text: receiptText({

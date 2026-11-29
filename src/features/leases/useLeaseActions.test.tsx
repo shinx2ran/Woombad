@@ -431,3 +431,133 @@ describe('Ubah pembayaran & harga sewa tagihan (SPEC 7.5)', () => {
     expect(invalidate).toHaveBeenCalledWith('invoices', 'payments')
   })
 })
+
+describe('a rent payment is never recorded twice by accident (SPEC 7.33)', () => {
+  const pay = (over: Record<string, unknown> = {}) => ({
+    amount: 500_000,
+    paidAt: '2026-10-05',
+    method: 'cash' as const,
+    notes: null,
+    ...over,
+  })
+  const octPayments = async () => (await repo.list('payments')).filter((p) => p.invoice_id === OCT)
+
+  it('a payment recorded meanwhile (second phone): the stale screen copy is refused and nothing is inserted', async () => {
+    await seed()
+    const before = await data()
+    const stale = byId(before.invoices, OCT)
+    // the other phone recorded 300.000 after this screen loaded
+    await repo.insert('payments', { property_id: 'P1', invoice_id: OCT, lease_id: lease.id, amount: 300_000, paid_at: '2026-10-04', method: 'cash', kind: 'rent', notes: null })
+    await expect(actions().recordRentPayment({ invoice: stale, lease: before.lease, payments: before.payments, ...pay() })).rejects.toThrow(LEASE_DATA_CHANGED_MESSAGE)
+    expect(await octPayments()).toHaveLength(2)
+    expect(invalidate).toHaveBeenCalledWith('invoices', 'payments')
+  })
+
+  it('an invoice that is gone, void or has another total is refused', async () => {
+    await seed()
+    const before = await data()
+    const stale = byId(before.invoices, OCT)
+    await repo.update('invoices', OCT, { total_amount: 1_400_000, base_amount: 1_400_000 })
+    await expect(actions().recordRentPayment({ invoice: stale, lease: before.lease, payments: before.payments, ...pay() })).rejects.toThrow(LEASE_DATA_CHANGED_MESSAGE)
+    // void on the other phone: a Nov invoice without payments
+    const nov = byId(before.invoices, NOV)
+    await repo.update('invoices', NOV, { status: 'void' })
+    await expect(actions().recordRentPayment({ invoice: nov, lease: before.lease, payments: before.payments, ...pay() })).rejects.toThrow(LEASE_DATA_CHANGED_MESSAGE)
+    expect((await repo.list('payments')).filter((p) => p.invoice_id === NOV)).toHaveLength(0)
+    expect(await octPayments()).toHaveLength(1)
+    // gone: the row no longer exists (test data in LocalRepo); a refusal, not a TypeError
+    await repo.remove('invoices', NOV)
+    await expect(actions().recordRentPayment({ invoice: nov, lease: before.lease, payments: before.payments, ...pay() })).rejects.toThrow(LEASE_DATA_CHANGED_MESSAGE)
+    expect((await repo.list('payments')).filter((p) => p.invoice_id === NOV)).toHaveLength(0)
+  })
+
+  it('a second call with the same stale screen copy after a success is refused: the money is recorded once', async () => {
+    await seed()
+    const before = await data()
+    const stale = byId(before.invoices, OCT)
+    const input = { invoice: stale, lease: before.lease, payments: before.payments, ...pay({ amount: 1_000_000 }) }
+    const result = await actions().recordRentPayment(input)
+    expect(result).toMatchObject({ remaining: 0, excessRecorded: 0 })
+    await expect(actions().recordRentPayment(input)).rejects.toThrow(LEASE_DATA_CHANGED_MESSAGE)
+    expect(await octPayments()).toHaveLength(2)
+    expect(byId((await data()).invoices, OCT).status).toBe('paid')
+  })
+
+  it('a failing status sync after the insert still resolves: one payment, tables invalidated', async () => {
+    await seed()
+    const before = await data()
+    const stale = byId(before.invoices, OCT)
+    state.repo = { ...repo, update: async () => { throw new Error('Tidak dapat terhubung ke server.') } } as OrgRepo
+    const result = await actions().recordRentPayment({ invoice: stale, lease: before.lease, payments: before.payments, ...pay({ amount: 1_000_000 }) })
+    expect(result).toMatchObject({ remaining: 0, excessRecorded: 0 })
+    expect(await octPayments()).toHaveLength(2)
+    expect(invalidate).toHaveBeenCalledWith('payments', 'invoices')
+  })
+
+  it('excess as other still works: rent 1.000.000 and 100.000 other, once', async () => {
+    await seed()
+    const before = await data()
+    const result = await actions().recordRentPayment({
+      invoice: byId(before.invoices, OCT),
+      lease: before.lease,
+      payments: before.payments,
+      ...pay({ amount: 1_100_000, excessAsOther: true }),
+    })
+    expect(result).toMatchObject({ remaining: 0, excessRecorded: 100_000 })
+    const after = await data()
+    expect(after.payments.filter((p) => p.kind === 'other').map((p) => p.amount)).toEqual([100_000])
+    expect(after.payments.filter((p) => p.invoice_id === OCT).map((p) => p.amount).sort((a, b) => a - b)).toEqual([500_000, 1_000_000])
+  })
+
+  it('a failing excess insert after the rent row does not report failure: success with a warning, rent once', async () => {
+    await seed()
+    const before = await data()
+    const real = repo.insert.bind(repo)
+    state.repo = {
+      ...repo,
+      get: repo.get.bind(repo),
+      list: repo.list.bind(repo),
+      update: repo.update.bind(repo),
+      insert: async (table: string, row: { kind?: string }) => {
+        if (row.kind === 'other') throw new Error('Tidak dapat terhubung ke server.')
+        return real(table as never, row as never)
+      },
+    } as unknown as OrgRepo
+    const result = await actions().recordRentPayment({
+      invoice: byId(before.invoices, OCT),
+      lease: before.lease,
+      payments: before.payments,
+      ...pay({ amount: 1_100_000, excessAsOther: true }),
+    })
+    expect(result).toMatchObject({ remaining: 0, excessRecorded: 0 })
+    expect(result.excessWarning).toContain('Periksa dulu di Pemasukan Lain')
+    expect(result.excessWarning).toContain('Rp 100.000')
+    expect((await octPayments()).map((p) => p.amount).sort((a, b) => a - b)).toEqual([500_000, 1_000_000])
+    expect(invalidate).toHaveBeenCalledWith('payments', 'invoices')
+  })
+
+  it('potong jaminan with the deposit already used on another phone is refused; nothing is written', async () => {
+    await seed({ deposit: 600_000 })
+    const before = await data()
+    const stale = byId(before.invoices, NOV)
+    // the other phone used 500.000 of the 600.000 held on the September invoice
+    await repo.insert('payments', { property_id: 'P1', invoice_id: SEP, lease_id: lease.id, amount: 500_000, paid_at: '2026-10-01', method: 'deposit', kind: 'rent', notes: null })
+    await expect(
+      actions().recordRentPayment({ invoice: stale, lease: before.lease, payments: before.payments, ...pay({ amount: 400_000, method: 'deposit' }) }),
+    ).rejects.toThrow('Jaminan yang dipegang hanya Rp 100.000.')
+    expect((await repo.list('payments')).filter((p) => p.invoice_id === NOV)).toHaveLength(0)
+    // within what is still held it goes through
+    await actions().recordRentPayment({ invoice: stale, lease: before.lease, payments: before.payments, ...pay({ amount: 100_000, method: 'deposit' }) })
+    expect((await repo.list('payments')).filter((p) => p.invoice_id === NOV).map((p) => p.amount)).toEqual([100_000])
+  })
+
+  it('potong jaminan with settle-as-discount: the deposit refusal comes before the discount is written', async () => {
+    await seed({ deposit: 100_000 })
+    const before = await data()
+    const oct = byId(before.invoices, OCT)
+    await expect(
+      actions().recordRentPayment({ invoice: oct, lease: before.lease, payments: before.payments, ...pay({ amount: 400_000, method: 'deposit', settleWithDiscount: true }) }),
+    ).rejects.toThrow('Jaminan yang dipegang hanya Rp 100.000.')
+    expect(byId((await data()).invoices, OCT)).toMatchObject({ discount_amount: 0, total_amount: 1_500_000 })
+  })
+})
