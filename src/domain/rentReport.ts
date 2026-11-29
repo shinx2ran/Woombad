@@ -1,5 +1,5 @@
 /**
- * Which kind of stay and which room earns the most (Laporan, SPEC 7.34). Pure functions; the cards only render them.
+ * Which kind of stay and which room earns the most (Laporan, SPEC 7.33.9). Pure functions; the cards only render them.
  *
  * Pendapatan sewa here is EXACTLY `summarizeFinance().rentRevenue`: payments of kind 'rent' by `paid_at` in the range
  * and the property filter, any method (potong jaminan included), a payment on a biaya tambahan left out

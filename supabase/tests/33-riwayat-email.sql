@@ -1,4 +1,4 @@
--- Riwayat perubahan (SPEC 7.33): audit_log.changed_by_email, the actor's e-mail kept at the time of the change so the
+-- Riwayat perubahan (SPEC 7.33.8): audit_log.changed_by_email, the actor's e-mail kept at the time of the change so the
 -- history still names a person after he is removed from the organisation. Written by the audit trigger from auth.users;
 -- null for operator changes and for accounts without an e-mail; never a reason for the audited change to fail; not
 -- writable through the API; older rows of current members are filled in by schema.sql.

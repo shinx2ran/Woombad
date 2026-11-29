@@ -97,7 +97,7 @@ export function KpiGrid({ data }: { data: ReportData }) {
                 Terlambat {formatRupiah(s.overdue)} · Belum jatuh tempo {formatRupiah(s.notYetDue)}
               </span>
               {data.unbilledTotal.leases > 0 && (
-                // SPEC 7.33: late rent nobody has invoiced yet, as of today; never part of the figure above
+                // SPEC 7.33.7: late rent nobody has invoiced yet, as of today; never part of the figure above
                 <span data-testid="kpi-unbilled-late" className="font-medium text-amber-700">
                   Belum ditagih (telat), per hari ini: ± {formatRupiah(data.unbilledTotal.amount)} · {data.unbilledTotal.leases} kamar
                 </span>

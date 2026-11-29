@@ -25,8 +25,8 @@ const noHorizontalScroll = (page: Page) => page.evaluate(() => document.document
 
 test.use({ timezoneId: 'Asia/Jakarta' })
 
-// SPEC 7.33-7.35: the lease page's main action, the order of Lainnya, the unused nights at an early check-out
-test.describe('Halaman sewa: bayar, urutan menu, checkout dini (SPEC 7.33-7.35)', () => {
+// SPEC 7.33.2, 7.33.5, 7.33.10: the lease page's main action, the order of Lainnya, the unused nights at an early check-out
+test.describe('Halaman sewa: bayar, urutan menu, checkout dini (SPEC 7.33.2, 7.33.5, 7.33.10)', () => {
   test.beforeEach(async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-11-10T10:00:00+07:00'))
     await page.setViewportSize({ width: 360, height: 780 })

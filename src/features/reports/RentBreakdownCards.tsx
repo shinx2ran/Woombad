@@ -10,7 +10,7 @@ const DASH = '–'
 /** A table line with a name, so the 'unclassified' / 'unassigned' remainder can sit beside the real rows. */
 type TypeLine = { key: string; label: string; amount: number; payments: number; share: number | null; muted?: boolean }
 
-/** SPEC 7.34: Pendapatan sewa of the period per jenis sewa (Harian / Mingguan / Bulanan). Total = 'Sewa' of the Pendapatan card. */
+/** SPEC 7.33.9: Pendapatan sewa of the period per jenis sewa (Harian / Mingguan / Bulanan). Total = 'Sewa' of the Pendapatan card. */
 export function RentByTypeCard({ data }: { data: ReportData }) {
   const { rentByType: r } = data
   const lines: TypeLine[] = r.rows.map((row: RentByTypeRow) => ({ key: row.type, label: PERIOD_TYPE_LABEL[row.type], amount: row.amount, payments: row.payments, share: row.share }))
@@ -51,7 +51,7 @@ export function RentByTypeCard({ data }: { data: ReportData }) {
 /** One line of the room table: a room, or the rent that belongs to no room of the list. */
 type RoomLine = { key: string; row: RentByRoomRow | null; amount: number }
 
-/** SPEC 7.34: Pendapatan sewa per kamar of the filtered kos, with the nights the room was occupied. Total = 'Sewa' of the Pendapatan card. */
+/** SPEC 7.33.9: Pendapatan sewa per kamar of the filtered kos, with the nights the room was occupied. Total = 'Sewa' of the Pendapatan card. */
 export function RentByRoomCard({ data }: { data: ReportData }) {
   const { rentByRoom: r, visibleProperties } = data
   const kosName = new Map(visibleProperties.map((p) => [p.id, p.name]))

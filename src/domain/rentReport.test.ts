@@ -6,7 +6,7 @@ import { buildPaymentsSheet } from './export'
 import { addDaysISO } from './period'
 import { mergedNightCount, occupiedNights, paymentPeriodType, rentIncomeByRoom, rentIncomeByType, rentPaymentsInRange } from './rentReport'
 
-// SPEC 7.34: Pendapatan sewa per jenis sewa and per kamar; both add up to summarizeFinance().rentRevenue
+// SPEC 7.33.9: Pendapatan sewa per jenis sewa and per kamar; both add up to summarizeFinance().rentRevenue
 
 const TS = '2026-01-01T00:00:00Z'
 const NOV = { start: '2026-11-01', end: '2026-11-30' }

@@ -25,7 +25,7 @@ export interface DashboardData {
   month: FinanceSummary
   comparison: PeriodComparison
   isPartial: boolean
-  /** SPEC 7.33: rent that is late but has no invoice yet, as of today (estimate, rent only); the invoice figures never include it */
+  /** SPEC 7.33.7: rent that is late but has no invoice yet, as of today (estimate, rent only); the invoice figures never include it */
   unbilledLate: { amount: number; leases: number }
   attention: AttentionSection[]
   attentionCount: number

@@ -133,7 +133,7 @@ test.describe('Pengembalian tidak dicatat dua kali (SPEC 2a)', () => {
   })
 })
 
-test.describe('Penyewa kembar (SPEC 7.33)', () => {
+test.describe('Penyewa kembar (SPEC 7.33.4)', () => {
   async function openNewTenant(page: Page) {
     await page.goto('/penyewa?new=1')
     const form = page.getByRole('dialog')

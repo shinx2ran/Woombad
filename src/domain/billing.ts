@@ -669,7 +669,7 @@ export function nextDueSortKey(summary: LeaseBillingSummary): string {
 
 // ---------- rent that is late but not billed ----------
 
-/** A tenant in the room whose paid period ran out and who has no invoice for the nights since (SPEC 7.33). */
+/** A tenant in the room whose paid period ran out and who has no invoice for the nights since (SPEC 7.33.7). */
 export interface UnbilledLate {
   lease: Lease
   /** first night not billed yet = the start of the first period that is owed ('YYYY-MM-DD') */

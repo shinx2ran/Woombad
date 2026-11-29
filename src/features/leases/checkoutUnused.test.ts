@@ -3,7 +3,7 @@ import type { Invoice, Payment } from '../../types/db'
 import { checkoutUnused } from './checkoutUnused'
 import { futureInvoicesAtCheckout } from './leaseUtils'
 
-// SPEC 7.35: nights already paid that an early check-out leaves unused (information only)
+// SPEC 7.33.10: nights already paid that an early check-out leaves unused (information only)
 const inv = (id: string, start: string, end: string, total: number, over: Partial<Invoice> = {}): Invoice =>
   ({ id, lease_id: 'L1', period_start: start, period_end: end, base_amount: total, addons_amount: 0, extra_amount: 0, discount_amount: 0, total_amount: total, status: 'paid', ...over }) as Invoice
 const pay = (invoiceId: string, amount: number): Payment => ({ id: `p-${invoiceId}`, invoice_id: invoiceId, lease_id: 'L1', amount, kind: 'rent' }) as Payment

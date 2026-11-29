@@ -4,7 +4,7 @@ import { sumUnbilledLate, unbilledLateRent } from './billing'
 import { buildSummarySheet } from './export'
 import { summarizeFinance } from './finance'
 
-// SPEC 7.33: rent that is late but has no invoice yet (the owner bills when he is paid)
+// SPEC 7.33.7: rent that is late but has no invoice yet (the owner bills when he is paid)
 
 const TODAY = '2026-11-29'
 
@@ -159,7 +159,7 @@ describe('unbilledLateRent', () => {
   })
 })
 
-describe('Ringkasan export (SPEC 7.33)', () => {
+describe('Ringkasan export (SPEC 7.33.7)', () => {
   const range = { start: '2026-11-01', end: '2026-11-30' }
   const summary = summarizeFinance([], [], [], range, undefined, TODAY)
   const labels = (rows: Record<string, unknown>[]) => rows.map((r) => r.label)

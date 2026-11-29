@@ -6,7 +6,7 @@ import type { Invoice, Lease, Payment } from '../../types/db'
 import { CheckoutModal } from './LifecycleModals'
 import type { LeaseActions } from './useLeaseActions'
 
-// SPEC 7.35: monthly Rp 1.500.000, invoice 8 Nov - 7 Dec paid in full, check-out 10 Nov
+// SPEC 7.33.10: monthly Rp 1.500.000, invoice 8 Nov - 7 Dec paid in full, check-out 10 Nov
 const lease = {
   id: 'L1', org_id: 'o', property_id: 'P1', room_id: 'R1', tenant_id: 'T1', period_type: 'monthly', price_per_period: 1_500_000, deposit_amount: 0,
   start_date: '2026-11-08', end_date: '2026-12-07', status: 'active', checkout_date: null, notes: null,
@@ -25,7 +25,7 @@ function renderCheckout(invoices: Invoice[], payments: Payment[], initialDate: s
 
 afterEach(cleanup)
 
-describe('Checkout: paid nights left unused (SPEC 7.35)', () => {
+describe('Checkout: paid nights left unused (SPEC 7.33.10)', () => {
   it('names the nights and the rupiah once; the date can be changed; no refund is prefilled', () => {
     renderCheckout([invoice('a', '2026-11-08', '2026-12-07', 1_500_000)], [paid('a', 1_500_000)], '2026-11-10')
     expect(screen.getByTestId('checkout-unused').textContent).toContain('Sudah dibayar sampai malam 7 Des: 28 malam (Rp 1.400.000) belum terpakai bila check-out 10 Nov.')

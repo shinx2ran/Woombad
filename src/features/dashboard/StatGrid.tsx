@@ -85,7 +85,7 @@ export function StatGrid({ data, singleProperty }: { data: DashboardData; single
             <>
               {`${formatRupiah(month.notYetDue)} belum jatuh tempo · total piutang ${formatRupiah(month.outstanding)}`}
               {unbilledLate.leases > 0 && (
-                // SPEC 7.33: a separate line, never added to the invoice figures above
+                // SPEC 7.33.7: a separate line, never added to the invoice figures above
                 <span data-testid="unbilled-late" className="mt-0.5 block font-medium text-amber-700">
                   Belum ditagih (telat): ± {formatRupiah(unbilledLate.amount)} · {unbilledLate.leases} kamar
                 </span>

@@ -151,7 +151,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   const future = useMemo(() => futureInvoicesAtCheckout(lease.id, invoices, payments, date), [lease.id, invoices, payments, date])
   const unrecorded = useMemo(() => unrecordedRentRefunds(lease.id, invoices, payments, expenses), [lease.id, invoices, payments, expenses])
   const paidAhead = future.paid.filter((i) => !unrecorded.some((r) => r.invoice.id === i.id))
-  // SPEC 7.35: paid nights this check-out date leaves unused (information only); the paid-ahead note below keeps only
+  // SPEC 7.33.10: paid nights this check-out date leaves unused (information only); the paid-ahead note below keeps only
   // the invoices this count does not already state
   const unused = checkoutUnused(lease.id, invoices, payments, date, paidAhead, new Set(unrecorded.map((r) => r.invoice.id)))
   const open_ = useMemo(() => {

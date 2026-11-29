@@ -155,7 +155,7 @@ export function LeaseDetailPage() {
   const openInvoices = openInvoicesSorted(lease.id, leaseInvoices, data.payments)
   // SPEC 7.31: what the tenant still owes = rent + open charges (the summary keeps charges apart)
   const owed = summary.outstanding + summary.chargesOutstanding
-  // SPEC 7.34: an active lease that still owes something: recording the payment is the main action, the next bill the second
+  // SPEC 7.33.5: an active lease that still owes something: recording the payment is the main action, the next bill the second
   const payFirst = isActive && owed > 0 && openInvoices.length > 0
   // A freshly issued invoice (NextInvoiceModal.onCreated) may not be in the query cache yet: fall back to the inserted row.
   const sharedInvoice = shareInvoice ? (leaseInvoices.find((i) => i.id === shareInvoice.id) ?? shareInvoice) : null
@@ -215,7 +215,7 @@ export function LeaseDetailPage() {
   if (isActive) {
     menuItems.push({ label: 'Perpanjang', hint: 'Buat tagihan periode berikutnya', icon: <CalendarPlus className="h-4 w-4" />, onClick: () => openNextInvoice(false) })
     menuItems.push({ label: 'Bayar & perpanjang', hint: 'Tagihan periode berikutnya, langsung lunas', icon: <Wallet className="h-4 w-4" />, onClick: () => openNextInvoice(true) })
-    // Order (SPEC 7.34): what the front desk does daily first, rarely used and risky things last.
+    // Order (SPEC 7.33.5): what the front desk does daily first, rarely used and risky things last.
     // Staff may check out (SPEC 6.2; the modal explains when future invoices need an admin).
     menuItems.push({ label: 'Checkout', hint: 'Penyewa keluar; selesaikan jaminan', icon: <DoorOpen className="h-4 w-4" />, onClick: () => setModal('checkout') })
     menuItems.push(chargeItem)

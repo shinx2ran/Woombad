@@ -1,5 +1,5 @@
 /**
- * Checkout with nights already paid (SPEC 7.35): what the checkout sheet tells the owner when the chosen check-out date
+ * Checkout with nights already paid (SPEC 7.33.10): what the checkout sheet tells the owner when the chosen check-out date
  * leaves paid nights unused. Information only: no amount is changed and nothing is refunded by the app. Pure.
  *
  * The count is moveCredit.unusedPaidRent from the check-out day (the night of that day is already empty, SPEC 7.3): the

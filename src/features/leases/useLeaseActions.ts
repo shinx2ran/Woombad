@@ -217,7 +217,7 @@ export function useLeaseActions() {
      * total = base + add-on + extra − discount, and since the rent of an invoice can be corrected (SPEC 7.5) another
      * device may have changed it after this screen loaded. Refuse with the usual message instead of a raw DB error.
      *
-     * With `screenPayments` (SPEC 7.33, a rent payment) the invoice must also still be open and its rent payments must
+     * With `screenPayments` (SPEC 7.33.2, a rent payment) the invoice must also still be open and its rent payments must
      * add up to what the screen shows: a payment recorded meanwhile (second phone, a tap whose answer got lost) makes the
      * screen's outstanding amount wrong. `strict: false` then compares only the total, the amount a payment is checked
      * against; the default also compares every part (needed when the write changes the discount).
@@ -380,7 +380,7 @@ export function useLeaseActions() {
     }
 
     /**
-     * SPEC 7.33: a rent payment is never recorded twice by accident. Everything is checked on fresh rows before the first
+     * SPEC 7.33.2: a rent payment is never recorded twice by accident. Everything is checked on fresh rows before the first
      * write (the invoice still open with the same total and the same payments as on screen; for 'Potong jaminan' the
      * deposit held now covers the amount), so a stale screen or a second phone is refused with nothing written. Once the
      * payment row is saved the action reports success: the invoice status is derived by the database trigger anyway, so a

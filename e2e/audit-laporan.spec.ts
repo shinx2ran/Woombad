@@ -10,10 +10,10 @@ const noSideScroll = (page: Page) => page.evaluate(() => document.documentElemen
 
 test.use({ timezoneId: 'Asia/Jakarta' })
 
-// SPEC 7.33: rent that is late but not invoiced yet. Mode Demo on 10 Nov 2026 has no such tenant. A daily guest
+// SPEC 7.33.7: rent that is late but not invoiced yet. Mode Demo on 10 Nov 2026 has no such tenant. A daily guest
 // ("Tamu Telat", Rp 180.000 / malam) checks in on 10 Nov paying one night, so he is paid through the night of 10 Nov and
 // has no invoice for 11 Nov on. On 13 Nov: due 11 Nov, 3 nights (11, 12, 13), Rp 540.000, 2 days late.
-test.describe('Belum ditagih (telat) (SPEC 7.33)', () => {
+test.describe('Belum ditagih (telat) (SPEC 7.33.7)', () => {
   test.beforeEach(async ({ page }) => {
     mkdirSync(SHOTS, { recursive: true })
     await page.clock.setFixedTime(new Date('2026-11-10T10:00:00+07:00'))
@@ -104,8 +104,8 @@ test.describe('Belum ditagih (telat) (SPEC 7.33)', () => {
 const rupiah = (text: string): number => Number(text.replace(/[^\d]/g, ''))
 const TABS = ['Harian', 'Mingguan', 'Bulanan', 'Tahunan', 'Kustom'] as const
 
-// SPEC 7.34 and Laporan on a phone. Mode Demo on 10 Nov 2026.
-test.describe('Laporan di HP, 360x780 (SPEC 7.34)', () => {
+// SPEC 7.33.9 and 7.33.11 (Laporan on a phone). Mode Demo on 10 Nov 2026.
+test.describe('Laporan di HP, 360x780 (SPEC 7.33.9, 7.33.11)', () => {
   test.beforeEach(async ({ page }) => {
     mkdirSync(SHOTS, { recursive: true })
     await page.clock.setFixedTime(new Date('2026-11-10T10:00:00+07:00'))

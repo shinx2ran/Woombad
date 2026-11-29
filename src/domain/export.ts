@@ -163,7 +163,7 @@ function rentTypeCell(p: Payment, invoiceById: ReadonlyMap<string, Invoice>, lea
  * Payments in range (by paid_at), sorted by paid_at then created_at.
  * Columns: Tanggal, Kos, Kamar, Penyewa, Jenis, Jenis sewa, Metode, No. Tagihan, Sewa, Jumlah, Catatan.
  *
- * 'Jenis sewa' (SPEC 7.34) is Harian / Mingguan / Bulanan for a payment of kind 'rent' on a rent invoice (the invoice's
+ * 'Jenis sewa' (SPEC 7.33.9) is Harian / Mingguan / Bulanan for a payment of kind 'rent' on a rent invoice (the invoice's
  * period type, else the lease's), the same split as the card 'Pendapatan sewa per jenis sewa'; '–' for everything else
  * (deposit, other income, biaya tambahan) and when neither the invoice nor the lease says.
  *
@@ -489,7 +489,7 @@ function negate(amount: number): number {
   return amount === 0 ? 0 : -amount
 }
 
-/** SPEC 7.33: late rent nobody has invoiced yet, as of today (estimate); kept out of every invoice figure. */
+/** SPEC 7.33.7: late rent nobody has invoiced yet, as of today (estimate); kept out of every invoice figure. */
 export interface UnbilledLateFigure {
   amount: number
   leases: number
@@ -530,7 +530,7 @@ function reconciliationRows(summary: FinanceSummary, unbilled?: UnbilledLateFigu
  *      Ditagihkan, Terkumpul, Tingkat Penagihan, Piutang. Percent-only rows (Margin, Tingkat Penagihan) carry null
  *      in Nilai and the percentage in Catatan.
  *   2. blank, 'Rekonsiliasi Kas' header, the 16 rows documented on `reconciliationRows` (a 17th, 'Belum ditagih (telat),
- *      perkiraan', follows 'Piutang jatuh tempo' when `unbilled` is given, SPEC 7.33).
+ *      perkiraan', follows 'Piutang jatuh tempo' when `unbilled` is given, SPEC 7.33.7).
  *   3. blank, 'Arus Kas' header, one row per cashflow point (Nilai = net, Catatan = 'Masuk x / Keluar y').
  *   4. blank, 'Pengeluaran per Kategori' header, one row per category (Catatan = share %).
  *   5. blank, 'Laba per Kos' header, one row per property (Nilai = net, Catatan = 'Masuk x / Keluar y').

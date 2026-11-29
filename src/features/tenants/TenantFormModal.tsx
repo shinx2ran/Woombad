@@ -140,7 +140,7 @@ export function TenantFormModal({
   const idNumberLabel = isPassport ? 'Nomor paspor' : values.id_type === 'other' ? 'Nomor identitas' : 'NIK'
   const scannerCurrent = formToScanPrefill(values)
 
-  // Another tenant with this phone / number (SPEC 7.33): warn once, the second tap saves. Changing the phone or the number
+  // Another tenant with this phone / number (SPEC 7.33.4): warn once, the second tap saves. Changing the phone or the number
   // (or the document type) starts over.
   const matches = useMemo(
     () => firstMatchPerTenant(findFormTenantMatches(tenantsQuery.data ?? [], values, tenant?.id)),

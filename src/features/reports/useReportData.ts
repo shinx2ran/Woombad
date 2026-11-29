@@ -28,7 +28,7 @@ export interface ReceivableRow extends OutstandingItem {
   property: Property | undefined
 }
 
-/** Rent that is late but not invoiced yet (SPEC 7.33), with the names the table shows. */
+/** Rent that is late but not invoiced yet (SPEC 7.33.7), with the names the table shows. */
 export interface UnbilledRow extends UnbilledLate {
   tenant: Tenant | undefined
   room: Room | undefined
@@ -63,12 +63,12 @@ export interface ReportData {
   occupancyNow: OccupancySnapshot
   occupancyPrevious: OccupancySnapshot
   receivables: ReceivableRow[]
-  /** SPEC 7.33: as of today, whatever the report range; kept apart from `receivables` and from every invoice figure */
+  /** SPEC 7.33.7: as of today, whatever the report range; kept apart from `receivables` and from every invoice figure */
   unbilledLate: UnbilledRow[]
   unbilledTotal: { amount: number; leases: number }
-  /** SPEC 7.34: Pendapatan sewa of the range per jenis sewa; the total equals `summary.rentRevenue` */
+  /** SPEC 7.33.9: Pendapatan sewa of the range per jenis sewa; the total equals `summary.rentRevenue` */
   rentByType: RentByType
-  /** SPEC 7.34: the same rent per room of the filtered kos, with the occupied nights; the total equals `summary.rentRevenue` */
+  /** SPEC 7.33.9: the same rent per room of the filtered kos, with the occupied nights; the total equals `summary.rentRevenue` */
   rentByRoom: RentByRoom
 }
 

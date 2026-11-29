@@ -432,7 +432,7 @@ describe('Ubah pembayaran & harga sewa tagihan (SPEC 7.5)', () => {
   })
 })
 
-describe('a rent payment is never recorded twice by accident (SPEC 7.33)', () => {
+describe('a rent payment is never recorded twice by accident (SPEC 7.33.2)', () => {
   const pay = (over: Record<string, unknown> = {}) => ({
     amount: 500_000,
     paidAt: '2026-10-05',

@@ -9,7 +9,7 @@ import type { ReceivableRow, UnbilledRow } from './useReportData'
 import { unbilledReminderText } from './unbilledReminder'
 import { MissingPhoneLink } from '../tenants/MissingPhoneLink'
 
-/** One line of the table: an invoice that is open, or rent that is late and not invoiced yet (SPEC 7.33). */
+/** One line of the table: an invoice that is open, or rent that is late and not invoiced yet (SPEC 7.33.7). */
 type TableRow = { kind: 'invoice'; row: ReceivableRow } | { kind: 'unbilled'; row: UnbilledRow }
 
 const leaseIdOf = (t: TableRow) => (t.kind === 'invoice' ? t.row.invoice.lease_id : t.row.lease.id)

@@ -1036,7 +1036,7 @@ create table if not exists public.audit_log (
   new_data jsonb
 );
 create index if not exists audit_log_org_changed_idx on public.audit_log (org_id, changed_at desc);
--- Who did it, kept (SPEC 7.33; the create above is a no-op on an existing installation): the actor's e-mail at the time
+-- Who did it, kept (SPEC 7.33.8; the create above is a no-op on an existing installation): the actor's e-mail at the time
 -- of the change. organization_members holds a member's e-mail only while he is a member, so once he was removed the
 -- history could no longer name him. Null for operator changes (no signed-in user) and for older rows of people who are
 -- no longer members. Added without dropping anything.
