@@ -6,6 +6,7 @@ import type { AddonBilling, AddonCatalogItem, Expense, Invoice, Lease, LeaseAddo
 import { ADDON_BILLINGS, ADDON_BILLING_LABEL, PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { depositBalance, outstandingFor, paidAmountFor } from '../../domain/billing'
 import { unusedPaidRent } from './moveCredit'
+import { checkoutUnused } from './checkoutUnused'
 import { isCancelledWithoutStay, plannedCheckoutOf } from '../../domain/occupancy'
 import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import {
@@ -150,6 +151,9 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   const future = useMemo(() => futureInvoicesAtCheckout(lease.id, invoices, payments, date), [lease.id, invoices, payments, date])
   const unrecorded = useMemo(() => unrecordedRentRefunds(lease.id, invoices, payments, expenses), [lease.id, invoices, payments, expenses])
   const paidAhead = future.paid.filter((i) => !unrecorded.some((r) => r.invoice.id === i.id))
+  // SPEC 7.35: paid nights this check-out date leaves unused (information only); the paid-ahead note below keeps only
+  // the invoices this count does not already state
+  const unused = checkoutUnused(lease.id, invoices, payments, date, paidAhead, new Set(unrecorded.map((r) => r.invoice.id)))
   const open_ = useMemo(() => {
     const closedIds = new Set([...future.toVoid, ...future.partial].map((i) => i.id))
     return openInvoicesSorted(lease.id, invoices, payments).filter((i) => !closedIds.has(i.id))
@@ -255,9 +259,14 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
           </p>
         )}
         {!needsAdmin && <PartialDecisionList invoices={future.partial} payments={payments} decisions={decisions} onChange={setDecisions} />}
-        {paidAhead.length > 0 && (
+        {unused.text && !dateError && (
+          <p className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900" data-testid="checkout-unused">
+            {unused.text}
+          </p>
+        )}
+        {unused.otherPaidAhead.length > 0 && (
           <p className="text-xs text-slate-500">
-            Sudah lunas untuk periode sejak hari checkout: {paidAhead.map((i) => `${i.invoice_number} (${formatStay(i.period_start, i.period_end)})`).join(', ')}. Bila uangnya
+            Sudah lunas untuk periode sejak hari checkout: {unused.otherPaidAhead.map((i) => `${i.invoice_number} (${formatStay(i.period_start, i.period_end)})`).join(', ')}. Bila uangnya
             dikembalikan, catat sebagai pengeluaran 'Pengembalian Sewa' pada sewa ini.
           </p>
         )}

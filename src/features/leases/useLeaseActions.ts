@@ -158,6 +158,12 @@ export interface RentPaymentResult {
   /** outstanding after this payment (0 = lunas) */
   remaining: number
   excessRecorded: number
+  /**
+   * Set when the rent row is saved but the excess ('other' income) insert failed: the action still succeeds (the rent is
+   * recorded, a second tap would pay again) and the dialog shows this text. The write may have reached the server
+   * without its answer, so the text asks to look in Pemasukan Lain before recording the excess again.
+   */
+  excessWarning?: string
 }
 
 export interface CheckoutInput {
@@ -210,16 +216,29 @@ export function useLeaseActions() {
      * The amounts of an invoice this screen computed from must still be the stored ones: the database requires
      * total = base + add-on + extra − discount, and since the rent of an invoice can be corrected (SPEC 7.5) another
      * device may have changed it after this screen loaded. Refuse with the usual message instead of a raw DB error.
+     *
+     * With `screenPayments` (SPEC 7.33, a rent payment) the invoice must also still be open and its rent payments must
+     * add up to what the screen shows: a payment recorded meanwhile (second phone, a tap whose answer got lost) makes the
+     * screen's outstanding amount wrong. `strict: false` then compares only the total, the amount a payment is checked
+     * against; the default also compares every part (needed when the write changes the discount).
      */
-    async function assertInvoiceUnchanged(invoice: Invoice): Promise<void> {
+    async function assertInvoiceUnchanged(invoice: Invoice, screenPayments?: Payment[], strict = true): Promise<void> {
       const fresh = await repo.get('invoices', invoice.id)
-      const same =
-        fresh &&
-        fresh.base_amount === invoice.base_amount &&
-        fresh.addons_amount === invoice.addons_amount &&
-        fresh.extra_amount === invoice.extra_amount &&
-        fresh.discount_amount === invoice.discount_amount &&
-        fresh.total_amount === invoice.total_amount
+      let same = !!fresh && fresh.total_amount === invoice.total_amount
+      if (same && strict) {
+        same =
+          fresh!.base_amount === invoice.base_amount &&
+          fresh!.addons_amount === invoice.addons_amount &&
+          fresh!.extra_amount === invoice.extra_amount &&
+          fresh!.discount_amount === invoice.discount_amount
+      }
+      if (same && screenPayments) {
+        same = fresh!.status !== 'void'
+        if (same) {
+          const freshPayments = await repo.list('payments', { where: { invoice_id: invoice.id } })
+          same = paidAmountFor(invoice.id, freshPayments) === paidAmountFor(invoice.id, screenPayments)
+        }
+      }
       if (!same) {
         await invalidate('invoices', 'payments')
         throw new Error(LEASE_DATA_CHANGED_MESSAGE)
@@ -360,6 +379,14 @@ export function useLeaseActions() {
       return invoice
     }
 
+    /**
+     * SPEC 7.33: a rent payment is never recorded twice by accident. Everything is checked on fresh rows before the first
+     * write (the invoice still open with the same total and the same payments as on screen; for 'Potong jaminan' the
+     * deposit held now covers the amount), so a stale screen or a second phone is refused with nothing written. Once the
+     * payment row is saved the action reports success: the invoice status is derived by the database trigger anyway, so a
+     * failing status sync is ignored and the tables are always invalidated. A failing excess insert is returned as
+     * `excessWarning` (success with a text), not thrown.
+     */
     async function recordRentPayment(input: RentPaymentInput): Promise<RentPaymentResult> {
       const { invoice, lease } = input
       if (invoice.status === 'void') throw new Error('Tagihan sudah dibatalkan.')
@@ -369,11 +396,25 @@ export function useLeaseActions() {
       let outstanding = Math.max(0, total - paid)
       if (outstanding <= 0) throw new Error('Tagihan ini sudah lunas.')
 
+      const settling = input.amount < outstanding && !!input.settleWithDiscount
+      if (settling && !canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
+      if (!settling && input.amount > outstanding && !input.excessAsOther) throw new Error(`Jumlah melebihi sisa tagihan (${formatRupiah(outstanding)}).`)
+
+      // fresh rows, before any write (the discount below included)
+      await assertInvoiceUnchanged(invoice, input.payments, settling)
+      if (input.method === 'deposit') {
+        const leasePayments = await repo.list('payments', { where: { lease_id: lease.id } })
+        const leaseExpenses = await repo.list('expenses', { where: { lease_id: lease.id } })
+        const held = depositBalance(lease, leasePayments, leaseExpenses).held
+        if (input.amount > held) {
+          await invalidate('payments', 'expenses')
+          throw new Error(`Jaminan yang dipegang hanya ${formatRupiah(held)}.`)
+        }
+      }
+
       let rentAmount = input.amount
       let excess = 0
-      if (input.amount < outstanding && input.settleWithDiscount) {
-        if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
-        await assertInvoiceUnchanged(invoice)
+      if (settling) {
         const diff = outstanding - input.amount
         total = total - diff
         await repo.update('invoices', invoice.id, {
@@ -382,7 +423,6 @@ export function useLeaseActions() {
         })
         outstanding = input.amount
       } else if (input.amount > outstanding) {
-        if (!input.excessAsOther) throw new Error(`Jumlah melebihi sisa tagihan (${formatRupiah(outstanding)}).`)
         excess = input.amount - outstanding
         rentAmount = outstanding
       }
@@ -397,20 +437,38 @@ export function useLeaseActions() {
         kind: 'rent',
         notes: input.notes,
       })
+      // From here on the money is recorded: nothing below may make the dialog say it failed (a second tap would pay again).
+      let excessError: unknown = null
       if (excess > 0) {
-        await repo.insert('payments', {
-          property_id: invoice.property_id,
-          invoice_id: null,
-          lease_id: lease.id,
-          amount: excess,
-          paid_at: input.paidAt,
-          method: input.method,
-          kind: 'other',
-          notes: `Kelebihan pembayaran ${invoice.invoice_number}${input.notes ? ` – ${input.notes}` : ''}`,
-        })
+        try {
+          await repo.insert('payments', {
+            property_id: invoice.property_id,
+            invoice_id: null,
+            lease_id: lease.id,
+            amount: excess,
+            paid_at: input.paidAt,
+            method: input.method,
+            kind: 'other',
+            notes: `Kelebihan pembayaran ${invoice.invoice_number}${input.notes ? ` – ${input.notes}` : ''}`,
+          })
+        } catch (err) {
+          excessError = err
+        }
       }
-      await syncInvoiceStatus(invoice.id)
+      try {
+        await syncInvoiceStatus(invoice.id)
+      } catch {
+        // the database trigger recalculates invoices.status itself
+      }
       await invalidate('payments', 'invoices')
+      if (excessError) {
+        return {
+          payment,
+          remaining: Math.max(0, outstanding - rentAmount),
+          excessRecorded: 0,
+          excessWarning: `Pembayaran sewa ${formatRupiah(rentAmount)} sudah dicatat, tetapi kelebihan ${formatRupiah(excess)} mungkin gagal dicatat sebagai Pemasukan Lain (${errorDetail(excessError)}). Periksa dulu di Pemasukan Lain; bila belum ada, catat kelebihannya sendiri.`,
+        }
+      }
       return { payment, remaining: Math.max(0, outstanding - rentAmount), excessRecorded: excess }
     }
 
