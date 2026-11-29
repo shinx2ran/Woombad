@@ -9,6 +9,7 @@ import { KpiGrid } from './KpiGrid'
 import { CashflowChart, ExpenseCategoryChart, OccupancyChart, PaymentMethodChart, ProfitByPropertyChart } from './charts'
 import { ReceivablesTable } from './ReceivablesTable'
 import { PropertySummaryTable } from './PropertySummaryTable'
+import { RentByRoomCard, RentByTypeCard } from './RentBreakdownCards'
 import { ExportPanel } from './ExportPanel'
 import { useReportRange } from './useReportRange'
 import { useReportData } from './useReportData'
@@ -75,7 +76,8 @@ export function ReportsPage() {
         <div className="space-y-6">
           <KpiGrid data={data} />
 
-          <section aria-label="Grafik" className="grid gap-4 lg:grid-cols-2">
+          {/* minmax(0,1fr) and min-w-0: a chart legend must not widen the column past the screen (Tahunan / Kustom were 365 px at 360) */}
+          <section aria-label="Grafik" className="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[repeat(2,minmax(0,1fr))] [&>*]:min-w-0">
             <div className="lg:col-span-2">
               <CashflowChart data={data.cashflow} />
             </div>
@@ -86,8 +88,10 @@ export function ReportsPage() {
           </section>
 
           <section aria-label="Tabel" className="space-y-4">
-            <ReceivablesTable rows={data.receivables} rangeEnd={report.range.end} />
+            <ReceivablesTable rows={data.receivables} unbilled={data.unbilledLate} rangeEnd={report.range.end} />
             <PropertySummaryTable rows={data.byProperty} />
+            <RentByTypeCard data={data} />
+            <RentByRoomCard data={data} />
             <Card className="print-break-inside-avoid">
               <CardBody className="flex items-start gap-3">
                 <Landmark className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" />

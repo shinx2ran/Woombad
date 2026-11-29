@@ -71,3 +71,55 @@ test.describe('Tata letak tablet (SPEC 7.28)', () => {
     await expect(page.getByRole('dialog')).toBeVisible()
   })
 })
+
+// Task "dashboard at tablet width": four stat columns only where they fit, amounts never cut, quick actions wrap
+test.describe('Dashboard di lebar tablet', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-11-10T10:00:00+07:00'))
+  })
+
+  for (const size of [
+    { width: 820, height: 1180 },
+    { width: 1024, height: 768 },
+    { width: 360, height: 780 },
+  ]) {
+    test(`${size.width}x${size.height}: no sideways scroll and no amount clipped`, async ({ page }) => {
+      await page.setViewportSize(size)
+      await page.goto('/login')
+      await page.getByRole('button', { name: 'Masuk ke Mode Demo' }).click()
+      await page.waitForURL(/\/dashboard$/)
+      const values = page.getByTestId('stat-value')
+      await expect(values).toHaveCount(5)
+      await expect(values.first()).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      // a value is clipped when its content is wider than its box
+      const clipped = await values.evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent))
+      expect(clipped).toEqual([])
+      // every stat value and every quick action lies inside the screen
+      const outside = await page.evaluate(() => {
+        const nodes = [...document.querySelectorAll('[data-testid="stat-value"], nav[aria-label="Aksi cepat"] a')]
+        return nodes
+          .filter((el) => el.getClientRects().length > 0)
+          .filter((el) => {
+            const r = el.getBoundingClientRect()
+            return r.left < 0 || r.right > window.innerWidth
+          })
+          .map((el) => el.textContent)
+      })
+      expect(outside).toEqual([])
+    })
+  }
+
+  test('820x1180: four columns wait for lg, the quick actions wrap under the greeting', async ({ page }) => {
+    await page.setViewportSize({ width: 820, height: 1180 })
+    await page.goto('/login')
+    await page.getByRole('button', { name: 'Masuk ke Mode Demo' }).click()
+    await page.waitForURL(/\/dashboard$/)
+    const xs = await page.getByTestId('stat-value').evaluateAll((els) => new Set(els.map((el) => Math.round(el.getBoundingClientRect().left))).size)
+    expect(xs).toBeLessThanOrEqual(2)
+    const nav = page.getByRole('navigation', { name: 'Aksi cepat' })
+    await expect(nav).toBeVisible()
+    const rows = await nav.getByRole('link').evaluateAll((els) => new Set(els.map((el) => Math.round(el.getBoundingClientRect().top))).size)
+    expect(rows).toBeGreaterThan(1)
+  })
+})

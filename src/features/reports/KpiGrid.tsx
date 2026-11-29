@@ -6,7 +6,8 @@ import { formatRupiah } from '../../lib/format'
 import { describeDelta, describeRatioDelta, formatPct, type DeltaInfo } from './reportRange'
 import type { ReportData } from './useReportData'
 
-function Delta({ info, invert = false }: { info: DeltaInfo; invert?: boolean }) {
+function Delta({ info, invert = false }: { info: DeltaInfo | null; invert?: boolean }) {
+  if (info === null) return null
   const good = invert ? info.direction === 'down' : info.direction === 'up'
   const bad = invert ? info.direction === 'up' : info.direction === 'down'
   return (
@@ -95,6 +96,12 @@ export function KpiGrid({ data }: { data: ReportData }) {
               <span>
                 Terlambat {formatRupiah(s.overdue)} · Belum jatuh tempo {formatRupiah(s.notYetDue)}
               </span>
+              {data.unbilledTotal.leases > 0 && (
+                // SPEC 7.33: late rent nobody has invoiced yet, as of today; never part of the figure above
+                <span data-testid="kpi-unbilled-late" className="font-medium text-amber-700">
+                  Belum ditagih (telat), per hari ini: ± {formatRupiah(data.unbilledTotal.amount)} · {data.unbilledTotal.leases} kamar
+                </span>
+              )}
               <Delta info={describeDelta(cur.outstanding - p.outstanding, p.outstanding, formatRupiah)} invert />
             </Sub>
           }

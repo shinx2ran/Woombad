@@ -208,7 +208,7 @@ describe('buildPaymentsSheet', () => {
   it('has the Indonesian headers and column types', () => {
     const sheet = buildPaymentsSheet([], invoices, ctx, MARCH)
     expect(sheet.name).toBe('Pembayaran')
-    expect(headers(sheet)).toEqual(['Tanggal', 'Kos', 'Kamar', 'Penyewa', 'Jenis', 'Metode', 'No. Tagihan', 'Sewa', 'Jumlah', 'Catatan'])
+    expect(headers(sheet)).toEqual(['Tanggal', 'Kos', 'Kamar', 'Penyewa', 'Jenis', 'Jenis sewa', 'Metode', 'No. Tagihan', 'Sewa', 'Jumlah', 'Catatan'])
     expect(sheet.columns.find((c) => c.key === 'paid_at')?.type).toBe('date')
     expect(sheet.columns.find((c) => c.key === 'amount')?.type).toBe('money')
     expect(sheet.columns.find((c) => c.key === 'lease')?.type).toBe('string')
@@ -229,6 +229,7 @@ describe('buildPaymentsSheet', () => {
         room: 'A1',
         tenant: 'Budi Santoso',
         kind: 'Sewa',
+        rent_type: 'Bulanan',
         method: 'Transfer',
         invoice_number: 'INV-2026-001',
         lease: '-',

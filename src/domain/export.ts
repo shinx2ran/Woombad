@@ -23,9 +23,11 @@ import {
   LEASE_STATUS_LABEL,
   PAYMENT_METHOD_LABEL,
   ID_TYPE_LABEL,
+  PERIOD_TYPE_LABEL,
 } from '../types/db'
 import type { CashflowPoint, CategoryBreakdown, FinanceSummary, PropertyBreakdown } from './finance'
-import { isChargeInvoice, paymentKindLabel } from './billing'
+import { isChargeInvoice, paymentIsForCharge, paymentKindLabel } from './billing'
+import { paymentPeriodType } from './rentReport'
 import { checkoutISO } from '../lib/format'
 import { isLeaseActiveOn, isLeaseReservedOn } from './occupancy'
 import type { DateRange } from './period'
@@ -56,6 +58,8 @@ export interface ExportContext {
 
 /** Placeholder for a missing join in a string cell. */
 export const MISSING = '-'
+/** 'Jenis sewa' of a payment that is not rent on a rent invoice, or whose type nobody knows. */
+const NO_RENT_TYPE = '–'
 /** Label for expenses shared across all properties (property_id null). */
 export const SHARED_LABEL = 'Bersama'
 /** Lease status cell when a tenant has no lease occupying a room today and no reservation. */
@@ -148,9 +152,20 @@ function compareStrings(a: string, b: string): number {
 
 // ---------- sheets ----------
 
+/** 'Jenis sewa' cell of the Pembayaran sheet: see `buildPaymentsSheet`. */
+function rentTypeCell(p: Payment, invoiceById: ReadonlyMap<string, Invoice>, leaseById: ReadonlyMap<string, Lease>): string {
+  if (p.kind !== 'rent' || paymentIsForCharge(p, invoiceById)) return NO_RENT_TYPE
+  const type = paymentPeriodType(p, invoiceById, leaseById)
+  return type === null ? NO_RENT_TYPE : PERIOD_TYPE_LABEL[type]
+}
+
 /**
  * Payments in range (by paid_at), sorted by paid_at then created_at.
- * Columns: Tanggal, Kos, Kamar, Penyewa, Jenis, Metode, No. Tagihan, Sewa, Jumlah, Catatan.
+ * Columns: Tanggal, Kos, Kamar, Penyewa, Jenis, Jenis sewa, Metode, No. Tagihan, Sewa, Jumlah, Catatan.
+ *
+ * 'Jenis sewa' (SPEC 7.34) is Harian / Mingguan / Bulanan for a payment of kind 'rent' on a rent invoice (the invoice's
+ * period type, else the lease's), the same split as the card 'Pendapatan sewa per jenis sewa'; '–' for everything else
+ * (deposit, other income, biaya tambahan) and when neither the invoice nor the lease says.
  *
  * 'Sewa' (key `lease`) identifies the lease for payments that have a `lease_id` but no `invoice_id`
  * (deposits, other income): 'Budi Santoso - A1' (tenant - room, unknown parts rendered '-'). Payments that
@@ -180,6 +195,7 @@ export function buildPaymentsSheet(payments: Payment[], invoices: Invoice[], ctx
       room: names.room,
       tenant: names.tenant,
       kind: paymentKindLabel(p, invoiceById),
+      rent_type: rentTypeCell(p, invoiceById, lookup.leaseById),
       method: PAYMENT_METHOD_LABEL[p.method],
       invoice_number: invoice?.invoice_number ?? MISSING,
       lease,
@@ -196,6 +212,7 @@ export function buildPaymentsSheet(payments: Payment[], invoices: Invoice[], ctx
       { key: 'room', header: 'Kamar', type: 'string' },
       { key: 'tenant', header: 'Penyewa', type: 'string' },
       { key: 'kind', header: 'Jenis', type: 'string' },
+      { key: 'rent_type', header: 'Jenis sewa', type: 'string' },
       { key: 'method', header: 'Metode', type: 'string' },
       { key: 'invoice_number', header: 'No. Tagihan', type: 'string' },
       { key: 'lease', header: 'Sewa', type: 'string' },
@@ -472,7 +489,13 @@ function negate(amount: number): number {
   return amount === 0 ? 0 : -amount
 }
 
-function reconciliationRows(summary: FinanceSummary): SummaryRow[] {
+/** SPEC 7.33: late rent nobody has invoiced yet, as of today (estimate); kept out of every invoice figure. */
+export interface UnbilledLateFigure {
+  amount: number
+  leases: number
+}
+
+function reconciliationRows(summary: FinanceSummary, unbilled?: UnbilledLateFigure): SummaryRow[] {
   const cashIn = summary.rentRevenue + summary.otherRevenue - summary.depositsApplied + summary.depositsReceived
   const cashOut = summary.expenses + summary.rentRefunds + summary.depositRefunds
   return [
@@ -491,6 +514,9 @@ function reconciliationRows(summary: FinanceSummary): SummaryRow[] {
     { label: 'Laba bersih', value: summary.netProfit, note: 'Pendapatan bersih - pengeluaran operasional' },
     { label: 'Uang jaminan dipegang (akhir periode)', value: summary.depositsHeld, note: 'Saldo per akhir rentang' },
     { label: 'Piutang jatuh tempo', value: summary.overdue, note: '' },
+    ...(unbilled
+      ? [{ label: 'Belum ditagih (telat), perkiraan', value: unbilled.amount, note: `Per hari ini, ${unbilled.leases} kamar; sewa saja, belum ada tagihan; tidak termasuk piutang di atas` }]
+      : []),
     { label: 'Piutang belum jatuh tempo', value: summary.notYetDue, note: '' },
   ]
 }
@@ -503,7 +529,8 @@ function reconciliationRows(summary: FinanceSummary): SummaryRow[] {
  *   1. KPI rows: Pendapatan, Pengeluaran, Laba Bersih, Margin, Uang Jaminan Diterima, Pengembalian Uang Jaminan,
  *      Ditagihkan, Terkumpul, Tingkat Penagihan, Piutang. Percent-only rows (Margin, Tingkat Penagihan) carry null
  *      in Nilai and the percentage in Catatan.
- *   2. blank, 'Rekonsiliasi Kas' header, the 16 rows documented on `reconciliationRows`.
+ *   2. blank, 'Rekonsiliasi Kas' header, the 16 rows documented on `reconciliationRows` (a 17th, 'Belum ditagih (telat),
+ *      perkiraan', follows 'Piutang jatuh tempo' when `unbilled` is given, SPEC 7.33).
  *   3. blank, 'Arus Kas' header, one row per cashflow point (Nilai = net, Catatan = 'Masuk x / Keluar y').
  *   4. blank, 'Pengeluaran per Kategori' header, one row per category (Catatan = share %).
  *   5. blank, 'Laba per Kos' header, one row per property (Nilai = net, Catatan = 'Masuk x / Keluar y').
@@ -517,6 +544,7 @@ export function buildSummarySheet(
   byProperty: PropertyBreakdown[],
   range: DateRange,
   title: string,
+  unbilled?: UnbilledLateFigure,
 ): ExportSheet {
   const rows: SummaryRow[] = [
     { label: title, value: null, note: `${range.start} s/d ${range.end}` },
@@ -532,7 +560,7 @@ export function buildSummarySheet(
     { label: 'Piutang', value: summary.outstanding, note: '' },
     BLANK_ROW,
     sectionRow('Rekonsiliasi Kas'),
-    ...reconciliationRows(summary),
+    ...reconciliationRows(summary, unbilled),
     BLANK_ROW,
     sectionRow('Arus Kas'),
   ]
