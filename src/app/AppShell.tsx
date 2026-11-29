@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router'
 import { clsx } from 'clsx'
 import { LayoutDashboard, DoorOpen, Users, ReceiptText, Wallet, BarChart3, Settings, LogOut, FlaskConical, Sparkles } from 'lucide-react'
+import { ConfirmDialog } from '../components/ui'
 import { useAuth } from '../hooks/useAuth'
 import { useOrg } from '../hooks/useOrg'
 import { PropertySwitcher } from './PropertySwitcher'
@@ -25,7 +26,7 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/sewa', label: 'Sewa & Tagihan', shortLabel: 'Sewa', icon: ReceiptText },
   { to: '/penyewa', label: 'Penyewa', icon: Users },
   { to: '/kos', label: 'Kos & Kamar', shortLabel: 'Kamar', icon: DoorOpen },
-  { to: '/pengeluaran', label: 'Pengeluaran', shortLabel: 'Keluar', icon: Wallet },
+  { to: '/pengeluaran', label: 'Pengeluaran', shortLabel: 'Biaya', icon: Wallet },
   { to: '/laporan', label: 'Laporan', icon: BarChart3, adminOnly: true },
   // SPEC 7.29: in the sidebar; on a phone the entry is the Tanya AI button on the Dashboard and on Laporan
   { to: '/tanya', label: 'Tanya AI', icon: Sparkles, adminOnly: true },
@@ -53,9 +54,18 @@ export function AppShell() {
   const items = NAV_ITEMS.filter((i) => !i.adminOnly || role !== 'staff')
   const mobileItems = items.filter((i) => MOBILE_NAV.includes(i.to))
 
+  // Both log-out buttons only ask first: a tap next to the Pengaturan gear must not end the session by accident.
+  const [confirmSignOut, setConfirmSignOut] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
   const signOut = async () => {
-    await auth.signOut()
-    navigate('/login', { replace: true })
+    setSigningOut(true)
+    try {
+      await auth.signOut()
+      navigate('/login', { replace: true })
+    } finally {
+      setSigningOut(false)
+      setConfirmSignOut(false)
+    }
   }
 
   return (
@@ -91,7 +101,7 @@ export function AppShell() {
         </nav>
         <div className="border-t border-slate-100 px-4 py-3">
           <p className="truncate text-xs text-slate-500">{session?.user.email}</p>
-          <button type="button" onClick={signOut} className="mt-2 inline-flex items-center gap-2 text-sm text-slate-700 hover:text-red-700">
+          <button type="button" onClick={() => setConfirmSignOut(true)} className="mt-2 inline-flex items-center gap-2 text-sm text-slate-700 hover:text-red-700">
             <LogOut className="h-4 w-4" /> Keluar
           </button>
         </div>
@@ -116,7 +126,7 @@ export function AppShell() {
               >
                 <Settings className="h-5 w-5" />
               </NavLink>
-              <button type="button" onClick={signOut} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden" aria-label="Keluar">
+              <button type="button" onClick={() => setConfirmSignOut(true)} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden" aria-label="Keluar">
                 <LogOut className="h-5 w-5" />
               </button>
             </div>
@@ -154,6 +164,18 @@ export function AppShell() {
           ))}
         </nav>
       </div>
+
+      <ConfirmDialog
+        open={confirmSignOut}
+        onClose={() => setConfirmSignOut(false)}
+        onConfirm={signOut}
+        loading={signingOut}
+        title="Keluar dari akun?"
+        message="Anda perlu masuk lagi untuk membuka aplikasi."
+        confirmLabel="Keluar"
+        cancelLabel="Batal"
+        danger={false}
+      />
     </div>
   )
 }

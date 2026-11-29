@@ -217,7 +217,7 @@ test.describe('Transisi halaman & jendela (SPEC 7.9)', () => {
     await loginDemo(page)
     const tabs = page.locator('nav.app-tabbar')
     // dispatched straight away, without waiting for the previous transition
-    for (const name of ['Sewa', 'Penyewa', 'Keluar', 'Laporan', 'Dashboard', 'Sewa']) await tabs.getByRole('link', { name }).dispatchEvent('click')
+    for (const name of ['Sewa', 'Penyewa', 'Biaya', 'Laporan', 'Dashboard', 'Sewa']) await tabs.getByRole('link', { name }).dispatchEvent('click')
     await page.waitForURL(/\/sewa$/)
     await settled(page, () => expect(page.getByRole('heading', { level: 1 })).toHaveText('Sewa & Tagihan'))
     await expect(exitCopies(page)).toHaveCount(0)

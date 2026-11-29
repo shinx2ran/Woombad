@@ -7,6 +7,9 @@ import {
   describeRoom,
   EMPTY_TENANT_FORM,
   filterTenantsByProperty,
+  findFormTenantMatches,
+  findTenantMatches,
+  firstMatchPerTenant,
   formToScanPrefill,
   formToTenantPayload,
   identityColumns,
@@ -16,6 +19,7 @@ import {
   leasesOfTenant,
   matchesTenantSearch,
   paymentsOfLeases,
+  tenantMatchMessage,
   tenantToForm,
   validateTenantForm,
 } from './tenantUtils'
@@ -349,5 +353,52 @@ describe('scanner glue', () => {
     // accepted: the passport columns are saved and the NIK is cleared
     const switched = formToTenantPayload(applyScanPrefill(current, { id_type: 'passport', id_number: 'pa1234567', nationality: 'aus' }))
     expect(switched).toMatchObject({ id_type: 'passport', nik: null, id_number: 'PA1234567', nationality: 'AUS' })
+  })
+})
+
+describe('findTenantMatches', () => {
+  const budi = tenant({ id: 'budi', full_name: 'Budi Santoso', phone: '+6281234567801', nik: '3273010503900001' })
+  const sari = tenant({ id: 'sari', full_name: 'Sari Dewi', phone: '+6281299990000', nik: null, id_type: 'passport', id_number: 'N1234567' })
+  const all = [budi, sari]
+  const none = { phone: '', nik: '', idNumber: '' }
+
+  it('treats 0812…, 62812… and +62 812… as the same phone', () => {
+    for (const phone of ['0812-3456-7801', '081234567801', '6281234567801', '+62 812 3456 7801']) {
+      expect(findTenantMatches(all, { ...none, phone })).toEqual([{ tenant: budi, by: 'phone' }])
+    }
+    expect(findTenantMatches(all, { ...none, phone: '0812-3456-7802' })).toEqual([])
+  })
+
+  it('matches a NIK or a document number ignoring spaces and case', () => {
+    expect(findTenantMatches(all, { ...none, nik: ' 3273 0105 0390 0001 ' })).toEqual([{ tenant: budi, by: 'nik' }])
+    expect(findTenantMatches(all, { ...none, idNumber: ' n 1234567' })).toEqual([{ tenant: sari, by: 'id_number' }])
+    expect(findTenantMatches(all, { ...none, nik: '3273010503900002' })).toEqual([])
+  })
+
+  it('never matches empty values, even against tenants with empty columns', () => {
+    const blank = tenant({ id: 'x', phone: null, nik: null, id_number: null })
+    expect(findTenantMatches([blank, { ...blank, id: 'y', phone: '' }], { phone: '', nik: '  ', idNumber: '' })).toEqual([])
+    expect(findTenantMatches([blank], { phone: '+', nik: '', idNumber: '' })).toEqual([])
+  })
+
+  it('never matches the tenant being edited, but does match another one', () => {
+    expect(findTenantMatches(all, { ...none, phone: '081234567801' }, 'budi')).toEqual([])
+    expect(findTenantMatches([budi, tenant({ id: 'dupe', full_name: 'Budi Lagi' })], { ...none, phone: '081234567801' }, 'budi').map((m) => m.tenant.id)).toEqual([
+      'dupe',
+    ])
+  })
+
+  it('writes the warning per matched value', () => {
+    expect(tenantMatchMessage({ tenant: budi, by: 'phone' })).toBe('Sudah ada penyewa dengan no. HP ini: Budi Santoso.')
+    expect(tenantMatchMessage({ tenant: budi, by: 'nik' })).toBe('Sudah ada penyewa dengan NIK ini: Budi Santoso.')
+    expect(tenantMatchMessage({ tenant: sari, by: 'id_number' })).toBe('Sudah ada penyewa dengan nomor dokumen ini: Sari Dewi.')
+  })
+
+  it('compares the number of the form\'s own document type and lists a person once', () => {
+    const ktpForm = { ...EMPTY_TENANT_FORM, id_type: 'ktp' as const, nik: '3273010503900001', id_number: 'N1234567', phone: '081234567801' }
+    expect(findFormTenantMatches(all, ktpForm).map((m) => m.by)).toEqual(['phone', 'nik'])
+    expect(firstMatchPerTenant(findFormTenantMatches(all, ktpForm)).map((m) => m.by)).toEqual(['phone'])
+    const passportForm = { ...EMPTY_TENANT_FORM, id_type: 'passport' as const, nik: '3273010503900001', id_number: 'n1234567' }
+    expect(findFormTenantMatches(all, passportForm).map((m) => [m.tenant.id, m.by])).toEqual([['sari', 'id_number']])
   })
 })
