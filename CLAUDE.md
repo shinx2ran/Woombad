@@ -7,6 +7,14 @@ repo in Mode Online, `rm` / `git rm` of tracked files, force-pushes, branch dele
 Actions tools. `.claude/settings.json` lets the routine tools (SQL, tests, git, PRs) run without a permission prompt;
 this rule is the guard those rules cannot express, because a permission rule cannot read the SQL text.
 
+## Estimates: no human-programmer assumptions (the owner's rule, 29 Nov 2026)
+Never state time or effort as a human developer would spend it ("1-2 hari", person-days, "S/M/L" defined in days).
+Estimate in this session's own working time: packages run in parallel, the suites take minutes, so a release is a matter
+of hours (the twelve audit items of SPEC 7.33 took about two hours from the go-ahead to live). Say duration and risk
+separately: a change can be quick and still risky (money rules, the live database). Do not rank, postpone or drop work
+because it would be "big" for a person; rank by value to the owner and by risk. Briefs to subagents follow the same
+rule: no effort scale in developer-days.
+
 ## Live database changes
 One transaction with `set local lock_timeout = '5s'`; no `DROP` statements (the approval prompt never reaches the
 owner and the call times out after 60 s); rehearse on a throwaway local PostgreSQL 16 copy of `supabase/schema.sql`

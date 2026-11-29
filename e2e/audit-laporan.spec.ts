@@ -21,6 +21,8 @@ test.describe('Belum ditagih (telat) (SPEC 7.33.7)', () => {
     await page.goto('/login')
     await page.getByRole('button', { name: 'Masuk ke Mode Demo' }).click()
     await page.waitForURL(/\/dashboard$/)
+    // the demo data exists once the board shows it; the tests below move the clock
+    await expect(page.getByTestId('room-board')).toBeVisible()
   })
 
   async function checkInLateGuest(page: Page, total = '180000') {
@@ -240,6 +242,9 @@ test.describe('Belum ditagih (telat) with the demo tenants a month later', () =>
     await page.goto('/login')
     await page.getByRole('button', { name: 'Masuk ke Mode Demo' }).click()
     await page.waitForURL(/\/dashboard$/)
+    // The demo data is written a moment after the URL changes. The clock may only move once it exists (the board shows
+    // it): on a slow machine the seed was otherwise built for January and nobody was late.
+    await expect(page.getByTestId('room-board')).toBeVisible()
     await page.clock.setFixedTime(new Date('2027-01-10T10:00:00+07:00'))
     await page.goto('/dashboard')
     const line = page.getByTestId('unbilled-late')
