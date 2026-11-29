@@ -6,6 +6,7 @@ import { useOrg } from '../../../hooks/useOrg'
 import { translateDbError } from '../../../lib/repo/supabaseRepo'
 import { BackupStatus } from './BackupStatus'
 import { DemoImportModal } from './DemoImportModal'
+import { PhotoBackupButton } from './PhotoBackupButton'
 import { downloadBackup } from './backupFile'
 import { fetchOrgBackup } from './orgData'
 
@@ -48,13 +49,16 @@ export function OnlineBackupSection() {
         <p className="text-sm font-medium text-slate-900">Cadangan</p>
         <p className="text-sm text-slate-600">
           Salinan terenkripsi dibuat otomatis setiap Minggu malam dan disimpan 90 hari. Unduh juga cadangan sebulan sekali dan
-          simpan sendiri di tempat aman (mis. Google Drive). Foto KTP dan struk tidak ikut. File ini berisi data pribadi
-          penyewa, jangan dibagikan.
+          simpan sendiri di tempat aman (mis. Google Drive). Foto KTP, struk, dan logo tidak ikut di file ini: unduh terpisah
+          lewat tombol ZIP di bawah. Kedua file berisi data pribadi penyewa, jangan dibagikan.
         </p>
-        <BackupStatus />
-        <Button variant="outline" icon={<Download className="h-4 w-4" />} onClick={download} loading={downloading}>
-          Unduh cadangan lengkap (JSON)
-        </Button>
+        <BackupStatus photosSeparate />
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" icon={<Download className="h-4 w-4" />} onClick={download} loading={downloading}>
+            Unduh cadangan lengkap (JSON)
+          </Button>
+          <PhotoBackupButton />
+        </div>
       </div>
 
       <div className="space-y-2 border-t border-slate-100 pt-3">

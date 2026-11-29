@@ -50,14 +50,19 @@ export function clearDeviceData(): void {
   }
 }
 
-/** 'woombad-<name>-YYYY-MM-DD.json' (local date). */
-export function datedFileName(name: string, now: Date = new Date()): string {
-  return `woombad-${name}-${todayISO(now)}.json`
+/** 'woombad-<name>-YYYY-MM-DD.json' (local date); `ext` for other file types. */
+export function datedFileName(name: string, now: Date = new Date(), ext = 'json'): string {
+  return `woombad-${name}-${todayISO(now)}.${ext}`
 }
 
 /** Trigger a browser download of `text` through a temporary <a download>. */
 export function downloadText(text: string, fileName: string, type = 'application/json'): void {
-  const url = URL.createObjectURL(new Blob([text], { type }))
+  downloadBlob(new Blob([text], { type }), fileName)
+}
+
+/** Trigger a browser download of `blob` through a temporary <a download>. */
+export function downloadBlob(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = fileName

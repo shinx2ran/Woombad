@@ -52,6 +52,7 @@ export function BackupReminderBanner() {
       <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0" />
       <div className="min-w-0 flex-1">
         <p>{days === null ? never : `Cadangan terakhir ${days} hari lalu.`}</p>
+        {!isLocalMode && <p className="text-xs">Foto KTP dan struk diunduh terpisah di Pengaturan → Data (ZIP).</p>}
         <button
           type="button"
           onClick={() => void download()}
