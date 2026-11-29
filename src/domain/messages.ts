@@ -21,7 +21,7 @@ export interface ReminderInput {
   forLabel?: string
 }
 
-const honorific = (name: string) => {
+export const honorific = (name: string) => {
   const first = name.trim().split(/\s+/)[0] ?? ''
   return first ? `Kak ${first}` : 'Kak'
 }

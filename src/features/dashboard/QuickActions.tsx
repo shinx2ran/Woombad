@@ -24,7 +24,7 @@ export function QuickActions() {
   const { role } = useOrg()
   const wide = role === 'staff' ? [PLANNER] : [PLANNER, ASK]
   return (
-    <nav aria-label="Aksi cepat" className="grid grid-cols-4 gap-2 sm:inline-flex sm:gap-2">
+    <nav aria-label="Aksi cepat" className="grid grid-cols-4 gap-2 sm:flex sm:flex-wrap sm:gap-2">
       {QUICK_ACTIONS.map((a) => (
         <Link
           key={a.to}

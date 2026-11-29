@@ -51,12 +51,22 @@ export function StatCard({
     warning: 'text-amber-700',
   }
   return (
-    <Card className="p-4">
+    <Card className="@container p-4">
       <div className="flex items-start justify-between gap-2">
         <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</p>
         {icon && <span className="text-slate-400">{icon}</span>}
       </div>
-      <p className={clsx('mt-1 whitespace-nowrap text-[clamp(1rem,4.5vw,1.25rem)] font-semibold tabular-nums sm:text-2xl', tones[tone])}>{value}</p>
+      {/* The size follows the card's own width (cqw), on a phone as well as beside the sidebar, and only when even the
+          smallest size is too wide does the text wrap: an amount is never clipped. */}
+      <p
+        data-testid="stat-value"
+        className={clsx(
+          'mt-1 text-[clamp(0.875rem,12cqw,1.25rem)] font-semibold tabular-nums [overflow-wrap:anywhere] sm:text-[clamp(1rem,11cqw,1.5rem)]',
+          tones[tone],
+        )}
+      >
+        {value}
+      </p>
       {sub && <p className="mt-1 text-xs text-slate-500">{sub}</p>}
     </Card>
   )
