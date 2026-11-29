@@ -12,8 +12,13 @@ import {
   SHARED_VALUE,
   canEditExpenses,
   categoryOptionLabel,
+  depositHeldForRefund,
+  depositRefundGuard,
+  depositRefundSummary,
+  earlierRentRefunds,
   isRefundCategory,
   leaseLabel,
+  rentRefundNote,
   saveErrorMessage,
   splitEvenly,
   validateExpenseForm,
@@ -60,6 +65,8 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const leasesQuery = useTable('leases')
   const tenantsQuery = useTable('tenants')
   const roomsQuery = useTable('rooms')
+  const paymentsQuery = useTable('payments')
+  const expensesQuery = useTable('expenses')
 
   const [expenseDate, setExpenseDate] = useState(initial.expense_date)
   const [property, setProperty] = useState(() => initialPropertyValue(initial, mode, selectedPropertyId))
@@ -103,6 +110,21 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
         label: leaseLabel(l, tenants, rooms, propertyId ? undefined : properties.find((p) => p.id === l.property_id)?.name),
       }))
   }, [leasesQuery.data, tenantsQuery.data, roomsQuery.data, propertyId, properties])
+
+  // What is already refunded for the picked lease (SPEC 2a): the deposit still held, and rent refunds not to be entered twice.
+  // The expense being edited is left out of both.
+  const pickedLease = isRefund && leaseId ? (leasesQuery.data ?? []).find((l) => l.id === leaseId) : undefined
+  const depositInfo = useMemo(
+    () =>
+      category === 'deposit_refund' && pickedLease && paymentsQuery.data && expensesQuery.data
+        ? depositRefundSummary(depositHeldForRefund(pickedLease, paymentsQuery.data, expensesQuery.data, editingId))
+        : null,
+    [category, pickedLease, paymentsQuery.data, expensesQuery.data, editingId],
+  )
+  const rentRefundInfo = useMemo(
+    () => (category === 'rent_refund' && leaseId && expensesQuery.data ? rentRefundNote(earlierRentRefunds(leaseId, expensesQuery.data, editingId)) : null),
+    [category, leaseId, expensesQuery.data, editingId],
+  )
 
   const propertyOptions = [
     { value: SHARED_VALUE, label: 'Bersama (semua kos)' },
@@ -149,6 +171,19 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
 
     setSaving(true)
     try {
+      if (category === 'deposit_refund') {
+        // Re-read the lease's payments and expenses: another phone may have recorded the refund since this form opened.
+        const [leasePayments, leaseExpenses, leaseRows] = await Promise.all([
+          repo.list('payments', { where: { lease_id: leaseId } }),
+          repo.list('expenses', { where: { lease_id: leaseId } }),
+          repo.list('leases', { where: { id: leaseId } }),
+        ])
+        const guardErrors = depositRefundGuard(values, leaseRows[0], leasePayments, leaseExpenses, isEdit ? editingId : undefined)
+        if (Object.keys(guardErrors).length > 0) {
+          setErrors(guardErrors)
+          return
+        }
+      }
       // A refund always belongs to the kos of the lease it goes back to.
       const lease = isRefund ? (leasesQuery.data ?? []).find((l) => l.id === leaseId) : undefined
       const draft: ExpenseDraft = {
@@ -318,6 +353,17 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
             error={errors.lease_id}
             hint={!errors.lease_id && !propertyId ? 'Kolom Kos akan terisi otomatis mengikuti kos dari sewa yang dipilih.' : undefined}
           />
+        )}
+
+        {depositInfo && (
+          <p data-testid="deposit-refund-held" className="-mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">
+            {depositInfo}
+          </p>
+        )}
+        {rentRefundInfo && (
+          <p data-testid="rent-refund-note" className="-mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+            {rentRefundInfo}
+          </p>
         )}
 
         <MoneyInput

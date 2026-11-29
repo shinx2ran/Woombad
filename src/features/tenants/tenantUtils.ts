@@ -230,6 +230,66 @@ export function matchesTenantSearch(tenant: Pick<Tenant, 'full_name' | 'nik' | '
   return false
 }
 
+export type TenantMatchField = 'phone' | 'nik' | 'id_number'
+
+export interface TenantMatch {
+  tenant: Tenant
+  /** which value of the form is already on that tenant */
+  by: TenantMatchField
+}
+
+/** The values of the form that identify a person; blanks never match. */
+export interface TenantMatchInput {
+  phone: string
+  /** KTP number (leave '' when the form is on another document type) */
+  nik: string
+  /** passport / other document number (leave '' when the form is on KTP) */
+  idNumber: string
+}
+
+const compactId = (v: string | null | undefined): string => (v ?? '').replace(/\s+/g, '').toLowerCase()
+
+function matchablePhone(v: string | null | undefined): string | null {
+  const n = normalizePhone(v)
+  return n && isPlausiblePhone(n) ? n : null
+}
+
+/**
+ * Other tenants that already carry the same phone (0812…, 62812… and +62 812… are one number) or the same NIK /
+ * document number (trimmed, spaces ignored, case-insensitive). Empty values never match; `excludeId` is the tenant being
+ * edited, so it never matches itself. One entry per tenant and value, in the order phone, NIK, document number.
+ */
+export function findTenantMatches(tenants: Tenant[], input: TenantMatchInput, excludeId?: string | null): TenantMatch[] {
+  const phone = matchablePhone(input.phone)
+  const nik = compactId(input.nik)
+  const idNumber = compactId(input.idNumber)
+  const others = tenants.filter((t) => t.id !== excludeId)
+  const found: TenantMatch[] = []
+  if (phone) for (const t of others) if (matchablePhone(t.phone) === phone) found.push({ tenant: t, by: 'phone' })
+  if (nik) for (const t of others) if (compactId(t.nik) === nik) found.push({ tenant: t, by: 'nik' })
+  if (idNumber) for (const t of others) if (compactId(t.id_number) === idNumber) found.push({ tenant: t, by: 'id_number' })
+  return found
+}
+
+const MATCH_FIELD_TEXT: Record<TenantMatchField, string> = { phone: 'no. HP', nik: 'NIK', id_number: 'nomor dokumen' }
+
+/** 'Sudah ada penyewa dengan no. HP ini: Budi Santoso.' */
+export function tenantMatchMessage(match: TenantMatch): string {
+  return `Sudah ada penyewa dengan ${MATCH_FIELD_TEXT[match.by]} ini: ${match.tenant.full_name}.`
+}
+
+/** Matches for the values currently in the form (NIK for KTP, document number for the other types). */
+export function findFormTenantMatches(tenants: Tenant[], values: TenantFormValues, excludeId?: string | null): TenantMatch[] {
+  const isKtp = values.id_type === 'ktp'
+  return findTenantMatches(tenants, { phone: values.phone, nik: isKtp ? values.nik : '', idNumber: isKtp ? '' : values.id_number }, excludeId)
+}
+
+/** Same person twice in a list of matches (phone and NIK both hit) is shown once: the first match per tenant wins. */
+export function firstMatchPerTenant(matches: TenantMatch[]): TenantMatch[] {
+  const seen = new Set<string>()
+  return matches.filter((m) => (seen.has(m.tenant.id) ? false : (seen.add(m.tenant.id), true)))
+}
+
 /**
  * Global kos filter for the tenant list: tenants of the selected kos; with "Semua kos" tenants that are not
  * assigned to any kos (property_id null) are shown too.
