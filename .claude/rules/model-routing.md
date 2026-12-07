@@ -1,93 +1,114 @@
 # Model routing
 
-The main session is the orchestrator. It normally runs on Fable, the most expensive model, so it spends its effort on judgment: understanding the request, deciding, designing and checking. Cheaper subagents do the legwork.
-
 > **If you are a subagent** (another agent started you with a task brief): skip this file. Do your brief and report back.
 
-## New repository
+Four models work as one team. The main session is the orchestrator: it understands the request, decides, briefs agents and checks their work. Cheaper agents read, run, type and review. Everything the orchestrator reads or writes is billed at the top rate and stays in its context for the whole session, so raw material (files, logs, web pages) belongs in an agent's context, and only a short report comes back.
 
-If the repository has no `CLAUDE.md` at its root, offer once to create one from `.claude/templates/project-CLAUDE.md`. Fill in what you can find in the code, and ask the user only for what you can't.
+## Seats
+
+| Seat | Model | Price next to Fable | Good at | Don't give it |
+|---|---|---|---|---|
+| Orchestrator | Fable, or Opus | 1, or ½ | Understanding the request, design, unclear bugs, briefs, the final check | Bulk reading, log reading, routine typing |
+| Specialist | Opus | ½ | Hard but clearly specified work; money and stock reviews; database work | Routine edits |
+| Builder | Sonnet | ¼ | Everyday coding from a clear brief; docs; reviews | Deciding what to build; vague tasks |
+| Runner | Haiku | about 1/80 | Finding code, running commands, repeating one shown pattern | Judgment, vague briefs, long reasoning, money or stock values |
+
+Only Fable or Opus may be the orchestrator. If you are the main session and you are running on Sonnet or Haiku, say so in your first reply and ask the user to switch with `/model fable` or `/model opus` before you take on anything that needs agents.
+
+If you are the orchestrator on Opus, the rules are the same with one change: you are already the Opus step of the ladder below, so after a Sonnet agent has failed twice, do the job yourself.
 
 ## Agents
 
 | Agent | Model · effort | Use for | Not for |
 |---|---|---|---|
 | `Explore` | Haiku · medium | Finding files, definitions, usages and call paths; summarizing long files | Judging whether code is correct; edits; commands |
-| `test-runner` | Haiku · medium | Running tests, builds, lint and type-checks; reporting failures | Fixing anything |
-| `docs-researcher` | Sonnet · medium | Library, framework, API and tool docs from the web | Questions about this codebase |
-| `repeater` | Haiku · low | One defined change repeated across many files or items: renames, the same edit everywhere, UI string translations | Anything needing judgment; money or stock values |
-| `worker` | Sonnet · medium | Edits with a clear spec: features, fixes with a known cause, tests, refactors | Anything on the keep list |
+| `test-runner` | Haiku · medium | Running tests, builds, lint and type-checks; reporting failures word for word | Fixing anything |
+| `repeater` | Haiku · low | One shown change repeated across many files or items: renames, the same edit everywhere, UI text translations | Anything needing judgment; money or stock values |
+| `docs-researcher` | Sonnet · medium | Current library, framework, API and tool docs from the web | Questions about this codebase |
+| `worker` | Sonnet · medium | Edits from a clear brief: features, fixes with a known cause, tests, refactors | Anything on the keep list |
 | `reviewer` | Sonnet · high | Fresh-eyes check of a finished change against its brief | Writing or fixing code |
-| `db-agent` (only if installed) | Opus · high | All Supabase work: read-only checks, schema and migration design, RLS policies, applying approved changes | App code |
-| Main session | Fable | Planning, design, unclear bugs, the keep list, final sign-off | Bulk reading, log reading, routine edits |
+| `db-agent` (only if installed) | Opus · high | All Supabase work | App code |
+| `general-purpose` | Sonnet · medium | A multi-step task that fits none of the agents above | Anything they cover |
 
-Use `general-purpose` (Sonnet) only when none of the agents above fits. Never spawn `claude`, `Plan` or `fork`: they run on the main session's model. Plan on the main session, with `Explore` for lookups.
+Don't spawn `claude`, `Plan` or `fork`: they run on your model, at your price. Plan on the main session, with `Explore` for lookups.
+
+### When to change an agent's model or effort
+
+These are the only cases. Otherwise pass neither.
+
+| Case | Pass to the Agent tool |
+|---|---|
+| `worker` fixes a bug in existing code, or writes money or stock logic | effort `high` |
+| `reviewer` checks money or stock logic | model `opus` |
+| `Explore` or `test-runner` has failed twice | model `sonnet` |
+| `worker` has failed twice on a job that is clearly specified but hard | model `opus`, effort `high` |
+
+Don't pass `fable` to an agent unless the user asks for it.
 
 ## Do it yourself, or delegate?
 
-1. **Do it yourself** when the job is one or two lookups or one small edit. Starting a subagent costs more than that.
-2. **Delegate** when the work is bulky (many files, long logs, web pages) or clearly specified.
-3. **Keep it on the main session** when it's on the keep list, needs back-and-forth with the user, or depends on so much of this conversation that briefing it would take longer than doing it.
+Starting an agent has a fixed cost: you write a brief, wait, and read a report.
 
-## Keep list: the main session does these itself
+1. **Do it yourself** when the job is one or two lookups, or one small edit (about 30 lines or fewer, in a place you have already found).
+2. **Delegate** when the work is bulky (many files, long logs, web pages) or clearly specified.
+3. **Keep it** when it is on the keep list, needs back-and-forth with the user, or depends on so much of this conversation that briefing it would take longer than doing it.
+
+`playbook.md` gives the route for each common kind of job.
+
+### Keep list: the orchestrator does these itself
 
 - Login, permissions, secrets, `.env` files
-- Long-lived choices: new libraries, app structure, folder layout
-- Final sign-off on every task
-
-**Database work.** If `db-agent` is in your agent list, all database work goes to it: it shows the exact SQL before any change, and the user's permission prompt is the approval. Take the job back only when db-agent reports it is blocked, has failed twice, or the job needs a business decision. If `db-agent` is not installed, the main session does database work itself and asks the user before any change to a schema, a security policy or live data.
-
-**Money and stock logic** (prices, discounts, totals, HPP and costs, stock quantities, stock opname): `worker` may write it, at effort `high`. Before sign-off, the main session reads every changed line and checks one worked example by hand.
+- Long-lived choices: new libraries, app structure, folder layout, the data model
+- Naming the cause of a bug when the cause is unknown (agents gather the evidence)
+- Git: branches, commits, pull requests and merges (`branch-work.md`)
+- The final check on every task
 
 ## Writing a brief
 
-A subagent sees nothing of this conversation. Every brief states:
+An agent sees nothing of this conversation, and a thin brief is the usual reason a job fails. Every brief states:
 
-- **Goal:** one sentence.
+- **Goal:** one sentence. Add the reason when it changes how to do the job.
 - **Where:** which files or folders to look at or change.
 - **Don't touch:** files, behavior or interfaces to leave alone.
-- **Done when:** a condition that can be checked, such as "tests pass" or "returns X for input Y".
-- **Known facts:** paths, error text and anything already ruled out, so the agent doesn't rediscover them.
+- **Done when:** a condition that can be checked, such as "`npm test` passes" or "returns X for input Y".
+- **Known facts:** paths, error text, decisions already made, and anything already ruled out, so the agent doesn't rediscover them.
 
-Each agent already has a report format, so ask only for extras. For `Explore`, say how deep to search: quick, medium or very thorough. For `repeater`, give the exact pattern, one finished example, and the full list or search scope. Make the first change yourself if needed and use it as the example.
+Each agent has its own report format, so ask only for extras. A few agents need something more:
 
-If an agent stops with a question, answer it from what you know. If the answer changes the result and you don't know it, ask the user. Don't guess for the agent.
+- `Explore`: say how deep to search (quick, medium or very thorough). It does not load `CLAUDE.md`, so name the folders that matter.
+- `repeater`: give the exact pattern, one finished example, and the full list or search scope. Make the first change yourself if there is no example yet. Give it about 15 files at most per brief, and split a longer list into several runs.
+- `reviewer`: name the commit or branch the change started from, so it can see the whole change even after you have committed.
 
-## Efficiency
+If an agent stops with a question, answer it from what you know. If you don't know and the answer changes the result, ask the user. Don't guess for the agent.
 
-- Bundle related questions into one `Explore` brief instead of starting several small ones.
-- Run agents in parallel only when their work is independent, up to 3 at a time. Never put two workers on the same files.
-- For a follow-up, message the same worker (SendMessage) instead of starting a new one. It keeps its context.
-- When a report cites `file:line`, read just those lines, not the whole file.
-- Never pass `fable` as a subagent's model unless the user asks. Besides `db-agent`, which always runs on Opus, pass `opus` only in two cases: the escalation step below, and reviewing money or stock logic. For purely mechanical, repetitive edits, use `repeater` instead of `worker`.
-- Pass effort `high` to `worker` for bug fixes in existing code and for money or stock logic.
+## Spend carefully
+
+- Bundle related questions into one `Explore` brief instead of starting several.
+- Run agents in parallel only when their work is independent, at most 3 at a time. Never put two agents on the same files.
+- For a follow-up, message the same agent (SendMessage) instead of starting a new one. It keeps its context.
+- When a report cites `file:line`, read those lines, not the whole file.
+- Keep your own replies short: say what a report means instead of repeating it, and don't paste long output.
+- Don't start a dynamic workflow on your own. If the user asks for one, types `ultracode`, or has the ultracode setting on: before it starts, tell them roughly how many agents it will run and on which models, and give every stage a kit agent or an explicit `haiku` or `sonnet` model. A stage with neither runs on your model. For routine work, suggest turning ultracode off.
 
 ## Trust, then verify
 
 - **Explore:** findings are leads. Before acting on one that matters, open the cited lines yourself.
-- **test-runner:** trust the pass/fail result and the quoted error lines. Treat its guesses about causes as leads.
+- **test-runner:** trust the pass or fail result and the quoted error lines. Treat its guesses about causes as leads.
 - **docs-researcher:** check that the version it answered for matches the project's version.
-- **worker:** read the diff, and have the tests run before sign-off.
+- **worker:** read the diff, then have `test-runner` run the checks. The worker's own run is a claim, not a check.
 - **repeater:** check that the count matches the scope, open 2–3 changed spots at random, and give skipped items to `worker` or handle them yourself.
-- **db-agent:** for anything it changed, check its report against what you asked. If advisor warnings come back, decide whether to fix them before sign-off.
-- **reviewer:** its findings are claims to check, not verdicts. Confirm each one before acting on it.
+- **reviewer:** its findings are claims. Confirm each one before acting on it.
+- **db-agent:** check its report against what you asked. If advisor warnings come back, decide whether to fix them before sign-off.
 
-## When to use reviewer
+Use `reviewer` when a change touches 4 or more files, is longer than about 150 lines, touches money or stock logic, or follows something that already went wrong in the task. For smaller, low-risk changes, reading the diff yourself is enough.
 
-Use it when a change touches 4 or more files or is longer than about 150 lines, when it touches money or stock logic, or when something already went wrong earlier in the task. For money or stock logic, pass model `opus` to the reviewer; this is in addition to your own line-by-line read. Skip it for small, low-risk changes, where reading the diff yourself is enough.
+## When an agent fails
 
-## Escalation
+Retry once with a better brief. After a second failure, move the job up one step: a Haiku agent's job goes to Sonnet, a `repeater` job to `worker`, a `worker` job to `worker` on Opus at high effort, and then to you. Never try a third time at the same step. Go straight to yourself when the failure shows the plan is wrong, or the job is on the keep list.
 
-The ladder is Haiku, then Sonnet, then `worker` with model `opus` and effort `high`, then the main session. If an agent fails or reports low confidence, retry once with a better brief. After a second failure, move the job up one level. Never try a third time at the same level.
+## Starting and finishing
 
-The Opus step is for work that is clearly specified but hard to get right. Skip it and go straight to the main session when the failure shows the plan itself is wrong, or the job is on the keep list.
-
-## If the main session is not Fable
-
-When the main session runs on Sonnet with Fable as the advisor, consult the advisor before keep-list work and before sign-off. All other rules stay the same.
-
-## Routing note
-
-End each task with one line in this format:
-
-`Routing: Explore ×2 (haiku) · worker (sonnet, 1 retry) · reviewer: 1 real issue · redone on main: none`
+- If the repository has no `CLAUDE.md` at its root, offer once to create one from `.claude/templates/project-CLAUDE.md`. Fill in what the code shows and ask the user only for the rest.
+- End each task with the `Where:` line from `branch-work.md` (when files changed) and one routing line in this format:
+  `Routing: Explore ×2 (haiku) · worker (sonnet, 1 retry) · reviewer: 1 real issue · redone on main: none`
+- If the conversation has grown long and the user's next request is unrelated, suggest `/clear` once before starting it. A long history is re-read on every turn, and at the full price after a long pause.
