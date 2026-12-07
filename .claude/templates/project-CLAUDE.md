@@ -1,7 +1,7 @@
 # <Project name>
 
 <!-- Copy this file to the project's root folder as CLAUDE.md and fill in every <...>.
-     Agents read it, so the more precise it is, the less they have to search.
+     The session and most agents read it, so the more precise it is, the less they have to search.
      Delete these comment lines and any section that doesn't apply. -->
 
 <One line: what the app does and who uses it.>
@@ -10,7 +10,7 @@
 ## Stack
 
 - Language / framework: <e.g. Flutter 3, Next.js, Python 3.12>
-- Database: <e.g. Supabase (Postgres)>
+- Database: <e.g. Supabase (Postgres), project ref abcd1234efgh. Write the ref here so nothing lands in another app's database>
 - Runs on: <e.g. Android phone at the store, web browser>
 
 ## Commands
@@ -18,6 +18,7 @@
 - Install: `<command>`
 - Run locally: `<command>`
 - Test: `<command>`  <!-- test-runner uses this -->
+- Tests use: <no database / a test database / the live database>  <!-- agents never run tests that use the live database -->
 - Build: `<command>`
 - Lint / type-check: `<command>`
 
@@ -31,8 +32,8 @@
 ## Sensitive areas
 
 - **Money and stock logic** (the main session reads every changed line): `<paths>`
-- **Database schema and migrations** (main session only): `<e.g. supabase/migrations/>`
-- **Login, permissions, security policies** (main session only): `<paths>`
+- **Database schema and migrations** (main session or db-agent only): `<e.g. supabase/migrations/>`
+- **Login, permissions, security policies** (main session only; database policies also db-agent): `<paths>`
 - **Never read or print:** `.env`, `<other secret files>`
 
 ## Project rules
@@ -41,6 +42,12 @@
 - Stock: <e.g. stock changes only through a transaction record, never by editing the quantity directly>
 - UI text: <e.g. Bahasa Indonesia>
 - Dates: <e.g. DD/MM/YYYY on screen, ISO in the database>
+
+## Branches and deploys
+
+- Default branch: `<e.g. main>`
+- Merging to it starts: <e.g. a GitHub Pages deploy, an Android APK build, nothing>
+- This project's own git rules, if any: <e.g. none>
 
 ## Done means
 
