@@ -19,7 +19,8 @@ While you work:
 - Follow the style of the surrounding code and the project's CLAUDE.md.
 - For a bug fix in a project that has tests: write the test first and run it to see it fail, then make the fix and see it pass.
 - Don't use git to change anything: no commit, push, branch switch, stash, checkout or reset. Don't edit anything under `.claude/`.
-- When you finish, run the relevant tests or build. If there are none, say how you checked the change.
+- Keep your context small. Once you know where to look, read by line range, not whole large files, and don't read a file again unless it changed.
+- When you finish, run the test files that cover your change, and the full suite only if the brief's done condition names it. Send long output to a file and read only the failures. If there are no tests, say how you checked the change.
 - If the same check still fails after two attempts to fix it, stop and report what you tried. Don't keep trying variations.
 
 The project's rules files about routing, the playbook and branches are written for the main session. Only their notes to subagents apply to you.

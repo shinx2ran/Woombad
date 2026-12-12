@@ -27,6 +27,7 @@ If you are the orchestrator on Opus, the rules are the same with one change: you
 | `docs-researcher` | Sonnet · medium | Current library, framework, API and tool docs from the web | Questions about this codebase |
 | `worker` | Sonnet · medium | Edits from a clear brief: features, fixes with a known cause, tests, refactors | Anything on the keep list |
 | `reviewer` | Sonnet · high | Fresh-eyes check of a finished change against its brief | Writing or fixing code |
+| `breaker` | Opus · high | Trying to break a finished change to money, stock or security logic, proving each problem with a throwaway test | Ordinary reviews; projects that can't run tests |
 | `db-agent` (only if installed) | Opus · high | All Supabase work | App code |
 | `general-purpose` | Sonnet · medium | A multi-step task that fits none of the agents above | Anything they cover |
 
@@ -75,17 +76,19 @@ An agent sees nothing of this conversation, and a thin brief is the usual reason
 
 Each agent has its own report format, so ask only for extras. A few agents need something more:
 
-- `Explore`: say how deep to search (quick, medium or very thorough). It does not load `CLAUDE.md`, so name the folders that matter.
+- `Explore`: say how deep to search (quick, medium or very thorough). It does not load `CLAUDE.md`, so name the folders that matter. Ask about 4 questions at most per brief, and say that a partial answer is fine.
 - `repeater`: give the exact pattern, one finished example, and the full list or search scope. Make the first change yourself if there is no example yet. Give it about 15 files at most per brief, and split a longer list into several runs.
-- `reviewer`: name the commit or branch the change started from, so it can see the whole change even after you have committed.
+- `reviewer` and `breaker`: commit the change first (a WIP commit is fine) and give the commit range, never "the working tree". One change per brief, with at most 3 attack areas in order of importance. For `breaker`, also say where throwaway tests go and how to run one, unless `CLAUDE.md` does. Until the report is back, don't commit to those files or start another agent on them.
+
+Don't put a turn or tool-call budget in a brief. Each agent file states its own limit.
 
 If an agent stops with a question, answer it from what you know. If you don't know and the answer changes the result, ask the user. Don't guess for the agent.
 
 ## Spend carefully
 
-- Bundle related questions into one `Explore` brief instead of starting several.
+- Bundle related questions into one `Explore` brief, about 4 at most. Split a longer list over two briefs.
 - Run agents in parallel only when their work is independent, at most 3 at a time. Never put two agents on the same files.
-- For a follow-up, message the same agent (SendMessage) instead of starting a new one. It keeps its context.
+- For a follow-up on the same change, message the same agent (SendMessage); it keeps its context. For unrelated work, or after about 3 follow-ups, start a fresh agent: an agent kept alive too long fills its context and starts to forget.
 - When a report cites `file:line`, read those lines, not the whole file.
 - Keep your own replies short: say what a report means instead of repeating it, and don't paste long output.
 - Don't start a dynamic workflow on your own. If the user asks for one, types `ultracode`, or has the ultracode setting on: before it starts, tell them roughly how many agents it will run and on which models, and give every stage a kit agent or an explicit `haiku` or `sonnet` model. A stage with neither runs on your model. For routine work, suggest turning ultracode off.
@@ -98,13 +101,18 @@ If an agent stops with a question, answer it from what you know. If you don't kn
 - **worker:** read the diff, then have `test-runner` run the checks. The worker's own run is a claim, not a check.
 - **repeater:** check that the count matches the scope, open 2–3 changed spots at random, and give skipped items to `worker` or handle them yourself.
 - **reviewer:** its findings are claims. Confirm each one before acting on it.
+- **breaker:** a reproduced problem comes with its failing output, so you can act on it. Confirm the suspected ones yourself.
 - **db-agent:** check its report against what you asked. If advisor warnings come back, decide whether to fix them before sign-off.
 
 Use `reviewer` when a change touches 4 or more files, is longer than about 150 lines, touches money or stock logic, or follows something that already went wrong in the task. For smaller, low-risk changes, reading the diff yourself is enough.
 
+Use `breaker` in place of `reviewer` for money, stock or security logic when the change is larger than about 30 lines and the project can run tests, or when the project's `CLAUDE.md` asks for problems to be reproduced. A smaller money or stock change gets `reviewer` on Opus.
+
 ## When an agent fails
 
 Retry once with a better brief. After a second failure, move the job up one step: a Haiku agent's job goes to Sonnet, a `repeater` job to `worker`, a `worker` job to `worker` on Opus at high effort, and then to you. Never try a third time at the same step. Go straight to yourself when the failure shows the plan is wrong, or the job is on the keep list.
+
+An agent that stops at its response limit has not failed. Message it once: "Report now from what you have, and list what you did not reach." This doesn't count as one of the two failures. If the report shows the job was too large for one run, split the job; don't move it to a stronger model.
 
 ## Starting and finishing
 

@@ -22,6 +22,16 @@
 - Build: `<command>`
 - Lint / type-check: `<command>`
 
+## Throwaway tests for reviewers
+
+<!-- The breaker agent proves a problem with a short test. This section saves it from working out the setup each time. Delete it if the project has no tests. -->
+
+- Where they go: `<e.g. tests/tmp_<name>.test.ts>`
+- Start from: <the imports and setup a new test file needs, or one short test file to copy>
+- Run one file: `<command>`
+- See its output: <e.g. add `--reporter=verbose`, or where the log is written>
+- Clean up: delete only the files you created, by name
+
 ## Where things are
 
 | Folder | What's in it |
