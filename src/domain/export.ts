@@ -262,7 +262,7 @@ export function buildExpensesSheet(expenses: Expense[], ctx: ExportContext, rang
  */
 export function buildHistorySheet(history: HistoryIncome[], range: DateRange, propertyIds?: string[]): ExportSheet {
   const selected = countedHistoryInRange(history, range, propertyIds).sort(
-    (a, b) => compareStrings(dateCell(a.paid_at), dateCell(b.paid_at)) || compareStrings(a.source_ref, b.source_ref),
+    (a, b) => compareStrings(dateCell(a.paid_at), dateCell(b.paid_at)) || a.source_ref.localeCompare(b.source_ref, 'id', { numeric: true }),
   )
   return {
     name: 'Data Historis',

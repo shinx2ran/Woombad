@@ -193,6 +193,11 @@ begin
   perform zz.chk('constraint', 'review with a blank remark is refused', '^err:23514', zz.su(format(ins, org, 'kelolapro', '10', '100', 'review', '')));
   perform zz.chk('constraint', 'review with a remark of spaces is refused', '^err:23514', zz.su(format(ins, org, 'kelolapro', '10', '100', 'review', '  ')));
   perform zz.chk('constraint', 'excluded with a blank remark is refused', '^err:23514', zz.su(format(ins, org, 'kelolapro', '10', '100', 'excluded', '')));
+  perform zz.chk('constraint', 'a remark of only a line break is refused', '^err:23514', zz.su(format(ins, org, 'kelolapro', '10', '100', 'excluded', E'\n')));
+  perform zz.chk('constraint', 'a remark of only a tab is refused', '^err:23514', zz.su(format(ins, org, 'kelolapro', '10', '100', 'review', E'\t')));
+  perform zz.chk('constraint', 'a remark of only a non-breaking space is refused', '^err:23514', zz.su(format(ins, org, 'kelolapro', '10', '100', 'review', E'\u00a0')));
+  perform zz.chk('constraint', 'a source_ref with a leading space is refused (no second import of row 1)', '^err:23514', zz.su(format(ins, org, 'kelolapro', ' 1', '100', 'counted', '')));
+  perform zz.chk('constraint', 'a source in another letter case is refused (no second import of row 1)', '^err:23514', zz.su(format(ins, org, 'KelolaPro', '1', '100', 'counted', '')));
   perform zz.chk('constraint', 'review with a remark is allowed', '^val:', zz.su(format(ins, org, 'kelolapro', '10', '100', 'review', 'cek')));
   perform zz.chk('constraint', 'excluded with a remark is allowed', '^val:', zz.su(format(ins, org, 'kelolapro', '10', '100', 'excluded', 'dobel')));
   perform zz.chk('constraint', 'counted with an empty remark is allowed', '^val:', zz.su(format(ins, org, 'kelolapro', '10', '100', 'counted', '')));

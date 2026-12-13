@@ -226,10 +226,11 @@ export class LocalRepo implements Repo {
     if (table === 'invoices') assertInvoiceRow(next)
     // scan_usage is append-only (online: no UPDATE right even for the secret key)
     if (table === 'scan_usage') throw new Error(UPDATE_DENIED_MESSAGE)
-    // history_income: column grants allow only status and remark to change (SPEC 7.34.1)
+    // history_income: the column grant covers only status and remark (SPEC 7.34.1). The database refuses a patch that
+    // names any other column, even with the value already stored, so this does too.
     if (table === 'history_income') {
-      for (const [column, value] of Object.entries(patch as Record<string, unknown>)) {
-        if (column !== 'status' && column !== 'remark' && value !== rec(rows[idx])[column]) throw new Error(UPDATE_DENIED_MESSAGE)
+      for (const column of Object.keys(patch as Record<string, unknown>)) {
+        if (column !== 'status' && column !== 'remark') throw new Error(UPDATE_DENIED_MESSAGE)
       }
       assertHistoryIncomeRow(next)
     }

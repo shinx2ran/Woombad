@@ -137,4 +137,13 @@ describe('HistoryIncomePage', () => {
     fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Simpan' }))
     await waitFor(() => expect(mutate).toHaveBeenCalledWith({ id: 'id-2', patch: { status: 'counted', remark: '' } }))
   })
+
+  it('Simpan without a change writes nothing (no empty entry in Riwayat perubahan)', async () => {
+    renderPage()
+    fireEvent.click(screen.getByTestId('history-edit-1'))
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Simpan' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(mutate).not.toHaveBeenCalled()
+    expect(toastSuccess).not.toHaveBeenCalled()
+  })
 })

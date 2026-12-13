@@ -670,7 +670,10 @@ create table if not exists public.history_income (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (org_id, source, source_ref),
-  check (status = 'counted' or btrim(remark) <> ''),
+  -- the key is stored trimmed, the source in lower case: the same row cannot come in again under another spelling
+  check (source = lower(btrim(source)) and source_ref = btrim(source_ref)),
+  -- blank includes tabs, line breaks and non-breaking spaces (what the app's trim() removes)
+  check (status = 'counted' or btrim(remark, E' \t\r\n\u00a0') <> ''),
   foreign key (org_id, property_id) references public.properties (org_id, id) on delete set null (property_id)
 );
 create index if not exists history_income_org_paid_idx on public.history_income (org_id, paid_at);

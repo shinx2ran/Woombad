@@ -31,6 +31,11 @@ function StatusForm({ row, onClose }: { row: HistoryIncome; onClose: () => void 
       return
     }
     setError(undefined)
+    // nothing changed: no write, so no empty entry in Riwayat perubahan
+    if (status === row.status && reason === row.remark) {
+      onClose()
+      return
+    }
     try {
       await update.mutateAsync({ id: row.id, patch: { status, remark: reason } })
       toast.success('Status diperbarui')

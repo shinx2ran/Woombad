@@ -40,8 +40,9 @@ describe('LocalRepo history_income (SPEC 7.34.1)', () => {
       await expect(repo.update('history_income', row.id, patch as Partial<HistoryIncome>)).rejects.toThrow(UPDATE_DENIED_MESSAGE)
     }
     expect(await repo.get('history_income', row.id)).toMatchObject({ amount: row.amount, status: row.status, note: row.note })
-    // a patch that repeats a stored value changes nothing and is fine
-    await expect(repo.update('history_income', row.id, { amount: row.amount, status: 'counted' })).resolves.toMatchObject({ amount: row.amount })
+    // like the column grant online: naming another column is refused even when the value is the stored one
+    await expect(repo.update('history_income', row.id, { amount: row.amount, status: 'counted' })).rejects.toThrow(UPDATE_DENIED_MESSAGE)
+    await expect(repo.update('history_income', row.id, { status: 'review', remark: 'cek', amount: row.amount })).rejects.toThrow(UPDATE_DENIED_MESSAGE)
   })
 
   it('refuses an unknown status and a blank remark unless counted', async () => {
