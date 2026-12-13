@@ -235,6 +235,46 @@ describe('buildAiSnapshot with data historis (SPEC 7.34)', () => {
     expect('pendapatan_historis' in base.ringkasan_bulanan[0]).toBe(false)
   })
 
+  it('reaches back to the first record, so a question about 2025 and 2026 is answered from whole years', () => {
+    const old = [h('5', '2025-03-10', 2_000_000, 'counted'), h('6', '2025-12-30', 1_000_000, 'review'), h('7', '2024-01-01', 9_000_000, 'excluded')]
+    const s = buildAiSnapshot({ ...input, history: [...history, ...old] })
+    // March 2025 .. November 2026 = 21 months; the excluded 2024 row does not stretch the range
+    expect(s.ringkasan_bulanan).toHaveLength(21)
+    expect(s.ringkasan_bulanan[0].bulan).toBe('2025-03')
+    expect(s.ringkasan_bulanan.at(-1)!.bulan).toBe('2026-11')
+    const [y25, y26] = s.ringkasan_tahunan
+    expect(y25).toMatchObject({ tahun: '2025', bulan_tercakup: '2025-03 s/d 2025-12', pendapatan: 3_000_000, pendapatan_historis: 3_000_000 })
+    expect(y25.catatan).toBeUndefined()
+    // each year is the sum of its months; the two years together are every month together
+    for (const y of s.ringkasan_tahunan) {
+      const months = s.ringkasan_bulanan.filter((m) => m.bulan.startsWith(y.tahun))
+      expect(y.pendapatan).toBe(months.reduce((sum, m) => sum + m.pendapatan, 0))
+      expect(y.laba).toBe(months.reduce((sum, m) => sum + m.laba, 0))
+    }
+    expect(y26).toMatchObject({ tahun: '2026', catatan: 'tahun berjalan, sampai 2026-11-19', bulan_tercakup: '2026-01 s/d 2026-11' })
+    expect(y25.pendapatan! + y26.pendapatan!).toBe(s.ringkasan_bulanan.reduce((sum, m) => sum + m.pendapatan, 0))
+    expect(s.keterangan_pendapatan_historis).toContain('tidak tumpang tindih')
+  })
+
+  it('keeps six months without old records, says nothing about history without it, and stops at 60 months', () => {
+    const base = buildAiSnapshot(input)
+    expect(base.ringkasan_bulanan).toHaveLength(6)
+    expect(base.ringkasan_tahunan.map((y) => y.tahun)).toEqual(['2026'])
+    expect('keterangan_pendapatan_historis' in base).toBe(false)
+    const far = buildAiSnapshot({ ...input, history: [h('8', '2010-01-01', 500_000, 'counted')] })
+    expect(far.ringkasan_bulanan).toHaveLength(60)
+    expect(far.ringkasan_bulanan[0].bulan).toBe('2021-12')
+    expect(far.ringkasan_tahunan[0]).toMatchObject({ tahun: '2021', catatan: 'hanya sebagian tahun: data sebelum 2021-12 tidak dikirim' })
+    expect(base.ringkasan_tahunan[0].catatan).toBe('tahun berjalan, sampai 2026-11-19')
+  })
+
+  it('does not reach back for records of another kos or dated after today', () => {
+    const other = buildAiSnapshot({ ...input, propertyIds: ['p1'], history: [h('9', '2025-01-10', 700_000, 'counted', { property_id: 'p2' }), h('10', '2025-01-10', 700_000, 'counted', { property_id: null })] })
+    expect(other.ringkasan_bulanan).toHaveLength(6)
+    const later = buildAiSnapshot({ ...input, history: [h('11', '2027-03-01', 700_000, 'counted')] })
+    expect(later.ringkasan_bulanan).toHaveLength(6)
+  })
+
   it('never sends tenant names, notes or reasons of history rows, and respects the kos filter', () => {
     const text = buildAiSnapshotText({ ...input, history })
     for (const secret of ['Nama Rahasia Lama', 'catatan rahasia', 'alasan rahasia']) expect(text).not.toContain(secret)

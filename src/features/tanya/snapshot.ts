@@ -8,6 +8,7 @@
  */
 import { chargeNote, depositBalance, isChargeInvoice, paymentIsForCharge, summarizeLeaseBilling } from '../../domain/billing'
 import { matchesProperty, outstandingInvoices, summarizeFinance } from '../../domain/finance'
+import { isHistoryCounted } from '../../domain/historyIncome'
 import { isLeaseActiveOn, plannedCheckoutOf, roomOccupancy } from '../../domain/occupancy'
 import { addDaysISO, addPeriods, daysBetween, type DateRange } from '../../domain/period'
 import { compareRoomNames } from '../../domain/occupancy'
@@ -32,8 +33,13 @@ export interface AiSnapshotInput {
   propertyIds?: string[]
 }
 
-/** months of monthly totals, the running month last */
+/**
+ * Monthly totals run from the first month that has a payment, an expense or a counted history row (data historis
+ * included, so 2025 is there when it was imported), the running month last: at least this many months …
+ */
 export const SNAPSHOT_MONTHS = 6
+/** … and at most this many, so a very long history cannot blow up the summary */
+export const SNAPSHOT_MAX_MONTHS = 60
 /** payment and expense rows listed one by one: this many days back, at most this many rows (the newest) */
 export const SNAPSHOT_ROW_DAYS = 120
 export const SNAPSHOT_MAX_ROWS = 400
@@ -134,8 +140,19 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
 
   // ---- monthly totals, the same figures as Laporan ----
   const thisMonth = monthRange(today)
+  const history = (input.history ?? []).filter((h) => isHistoryCounted(h) && shown(h.property_id))
+  const firstDay = [...payments.map((p) => day(p.paid_at)), ...expenses.map((e) => day(e.expense_date)), ...history.map((h) => day(h.paid_at))]
+    .filter((d) => d <= today)
+    .reduce<string | null>((min, d) => (min === null || d < min ? d : min), null)
+  let months = SNAPSHOT_MONTHS
+  let cut = false
+  if (firstDay !== null) {
+    const monthsBack = (Number(today.slice(0, 4)) - Number(firstDay.slice(0, 4))) * 12 + Number(today.slice(5, 7)) - Number(firstDay.slice(5, 7))
+    months = Math.min(SNAPSHOT_MAX_MONTHS, Math.max(SNAPSHOT_MONTHS, monthsBack + 1))
+    cut = monthsBack + 1 > SNAPSHOT_MAX_MONTHS
+  }
   const ringkasan_bulanan = []
-  for (let back = SNAPSHOT_MONTHS - 1; back >= 0; back--) {
+  for (let back = months - 1; back >= 0; back--) {
     const start = addPeriods(thisMonth.start, 'monthly', -back)
     const range = monthRange(start)
     const s = summarizeFinance(input.payments, input.expenses, input.invoices, range, ids, today, input.history)
@@ -154,6 +171,27 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
       jumlah_pembayaran: s.paymentCount,
     })
   }
+  // per year: the sums of the months above (every month from the first record on is listed, so a year is whole,
+  // except the first one when the 60-month cap cut older records off: that year says so)
+  const YEAR_FIELDS = ['pendapatan', 'pendapatan_sewa', 'pendapatan_lain', 'pendapatan_historis', 'pengembalian_sewa', 'pengeluaran_operasional', 'laba', 'deposit_diterima', 'deposit_dikembalikan', 'jumlah_pembayaran'] as const
+  const ringkasan_tahunan: Array<{ tahun: string; catatan?: string; bulan_tercakup: string } & Partial<Record<(typeof YEAR_FIELDS)[number], number>>> = []
+  for (const m of ringkasan_bulanan) {
+    const year = m.bulan.slice(0, 4)
+    let y = ringkasan_tahunan.at(-1)
+    if (!y || y.tahun !== year) {
+      y = { tahun: year, bulan_tercakup: m.bulan }
+      ringkasan_tahunan.push(y)
+    }
+    y.bulan_tercakup = `${y.bulan_tercakup.slice(0, 7)} s/d ${m.bulan}`
+    for (const f of YEAR_FIELDS) {
+      const v = (m as Partial<Record<(typeof YEAR_FIELDS)[number], number>>)[f]
+      if (v !== undefined) y[f] = (y[f] ?? 0) + v
+    }
+  }
+  const firstYear = ringkasan_tahunan[0]
+  if (cut && firstYear) firstYear.catatan = `hanya sebagian tahun: data sebelum ${firstYear.bulan_tercakup.slice(0, 7)} tidak dikirim`
+  const lastYear = ringkasan_tahunan.at(-1)
+  if (lastYear) lastYear.catatan = `tahun berjalan, sampai ${today}`
   const monthNow = summarizeFinance(input.payments, input.expenses, input.invoices, thisMonth, ids, today, input.history)
 
   // ---- rooms as they are today ----
@@ -282,6 +320,15 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
     cakupan: ids ? 'hanya kos yang dipilih; pengeluaran bersama tidak termasuk' : 'semua kos, termasuk pengeluaran bersama',
     hunian_hari_ini: { total_kamar: occupancy.total, terisi: occupancy.occupied, dipesan: occupancy.reserved, kosong: occupancy.available, perbaikan: occupancy.maintenance },
     ringkasan_bulanan,
+    ringkasan_tahunan,
+    ...(history.length > 0
+      ? {
+          keterangan_pendapatan_historis:
+            'pendapatan_historis = pembayaran dari aplikasi pencatatan sebelum Woombad, per tanggal bayar, sudah ikut di "pendapatan". ' +
+            'Sebelum dimasukkan sudah disaring: baris yang tercatat dua kali di aplikasi lama dan baris yang juga sudah dicatat di Woombad tidak dihitung. ' +
+            'Jadi pendapatan_historis dan pembayaran Woombad tidak tumpang tindih; jumlahkan saja. Rinciannya ada di Laporan → Data historis.',
+        }
+      : {}),
     proyeksi_bulan_ini,
     tunggakan: { total: tunggakan.reduce((sum, t) => sum + t.sisa_tagihan, 0), per_tagihan: tunggakan },
     kamar,
