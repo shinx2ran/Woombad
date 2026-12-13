@@ -32,6 +32,7 @@ export const TABLE_LABEL: Record<TableName, string> = {
   waitlist: 'Daftar tunggu',
   audit_log: 'Riwayat perubahan',
   scan_usage: 'Biaya scan',
+  history_income: 'Data historis',
 }
 
 /** Thrown with a message that can be shown to the user as is. */

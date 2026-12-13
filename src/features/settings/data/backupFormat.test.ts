@@ -10,6 +10,7 @@ import {
   backupToLocalDb,
   describeBackup,
   parseBackupText,
+  TABLE_LABEL,
 } from './backupFormat'
 import { buildBackupFile } from './backupFile'
 
@@ -91,6 +92,31 @@ describe('backupToLocalDb', () => {
   it('refuses a backup without an organisation (the app would have nothing to open)', () => {
     const parsed = parseBackupText(JSON.stringify({ properties: [{ id: 'p1' }] }))
     expect(() => backupToLocalDb(parsed)).toThrow(MSG_NO_ORGANIZATION)
+  })
+})
+
+describe('history_income in backups (SPEC 7.34.1)', () => {
+  it('an old file without the table loads with history_income = []', () => {
+    const old = JSON.stringify({ organizations: [{ id: 'o1', name: 'Kos' }], properties: [{ id: 'p1' }] })
+    const parsed = parseBackupText(old)
+    expect(parsed.tables.history_income).toEqual([])
+    expect(backupToLocalDb(parsed).history_income).toEqual([])
+  })
+
+  it('a file that has the table keeps its rows through parse, restore and a second backup', () => {
+    const db = buildDemoDb(new Date(2026, 11, 13))
+    const file = buildBackupFile(db as unknown as Parameters<typeof buildBackupFile>[0], 'Kos', new Date('2026-12-13T03:00:00Z'))
+    const parsed = parseBackupText(JSON.stringify(file))
+    expect(parsed.tables.history_income).toHaveLength(8)
+    const restored = backupToLocalDb(parsed)
+    expect(restored.history_income).toEqual(db.history_income)
+    expect(TABLE_LABEL.history_income).toBe('Data historis')
+  })
+
+  it('names the table in Indonesian when a row is broken', () => {
+    expect(parseError(JSON.stringify({ organizations: [{ id: 'o1' }], history_income: [{ id: 'h1' }, { amount: 1 }] }))).toBe(
+      'File cadangan rusak: bagian "Data historis" baris ke-2 tidak valid.',
+    )
   })
 })
 

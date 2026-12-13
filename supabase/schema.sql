@@ -642,6 +642,42 @@ create table if not exists public.waitlist (
   foreign key (org_id, lease_id) references public.leases (org_id, id) on delete set null (lease_id)
 );
 
+-- Data historis (SPEC 7.34): income recorded in the owner's previous app, kept row by row as it was (kos, room and tenant
+-- are plain text: the old periods overlap and the room names do not always match, so the rows cannot become Woombad
+-- leases, invoices and payments without inventing data). The operator imports them with SQL (source_ref = the row number
+-- in the source file, unique per organisation and source, so importing again does not duplicate). Every member reads
+-- (same as payments); only owners/admins change, and only status and remark (column grant); no insert or delete through
+-- the API. status: counted and review are income on paid_at, excluded is not; remark says why for any status but counted.
+-- Audited on update and delete only: an import of hundreds of rows must not flood the change log (history_income_audit).
+create table if not exists public.history_income (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  -- null = not one of the kos; deleting the kos clears it
+  property_id uuid,
+  source text not null check (btrim(source) <> ''),
+  source_ref text not null check (btrim(source_ref) <> ''),
+  paid_at date not null,
+  period_start date,
+  period_end date,
+  property_label text not null default '',
+  room_label text not null default '',
+  tenant_name text not null default '',
+  note text not null default '',
+  -- negative = money returned
+  amount bigint not null check (amount <> 0),
+  status text not null default 'counted' check (status in ('counted', 'review', 'excluded')),
+  remark text not null default '',
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (org_id, source, source_ref),
+  -- the key is stored trimmed, the source in lower case: the same row cannot come in again under another spelling
+  check (source = lower(btrim(source)) and source_ref = btrim(source_ref)),
+  -- blank includes tabs, line breaks and non-breaking spaces (what the app's trim() removes)
+  check (status = 'counted' or btrim(remark, E' \t\r\n\u00a0') <> ''),
+  foreign key (org_id, property_id) references public.properties (org_id, id) on delete set null (property_id)
+);
+create index if not exists history_income_org_paid_idx on public.history_income (org_id, paid_at);
+
 -- Deleting a property clears only property_id on its tenants and expenses (v0.2 cleared org_id too,
 -- which failed). Replace older constraints in place.
 do $$
@@ -690,7 +726,7 @@ create index if not exists waitlist_lease_idx on public.waitlist (lease_id);
 do $$
 declare t text;
 begin
-  foreach t in array array['properties', 'rooms', 'tenants', 'leases', 'invoices', 'expenses', 'waitlist'] loop
+  foreach t in array array['properties', 'rooms', 'tenants', 'leases', 'invoices', 'expenses', 'waitlist', 'history_income'] loop
     execute format('drop trigger if exists set_updated_at on public.%I', t);
     execute format('create trigger set_updated_at before update on public.%I for each row execute function public.set_updated_at()', t);
   end loop;
@@ -1015,7 +1051,7 @@ begin
     execute format('drop trigger if exists set_created_by on public.%I', t);
     execute format('create trigger set_created_by before insert or update of created_by on public.%I for each row execute function public.set_created_by()', t);
   end loop;
-  foreach t in array array['properties', 'rooms', 'addon_catalog', 'tenants', 'leases', 'lease_addons', 'invoices', 'payments', 'expenses', 'waitlist'] loop
+  foreach t in array array['properties', 'rooms', 'addon_catalog', 'tenants', 'leases', 'lease_addons', 'invoices', 'payments', 'expenses', 'waitlist', 'history_income'] loop
     execute format('drop trigger if exists keep_org_id on public.%I', t);
     execute format('create trigger keep_org_id before update of org_id on public.%I for each row execute function public.keep_org_id()', t);
   end loop;
@@ -1084,6 +1120,11 @@ begin
     execute format('create trigger audit_row_change after insert or update or delete on public.%I for each row execute function public.audit_row_change()', t);
   end loop;
 end $$;
+
+-- history_income (SPEC 7.34): changes and deletions are recorded, insertions are not (operator imports of hundreds of rows)
+drop trigger if exists history_income_audit on public.history_income;
+create trigger history_income_audit after update or delete on public.history_income
+  for each row execute function public.audit_row_change();
 
 -- ---------- scan cost (SPEC 7.17) ----------
 -- One row per Claude reply the scan-nota Edge Function was billed for (read, refused, cut off at max_tokens, or output not
@@ -1163,6 +1204,7 @@ alter table public.expenses enable row level security;
 alter table public.audit_log enable row level security;
 alter table public.waitlist enable row level security;
 alter table public.scan_usage enable row level security;
+alter table public.history_income enable row level security;
 -- invitation_codes, app_settings, join_attempts: no policies (and no grants) on purpose
 
 -- organizations: created only by join_with_code() (security definer)
@@ -1194,6 +1236,13 @@ create policy audit_log_select on public.audit_log for select using (public.is_o
 -- scan_usage (SPEC 7.17): owners/admins read; rows come only from the scan-nota Edge Function (secret key, bypasses RLS)
 drop policy if exists scan_usage_select on public.scan_usage;
 create policy scan_usage_select on public.scan_usage for select using (public.is_org_admin(org_id));
+
+-- history_income (SPEC 7.34): every member reads; owners/admins update (the column grant limits it to status and remark);
+-- no insert and no delete policy
+drop policy if exists history_income_select on public.history_income;
+create policy history_income_select on public.history_income for select using (public.is_org_member(org_id));
+drop policy if exists history_income_update on public.history_income;
+create policy history_income_update on public.history_income for update using (public.is_org_admin(org_id)) with check (public.is_org_admin(org_id));
 
 -- business tables
 do $$
@@ -1332,7 +1381,7 @@ begin
   for o in select * from public.organizations order by created_at, id loop
     tables := jsonb_build_object('organizations', jsonb_build_array(to_jsonb(o)));
     foreach t in array array['organization_members', 'invitations', 'properties', 'rooms', 'addon_catalog', 'tenants',
-                             'leases', 'lease_addons', 'invoices', 'payments', 'expenses', 'waitlist', 'scan_usage'] loop
+                             'leases', 'lease_addons', 'invoices', 'payments', 'expenses', 'waitlist', 'scan_usage', 'history_income'] loop
       execute format('select coalesce(jsonb_agg(to_jsonb(x) order by x.created_at, x.id), ''[]'') from public.%I x where x.org_id = $1', t)
         into rows using o.id;
       tables := tables || jsonb_build_object(t, rows);
@@ -1366,6 +1415,9 @@ grant select, insert, update, delete on public.properties, public.rooms, public.
 grant select, insert, update, delete on public.waitlist to authenticated;
 grant select on public.audit_log to authenticated;
 grant select on public.scan_usage to authenticated;
+-- history_income (SPEC 7.34): read, and update of status and remark only; no insert or delete
+grant select on public.history_income to authenticated;
+grant update (status, remark) on public.history_income to authenticated;
 -- the scan-nota Edge Function appends scan costs with the secret key (service_role); nothing else, even for that key
 revoke all on public.scan_usage from service_role;
 grant select, insert on public.scan_usage to service_role;

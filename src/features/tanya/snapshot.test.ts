@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Expense, Invoice, Lease, Payment, Property, Room, Tenant } from '../../types/db'
+import type { Expense, HistoryIncome, Invoice, Lease, Payment, Property, Room, Tenant } from '../../types/db'
 import { buildAiSnapshot, buildAiSnapshotText, expectedRenewals, monthRange } from './snapshot'
 import { demoAnswer } from './tanyaAi'
 
@@ -214,6 +214,32 @@ describe('buildAiSnapshot with biaya tambahan (SPEC 7.31)', () => {
     // the open charge is owed this month like any unpaid bill; the paid one is already received
     expect(s.proyeksi_bulan_ini.tagihan_belum_lunas_jatuh_tempo_sampai_akhir_bulan).toBe(1_600_000 + 150_000)
     expect(s.proyeksi_bulan_ini.pendapatan_sudah_diterima).toBe(4_800_000 + 75_000)
+  })
+})
+
+describe('buildAiSnapshot with data historis (SPEC 7.34)', () => {
+  const h = (id: string, paidAt: string, amount: number, status: HistoryIncome['status'], over: Partial<HistoryIncome> = {}): HistoryIncome => ({
+    id, org_id: 'org', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', property_id: 'p1', source: 'kelolapro', source_ref: id,
+    paid_at: paidAt, period_start: null, period_end: null, property_label: 'EG', room_label: 'A', tenant_name: 'Nama Rahasia Lama', note: 'catatan rahasia',
+    amount, status, remark: status === 'counted' ? '' : 'alasan rahasia', ...over,
+  })
+  const history = [h('1', '2026-10-05', 1_500_000, 'counted'), h('2', '2026-10-06', 1_600_000, 'review'), h('3', '2026-10-07', 900_000, 'excluded')]
+
+  it('adds pendapatan_historis to the month that has some, counted into pendapatan, and to no other month', () => {
+    const base = buildAiSnapshot(input)
+    const s = buildAiSnapshot({ ...input, history })
+    const oct = s.ringkasan_bulanan.find((m) => m.bulan === '2026-10')!
+    const octBase = base.ringkasan_bulanan.find((m) => m.bulan === '2026-10')!
+    expect(oct).toMatchObject({ pendapatan_historis: 3_100_000, pendapatan: octBase.pendapatan + 3_100_000, pendapatan_sewa: octBase.pendapatan_sewa })
+    expect(s.ringkasan_bulanan.filter((m) => m.bulan !== '2026-10')).toEqual(base.ringkasan_bulanan.filter((m) => m.bulan !== '2026-10'))
+    expect('pendapatan_historis' in base.ringkasan_bulanan[0]).toBe(false)
+  })
+
+  it('never sends tenant names, notes or reasons of history rows, and respects the kos filter', () => {
+    const text = buildAiSnapshotText({ ...input, history })
+    for (const secret of ['Nama Rahasia Lama', 'catatan rahasia', 'alasan rahasia']) expect(text).not.toContain(secret)
+    const other = buildAiSnapshot({ ...input, history: [h('4', '2026-10-05', 700_000, 'counted', { property_id: null })], propertyIds: ['p1'] })
+    expect(other.ringkasan_bulanan.some((m) => 'pendapatan_historis' in m)).toBe(false)
   })
 })
 

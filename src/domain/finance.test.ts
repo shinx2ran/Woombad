@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { Expense, Invoice, Lease, Payment, Property } from '../types/db'
+import type { Expense, HistoryIncome, Invoice, Lease, Payment, Property } from '../types/db'
 import {
   cashflowSeries,
   comparePeriods,
+  countedHistoryInRange,
+  historyRevenueInRange,
   expensesByCategory,
   matchesProperty,
   operatingExpensesInRange,
@@ -118,11 +120,35 @@ function makeLease(overrides: Partial<Lease> = {}): Lease {
   }
 }
 
+function makeHistory(overrides: Partial<HistoryIncome> = {}): HistoryIncome {
+  return {
+    id: nextId('his'),
+    org_id: 'org',
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+    property_id: 'kos-a',
+    source: 'kelolapro',
+    source_ref: String(seq),
+    paid_at: '2026-03-10',
+    period_start: null,
+    period_end: null,
+    property_label: 'Kos A',
+    room_label: 'A1',
+    tenant_name: 'Penghuni Contoh',
+    note: '',
+    amount: 1_000_000,
+    status: 'counted',
+    remark: '',
+    ...overrides,
+  }
+}
+
 function makeSummary(overrides: Partial<FinanceSummary> = {}): FinanceSummary {
   return {
     revenue: 0,
     rentRevenue: 0,
     otherRevenue: 0,
+    historyRevenue: 0,
     rentRefunds: 0,
     expenses: 0,
     netProfit: 0,
@@ -770,5 +796,157 @@ describe('comparePeriods', () => {
       expensesPct: null,
       netDelta: 0,
     })
+  })
+})
+
+// ---------- data historis (SPEC 7.34.2) ----------
+
+describe('data historis in the finance figures', () => {
+  const properties = [makeProperty({ id: 'kos-a', name: 'Kos A' }), makeProperty({ id: 'kos-b', name: 'Kos B' })]
+
+  it('SPEC 7.34.2 example: rent 3.000.000 plus history 1.500.000 counted, 1.600.000 review, 1.500.000 excluded', () => {
+    const invoice = makeInvoice({ id: 'inv-rent', total_amount: 3_000_000, base_amount: 3_000_000 })
+    const payments = [makePayment({ invoice_id: 'inv-rent', amount: 3_000_000 })]
+    const history = [
+      makeHistory({ amount: 1_500_000, status: 'counted' }),
+      makeHistory({ amount: 1_600_000, status: 'review', remark: 'Perlu dicek' }),
+      makeHistory({ amount: 1_500_000, status: 'excluded', remark: 'Tercatat dua kali' }),
+    ]
+    const s = summarizeFinance(payments, [], [invoice], MARCH, undefined, undefined, history)
+    expect(s.historyRevenue).toBe(3_100_000)
+    expect(s.revenue).toBe(6_100_000)
+    expect(s.rentRevenue).toBe(3_000_000)
+    expect(s.otherRevenue).toBe(0)
+    expect(s.paymentCount).toBe(1)
+    expect(s.netProfit).toBe(6_100_000)
+    expect(s.margin).toBe(1)
+    // history never touches billing, receivables or deposits
+    expect(s.billed).toBe(3_000_000)
+    expect(s.collected).toBe(3_000_000)
+    expect(s.rentReceived).toBe(3_000_000)
+    expect(s.outstanding).toBe(0)
+    expect(s.depositsApplied).toBe(0)
+    expect(s.depositsHeld).toBe(0)
+    expect(revenueInRange(payments, [], MARCH, undefined, history)).toBe(6_100_000)
+    // the per-method split is payments only
+    expect(revenueByMethod(payments, MARCH).reduce((t, m) => t + m.amount, 0)).toBe(3_000_000)
+  })
+
+  it('history with an expense and a rent refund: revenue = rent + other + history - refunds, net follows', () => {
+    const payments = [makePayment({ amount: 1_000 })]
+    const expenses = [
+      makeExpense({ amount: 300 }),
+      makeExpense({ amount: 50, category: 'rent_refund', lease_id: 'lease-1' }),
+    ]
+    const history = [makeHistory({ amount: 500 })]
+    const s = summarizeFinance(payments, expenses, [], MARCH, undefined, undefined, [...history])
+    expect(s.revenue).toBe(1_000 + 500 - 50)
+    expect(s.netProfit).toBe(1_450 - 300)
+    expect(s.margin).toBeCloseTo(1_150 / 1_450)
+  })
+
+  it('a negative history amount lowers revenue', () => {
+    const history = [makeHistory({ amount: 2_000_000 }), makeHistory({ amount: -500_000, remark: '' })]
+    const s = summarizeFinance([], [], [], MARCH, undefined, undefined, history)
+    expect(s.historyRevenue).toBe(1_500_000)
+    expect(s.revenue).toBe(1_500_000)
+    expect(historyRevenueInRange([makeHistory({ amount: -700 })], MARCH)).toBe(-700)
+  })
+
+  it('rows outside the range do not count; the first and the last day of the range do', () => {
+    const history = [
+      makeHistory({ paid_at: '2026-02-28', amount: 1 }),
+      makeHistory({ paid_at: '2026-03-01', amount: 10 }),
+      makeHistory({ paid_at: '2026-03-31', amount: 100 }),
+      makeHistory({ paid_at: '2026-04-01', amount: 1_000 }),
+    ]
+    expect(historyRevenueInRange(history, MARCH)).toBe(110)
+    expect(countedHistoryInRange(history, MARCH).map((h) => h.amount)).toEqual([10, 100])
+    expect(summarizeFinance([], [], [], MARCH, undefined, undefined, history).revenue).toBe(110)
+  })
+
+  it('property filter: a row without a property is left out with a filter and counted without one; another property is left out', () => {
+    const history = [
+      makeHistory({ property_id: 'kos-a', amount: 1 }),
+      makeHistory({ property_id: null, amount: 10 }),
+      makeHistory({ property_id: 'kos-b', amount: 100 }),
+    ]
+    expect(historyRevenueInRange(history, MARCH)).toBe(111)
+    expect(historyRevenueInRange(history, MARCH, ['kos-a'])).toBe(1)
+    expect(historyRevenueInRange(history, MARCH, ['kos-a', 'kos-b'])).toBe(101)
+    expect(historyRevenueInRange(history, MARCH, [])).toBe(0)
+    expect(summarizeFinance([], [], [], MARCH, ['kos-a'], undefined, history).historyRevenue).toBe(1)
+    expect(summarizeFinance([], [], [], MARCH, undefined, undefined, history).historyRevenue).toBe(111)
+    expect(revenueInRange([], [], MARCH, ['kos-b'], history)).toBe(100)
+    expect(cashflowSeries([], [], MARCH, 'month', ['kos-a'], history)[0]?.revenue).toBe(1)
+  })
+
+  it('cashflowSeries monthly buckets include history, and the series total equals the summary revenue', () => {
+    const range = { start: '2026-01-01', end: '2026-04-30' }
+    const payments = [makePayment({ paid_at: '2026-01-15', amount: 1_000_000 }), makePayment({ paid_at: '2026-03-02', amount: 2_000_000 })]
+    const expenses = [
+      makeExpense({ expense_date: '2026-03-10', amount: 300_000 }),
+      makeExpense({ expense_date: '2026-02-10', amount: 150_000, category: 'rent_refund', lease_id: 'lease-1' }),
+    ]
+    const history = [
+      makeHistory({ paid_at: '2026-01-20', amount: 400_000 }),
+      makeHistory({ paid_at: '2026-02-05', amount: 600_000, status: 'review', remark: 'cek' }),
+      makeHistory({ paid_at: '2026-02-06', amount: 9_999, status: 'excluded', remark: 'dobel' }),
+      makeHistory({ paid_at: '2026-04-30', amount: -100_000, property_id: null }),
+      makeHistory({ paid_at: '2025-12-31', amount: 7_777 }),
+    ]
+    const series = cashflowSeries(payments, expenses, range, 'month', undefined, history)
+    expect(series.map((p) => [p.key, p.revenue])).toEqual([
+      ['2026-01', 1_400_000],
+      ['2026-02', 450_000],
+      ['2026-03', 2_000_000],
+      ['2026-04', -100_000],
+    ])
+    const total = series.reduce((sum, p) => sum + p.revenue, 0)
+    expect(total).toBe(summarizeFinance(payments, expenses, [], range, undefined, undefined, history).revenue)
+    // daily buckets too
+    const daily = cashflowSeries([], [], { start: '2026-03-10', end: '2026-03-11' }, 'day', undefined, [makeHistory({ paid_at: '2026-03-11', amount: 5 })])
+    expect(daily.map((p) => p.revenue)).toEqual([0, 5])
+  })
+
+  it('profitByProperty adds history per property, null-property rows to Bersama, ignores unknown properties', () => {
+    const payments = [makePayment({ property_id: 'kos-a', amount: 1_000 })]
+    const expenses = [makeExpense({ property_id: null, amount: 40 })]
+    const history = [
+      makeHistory({ property_id: 'kos-a', amount: 200 }),
+      makeHistory({ property_id: 'kos-b', amount: 300, status: 'review', remark: 'cek' }),
+      makeHistory({ property_id: null, amount: 50 }),
+      makeHistory({ property_id: 'kos-z', amount: 9_000 }), // not in the list: ignored like a payment
+      makeHistory({ property_id: 'kos-a', amount: 8_000, status: 'excluded', remark: 'dobel' }),
+      makeHistory({ property_id: 'kos-a', amount: 7_000, paid_at: '2026-04-01' }),
+    ]
+    const rows = profitByProperty(payments, expenses, properties, MARCH, history)
+    expect(rows).toEqual([
+      { propertyId: 'kos-a', name: 'Kos A', revenue: 1_200, expenses: 0, net: 1_200 },
+      { propertyId: 'kos-b', name: 'Kos B', revenue: 300, expenses: 0, net: 300 },
+      { propertyId: 'shared', name: 'Bersama', revenue: 50, expenses: 40, net: 10 },
+    ])
+    // with every property listed and no row of an unknown property, the rows add up to the unfiltered summary
+    const known = history.filter((h) => h.property_id !== 'kos-z')
+    const sum = profitByProperty(payments, expenses, properties, MARCH, known).reduce((t, r) => t + r.revenue, 0)
+    expect(sum).toBe(summarizeFinance(payments, expenses, [], MARCH, undefined, undefined, known).revenue)
+    // a shared row appears for history alone
+    expect(profitByProperty([], [], [], MARCH, [makeHistory({ property_id: null, amount: 5 })])).toEqual([
+      { propertyId: 'shared', name: 'Bersama', revenue: 5, expenses: 0, net: 5 },
+    ])
+  })
+
+  it('omitting the history argument equals passing []', () => {
+    const payments = [makePayment({ amount: 1_000 }), makePayment({ amount: 200, kind: 'other', invoice_id: null })]
+    const expenses = [makeExpense({ amount: 300 }), makeExpense({ amount: 20, category: 'rent_refund', lease_id: 'lease-1' })]
+    const invoices = [makeInvoice({ id: 'inv-1' })]
+    const without = summarizeFinance(payments, expenses, invoices, MARCH)
+    expect(summarizeFinance(payments, expenses, invoices, MARCH, undefined, undefined, [])).toEqual(without)
+    expect(without.historyRevenue).toBe(0)
+    expect(revenueInRange(payments, expenses, MARCH)).toBe(revenueInRange(payments, expenses, MARCH, undefined, []))
+    expect(revenueInRange(payments, expenses, MARCH)).toBe(1_180)
+    expect(cashflowSeries(payments, expenses, MARCH, 'month')).toEqual(cashflowSeries(payments, expenses, MARCH, 'month', undefined, []))
+    expect(profitByProperty(payments, expenses, properties, MARCH)).toEqual(profitByProperty(payments, expenses, properties, MARCH, []))
+    expect(historyRevenueInRange([], MARCH)).toBe(0)
   })
 })

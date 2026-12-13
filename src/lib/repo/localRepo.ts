@@ -22,11 +22,16 @@ import {
   CHARGE_SHAPE_MESSAGE,
 } from './types'
 import type { Lease, MemberRole, WaitlistEntry } from '../../types/db'
-import { PERIOD_TYPES, SCAN_OUTCOMES, WAITLIST_STATUSES } from '../../types/db'
+import { HISTORY_INCOME_STATUSES, PERIOD_TYPES, SCAN_OUTCOMES, WAITLIST_STATUSES } from '../../types/db'
 import { guardedNights, leaseOverlaps, overlappingLease } from '../../domain/occupancy'
 import { todayISO } from '../format'
 
 export const STORAGE_KEY = 'woombad.local.db.v1'
+
+/** history_income has no insert right for members online (SPEC 7.34.1: an operator imports the rows with SQL). */
+export const HISTORY_INSERT_DENIED_MESSAGE = 'Data historis tidak dapat ditambahkan dari aplikasi. Minta operator mengimpornya.'
+/** The CHECK constraint history_income_remark_check: a row that is not counted needs a reason. */
+export const HISTORY_REMARK_REQUIRED_MESSAGE = 'Alasan wajib diisi bila baris tidak berstatus Dihitung.'
 
 type Db = { [K in TableName]: Row<K>[] }
 
@@ -172,6 +177,8 @@ export class LocalRepo implements Repo {
   }
 
   async insertMany<T extends TableName>(table: T, rows: Insert<T>[]): Promise<Row<T>[]> {
+    // no insert right online, so nothing is stored (the check comes before any row is built)
+    if (table === 'history_income') throw new Error(HISTORY_INSERT_DENIED_MESSAGE)
     const now = new Date().toISOString()
     const created = rows.map((row) => {
       // the database fills a column's default on insert; so does Mode Demo (invoice_type 'rent', SPEC 7.31, ...)
@@ -219,6 +226,14 @@ export class LocalRepo implements Repo {
     if (table === 'invoices') assertInvoiceRow(next)
     // scan_usage is append-only (online: no UPDATE right even for the secret key)
     if (table === 'scan_usage') throw new Error(UPDATE_DENIED_MESSAGE)
+    // history_income: the column grant covers only status and remark (SPEC 7.34.1). The database refuses a patch that
+    // names any other column, even with the value already stored, so this does too.
+    if (table === 'history_income') {
+      for (const column of Object.keys(patch as Record<string, unknown>)) {
+        if (column !== 'status' && column !== 'remark') throw new Error(UPDATE_DENIED_MESSAGE)
+      }
+      assertHistoryIncomeRow(next)
+    }
     if (hasUpdatedAt(table)) next.updated_at = new Date().toISOString()
     rows[idx] = next as unknown as Row<T>
     saveDb(this.db)
@@ -227,11 +242,17 @@ export class LocalRepo implements Repo {
 
   async remove<T extends TableName>(table: T, id: string, orgId?: string): Promise<void> {
     const rows = this.db[table] as Row<T>[]
+    // no delete right online, not even for owners (SPEC 7.34.1)
+    if (table === 'history_income') throw new Error(DELETE_DENIED_MESSAGE)
     const idx = rows.findIndex((r) => r.id === id && (!orgId || rec(r).org_id === orgId))
     // like SupabaseRepo: deleting nothing is an error, never a silent success
     if (idx < 0) throw new Error(DELETE_DENIED_MESSAGE)
     if (this.isReferenced(table, id)) throw new Error(IN_USE_MESSAGE)
     rows.splice(idx, 1)
+    // history_income -> properties: ON DELETE SET NULL (and never blocks the delete)
+    if (table === 'properties') {
+      this.db.history_income = this.db.history_income.map((h) => (h.property_id === id ? { ...h, property_id: null } : h))
+    }
     // waitlist -> properties / leases: ON DELETE SET NULL (property_id) / (lease_id)
     if (table === 'properties' || table === 'leases') {
       const column = table === 'properties' ? 'property_id' : 'lease_id'
@@ -472,6 +493,12 @@ function assertOrganizationRow(row: Record<string, unknown>): void {
   }
 }
 
+/** The CHECK constraints of public.history_income that an update can break (SPEC 7.34.1). */
+function assertHistoryIncomeRow(row: Record<string, unknown>): void {
+  if (!(HISTORY_INCOME_STATUSES as readonly unknown[]).includes(row.status)) throw new Error('Status data historis tidak valid.')
+  if (row.status !== 'counted' && (typeof row.remark !== 'string' || !row.remark.trim())) throw new Error(HISTORY_REMARK_REQUIRED_MESSAGE)
+}
+
 /** The CHECK constraints of public.scan_usage (SPEC 7.17). */
 function assertScanUsageRow(row: Record<string, unknown>): void {
   const count = (v: unknown) => Number.isInteger(v) && (v as number) >= 0
@@ -496,6 +523,7 @@ const TABLES_WITH_UPDATED_AT: ReadonlySet<TableName> = new Set<TableName>([
   'invoices',
   'expenses',
   'waitlist',
+  'history_income',
 ])
 
 function hasUpdatedAt(table: TableName): boolean {

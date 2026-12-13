@@ -7,6 +7,7 @@ import { sumUnbilledLate, unbilledLateRent, type UnbilledLate } from '../../doma
 import {
   cashflowSeries,
   comparePeriods,
+  countedHistoryInRange,
   expensesByCategory,
   matchesProperty,
   outstandingInvoices,
@@ -18,8 +19,9 @@ import {
 } from '../../domain/finance'
 import { occupancySeries, roomOccupancy, type OccupancySnapshot } from '../../domain/occupancy'
 import { rentIncomeByRoom, rentIncomeByType, type RentByRoom, type RentByType } from '../../domain/rentReport'
-import type { Expense, Invoice, Lease, Payment, Property, Room, Tenant } from '../../types/db'
+import type { Expense, HistoryIncome, Invoice, Lease, Payment, Property, Room, Tenant } from '../../types/db'
 import type { ReportPreset } from './reportRange'
+import { useHistoryIncome } from './useHistoryIncome'
 
 export interface ReceivableRow extends OutstandingItem {
   lease: Lease | undefined
@@ -42,6 +44,14 @@ export interface ReportData {
   leases: Lease[]
   rooms: Room[]
   tenants: Tenant[]
+  /** SPEC 7.34: every history row of the organisation (empty when the table could not be loaded) */
+  history: HistoryIncome[]
+  /** the history table could not be loaded: the figures below do not include history */
+  historyFailed: boolean
+  /** the organisation has at least one history row */
+  hasHistory: boolean
+  /** history rows that count in the report range under the kos filter (also inside `summary.historyRevenue`) */
+  historyInRange: { amount: number; count: number }
   /** properties visible under the global kos filter */
   visibleProperties: Property[]
   summary: FinanceSummary
@@ -84,9 +94,11 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
   const leases = useTable('leases')
   const rooms = useTable('rooms')
   const tenants = useTable('tenants')
+  // a failed history query must not block the report: the figures are then shown without it, with a warning
+  const history = useHistoryIncome()
 
   const queries = [payments, expenses, invoices, leases, rooms, tenants]
-  const isPending = queries.some((q) => q.isPending)
+  const isPending = queries.some((q) => q.isPending) || history.isPending
   const error = queries.find((q) => q.isError)?.error
 
   const data = useMemo<ReportData | null>(() => {
@@ -95,17 +107,18 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
     const exp = expenses.data
     const inv = invoices.data
     const lea = leases.data
+    const his = history.rows
     const visibleProperties = properties.filter((p) => propertyFilterIds.includes(p.id))
     const visibleRooms = rooms.data.filter((r) => propertyFilterIds.includes(r.property_id))
 
-    const summary = summarizeFinance(pay, exp, inv, range, financePropertyIds, today)
+    const summary = summarizeFinance(pay, exp, inv, range, financePropertyIds, today, his)
     const rangePreset: RangePreset | undefined = preset === 'custom' ? undefined : preset
     const cmp = comparableRanges(range, today, rangePreset)
-    const currentCmp = cmp.isPartial ? summarizeFinance(pay, exp, inv, cmp.current, financePropertyIds, today) : summary
-    const previousSummary = summarizeFinance(pay, exp, inv, cmp.previous, financePropertyIds, today)
+    const currentCmp = cmp.isPartial ? summarizeFinance(pay, exp, inv, cmp.current, financePropertyIds, today, his) : summary
+    const previousSummary = summarizeFinance(pay, exp, inv, cmp.previous, financePropertyIds, today, his)
     const comparison = comparePeriods(currentCmp, previousSummary)
 
-    const byProperty = profitByProperty(pay, exp, visibleProperties, range).filter(
+    const byProperty = profitByProperty(pay, exp, visibleProperties, range, his).filter(
       (row) => row.propertyId !== 'shared' || selectedPropertyId === 'all',
     )
 
@@ -137,6 +150,8 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
       return { ...item, room, tenant: tenantById.get(item.lease.tenant_id), property: propertyById.get(room?.property_id ?? item.lease.property_id) }
     })
 
+    const historyCounted = countedHistoryInRange(his, range, financePropertyIds)
+
     return {
       payments: pay,
       expenses: exp,
@@ -144,6 +159,10 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
       leases: lea,
       rooms: rooms.data,
       tenants: tenants.data,
+      history: his,
+      historyFailed: history.failed,
+      hasHistory: his.length > 0,
+      historyInRange: { amount: historyCounted.reduce((sum, h) => sum + h.amount, 0), count: historyCounted.length },
       visibleProperties,
       summary,
       currentSummary: currentCmp,
@@ -151,7 +170,7 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
       comparison,
       isPartial: cmp.isPartial,
       previousRange: cmp.previous,
-      cashflow: cashflowSeries(pay, exp, range, granularity, financePropertyIds),
+      cashflow: cashflowSeries(pay, exp, range, granularity, financePropertyIds, his),
       byCategory: expensesByCategory(exp, range, financePropertyIds),
       byProperty,
       byMethod: revenueByMethod(pay, range, financePropertyIds),
@@ -171,6 +190,8 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
     leases.data,
     rooms.data,
     tenants.data,
+    history.rows,
+    history.failed,
     properties,
     propertyFilterIds,
     financePropertyIds,

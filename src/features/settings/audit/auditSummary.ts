@@ -20,6 +20,7 @@ import {
   PERIOD_UNIT_LABEL,
   ROOM_STATUS_LABEL,
   WAITLIST_STATUS_LABEL,
+  HISTORY_INCOME_STATUS_LABEL,
   type AuditAction,
   type AuditLogEntry,
   type OrganizationMember,
@@ -40,6 +41,7 @@ export const AUDIT_TABLE_LABEL: Record<string, string> = {
   invitations: 'Undangan',
   organizations: 'Organisasi',
   waitlist: 'Daftar tunggu',
+  history_income: 'Data historis',
 }
 
 export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
@@ -163,6 +165,8 @@ const COLUMN_LABEL: Record<string, string> = {
   // SPEC 7.19
   ktp_scan_engine: 'Pembaca Scan KTP',
   notes: 'Catatan',
+  // SPEC 7.34
+  remark: 'Alasan',
 }
 
 /** Money first (what the owner checks), then terms and dates; anything else after, alphabetically. */
@@ -210,6 +214,7 @@ const STATUS_LABELS: Record<string, Record<string, string>> = {
   leases: LEASE_STATUS_LABEL,
   rooms: ROOM_STATUS_LABEL,
   waitlist: WAITLIST_STATUS_LABEL,
+  history_income: HISTORY_INCOME_STATUS_LABEL,
 }
 
 /** Resolves a referenced id (room_id, tenant_id, user_id, ...) to a readable name; null when unknown. */
@@ -374,6 +379,8 @@ export function auditSubject(table: string, data: Data | null, resolve?: RefReso
       const unit = type ? PERIOD_UNIT_LABEL[type as keyof typeof PERIOD_UNIT_LABEL] : null
       return join(str(data, 'name'), qty !== null && unit ? `${qty} ${unit}` : null)
     }
+    case 'history_income':
+      return join(str(data, 'room_label'), str(data, 'tenant_name'), money(data, 'amount'))
     case 'properties':
     case 'organizations':
       return str(data, 'name')

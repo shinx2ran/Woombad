@@ -200,7 +200,7 @@ describe('DemoImportModal', () => {
     expect(await screen.findByText('Kos Melati')).toBeTruthy()
     tickEverything()
     const total = Number(/Impor (\d+) data/.exec(screen.getByRole('button', { name: /^Impor \d+ data$/ }).textContent ?? '')?.[1])
-    expect(total).toBe(Object.values(demo).reduce((n, rows) => n + rows.length, 0) - 2) // all but the organisation and its member
+    expect(total).toBe(Object.values(demo).reduce((n, rows) => n + rows.length, 0) - demo.history_income.length - 2) // all but the organisation and its member; data historis is not imported (SPEC 7.34.1)
     fireEvent.click(screen.getByRole('button', { name: /^Impor \d+ data$/ }))
     expect(await screen.findByText(`Impor selesai. ${total} data masuk.`)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Selesai' }))
