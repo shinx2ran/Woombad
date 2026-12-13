@@ -1366,7 +1366,7 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   pertanyaan (maks 4.000 huruf; jawaban lama yang ikut dikirim maks 80.000), "Percakapan baru". Jawaban teks polos. Percakapan hanya hidup di halaman itu (hilang saat
   dimuat ulang), maks 24 pesan. Pintu masuk: sidebar (layar lebar), tombol **Tanya AI** di Aksi cepat Dashboard, dan di Laporan.
 - **Ringkasan data** (`src/features/tanya/snapshot.ts`, murni): dibuat aplikasi dari baris yang sudah dimiliki anggota itu (RLS
-  yang menentukan isinya) dengan fungsi yang sama dengan Laporan dan Papan kamar: total bulanan 6 bulan (`summarizeFinance`),
+  yang menentukan isinya) dengan fungsi yang sama dengan Laporan dan Papan kamar: total bulanan dari bulan pertama yang punya pembayaran, pengeluaran atau data historis yang dihitung (minimal 6, maksimal 60 bulan; `summarizeFinance`), total per tahun (jumlah bulan-bulan itu) dan, bila ada data historis, keterangan bahwa data historis sudah disaring sehingga tidak tumpang tindih dengan pembayaran Woombad,
   hunian hari ini, tiap kamar (penyewa, jenis, dibayar s/d, jatuh tempo, sisa tagihan, deposit dipegang), tunggakan per
   tagihan (`outstandingInvoices`, seperti Piutang di Laporan: termasuk penyewa yang sudah keluar, tanpa sewa batal), pesanan
   mendatang, sewa berakhir 60 hari, baris pembayaran dan pengeluaran 120 hari (maks 400 baris), dan **proyeksi bulan ini**:
