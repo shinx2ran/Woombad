@@ -145,9 +145,11 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
     .filter((d) => d <= today)
     .reduce<string | null>((min, d) => (min === null || d < min ? d : min), null)
   let months = SNAPSHOT_MONTHS
+  let cut = false
   if (firstDay !== null) {
     const monthsBack = (Number(today.slice(0, 4)) - Number(firstDay.slice(0, 4))) * 12 + Number(today.slice(5, 7)) - Number(firstDay.slice(5, 7))
     months = Math.min(SNAPSHOT_MAX_MONTHS, Math.max(SNAPSHOT_MONTHS, monthsBack + 1))
+    cut = monthsBack + 1 > SNAPSHOT_MAX_MONTHS
   }
   const ringkasan_bulanan = []
   for (let back = months - 1; back >= 0; back--) {
@@ -169,7 +171,8 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
       jumlah_pembayaran: s.paymentCount,
     })
   }
-  // per year: the sums of the months above (every month from the first record on is listed, so a year is whole)
+  // per year: the sums of the months above (every month from the first record on is listed, so a year is whole,
+  // except the first one when the 60-month cap cut older records off: that year says so)
   const YEAR_FIELDS = ['pendapatan', 'pendapatan_sewa', 'pendapatan_lain', 'pendapatan_historis', 'pengembalian_sewa', 'pengeluaran_operasional', 'laba', 'deposit_diterima', 'deposit_dikembalikan', 'jumlah_pembayaran'] as const
   const ringkasan_tahunan: Array<{ tahun: string; catatan?: string; bulan_tercakup: string } & Partial<Record<(typeof YEAR_FIELDS)[number], number>>> = []
   for (const m of ringkasan_bulanan) {
@@ -185,6 +188,8 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
       if (v !== undefined) y[f] = (y[f] ?? 0) + v
     }
   }
+  const firstYear = ringkasan_tahunan[0]
+  if (cut && firstYear) firstYear.catatan = `hanya sebagian tahun: data sebelum ${firstYear.bulan_tercakup.slice(0, 7)} tidak dikirim`
   const lastYear = ringkasan_tahunan.at(-1)
   if (lastYear) lastYear.catatan = `tahun berjalan, sampai ${today}`
   const monthNow = summarizeFinance(input.payments, input.expenses, input.invoices, thisMonth, ids, today, input.history)

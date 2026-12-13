@@ -264,6 +264,15 @@ describe('buildAiSnapshot with data historis (SPEC 7.34)', () => {
     const far = buildAiSnapshot({ ...input, history: [h('8', '2010-01-01', 500_000, 'counted')] })
     expect(far.ringkasan_bulanan).toHaveLength(60)
     expect(far.ringkasan_bulanan[0].bulan).toBe('2021-12')
+    expect(far.ringkasan_tahunan[0]).toMatchObject({ tahun: '2021', catatan: 'hanya sebagian tahun: data sebelum 2021-12 tidak dikirim' })
+    expect(base.ringkasan_tahunan[0].catatan).toBe('tahun berjalan, sampai 2026-11-19')
+  })
+
+  it('does not reach back for records of another kos or dated after today', () => {
+    const other = buildAiSnapshot({ ...input, propertyIds: ['p1'], history: [h('9', '2025-01-10', 700_000, 'counted', { property_id: 'p2' }), h('10', '2025-01-10', 700_000, 'counted', { property_id: null })] })
+    expect(other.ringkasan_bulanan).toHaveLength(6)
+    const later = buildAiSnapshot({ ...input, history: [h('11', '2027-03-01', 700_000, 'counted')] })
+    expect(later.ringkasan_bulanan).toHaveLength(6)
   })
 
   it('never sends tenant names, notes or reasons of history rows, and respects the kos filter', () => {
