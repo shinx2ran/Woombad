@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { Expense, Invoice, Lease, Payment, Property, Room, Tenant } from '../types/db'
+import type { Expense, HistoryIncome, Invoice, Lease, Payment, Property, Room, Tenant } from '../types/db'
 import type { CashflowPoint, CategoryBreakdown, FinanceSummary, PropertyBreakdown } from './finance'
 import {
   activeLeaseFor,
   buildExpensesSheet,
+  buildHistorySheet,
   buildInvoicesSheet,
   buildPaymentsSheet,
   buildSummarySheet,
@@ -670,6 +671,7 @@ describe('buildSummarySheet', () => {
     revenue: 5_000_000,
     rentRevenue: 4_800_000,
     otherRevenue: 400_000,
+    historyRevenue: 0,
     rentRefunds: 200_000,
     expenses: 3_400_000,
     netProfit: 1_600_000,
@@ -812,6 +814,21 @@ describe('buildSummarySheet', () => {
     expect(sheet.rows).toHaveLength(35)
   })
 
+  it('adds Pendapatan Historis right after Pendapatan only when it is not 0 (SPEC 7.34)', () => {
+    const withHistory = { ...summary, revenue: 8_100_000, historyRevenue: 3_100_000 }
+    const sheet = buildSummarySheet(withHistory, [], [], [], MARCH, 'Laporan Maret 2026')
+    expect(sheet.rows.slice(1, 4)).toEqual([
+      { label: 'Pendapatan', value: 8_100_000, note: '' },
+      { label: 'Pendapatan Historis', value: 3_100_000, note: 'termasuk dalam Pendapatan' },
+      { label: 'Pengeluaran', value: 3_400_000, note: '' },
+    ])
+    const plain = buildSummarySheet(summary, [], [], [], MARCH, 'Laporan Maret 2026')
+    expect(plain.rows.some((r) => String(r.label).includes('istoris'))).toBe(false)
+    // the cash reconciliation still adds up
+    const cashIn = sheet.rows.find((r) => r.label === 'Total kas masuk')!.value
+    expect(cashIn).toBe(4_800_000 + 400_000 + 3_100_000 - 300_000 + 500_000)
+  })
+
   it('formatPercent rounds to a whole percent', () => {
     expect(formatPercent(0.3249)).toBe('32%')
     expect(formatPercent(0.325)).toBe('33%')
@@ -930,6 +947,7 @@ describe('toCsv', () => {
       revenue: 1_000_000,
       rentRevenue: 1_000_000,
       otherRevenue: 0,
+      historyRevenue: 0,
       rentRefunds: 0,
       expenses: 1_680_000,
       netProfit: -680_000,
@@ -1012,5 +1030,32 @@ describe('buildTenantsSheet identity columns', () => {
     const john = sheet.rows.find((r) => r.full_name === 'John Smith')!
     expect(budi).toMatchObject({ id_type: 'KTP', id_number: '3273010101900001', nationality: '-' })
     expect(john).toMatchObject({ id_type: 'Paspor', id_number: 'PA1234567', nationality: 'AUS', nik: '-' })
+  })
+})
+
+// ---------- history ----------
+
+describe('buildHistorySheet', () => {
+  const h = (over: Partial<HistoryIncome>): HistoryIncome => ({
+    id: nextId('h'), org_id: 'org', created_at: TS, updated_at: TS, property_id: 'kos-a', source: 'kelolapro', source_ref: '1',
+    paid_at: '2026-03-10', period_start: '2026-03-01', period_end: '2026-03-31', property_label: 'Kos Mawar', room_label: 'A1',
+    tenant_name: 'Budi', note: '', amount: 1_500_000, status: 'counted', remark: '', ...over,
+  })
+
+  it('lists the counted rows in range under the kos filter, by date then source_ref', () => {
+    const rows = [
+      h({ source_ref: '3', paid_at: '2026-03-12', amount: 1_600_000, status: 'review', remark: 'cek dobel' }),
+      h({ source_ref: '2', paid_at: '2026-03-10' }),
+      h({ source_ref: '9', paid_at: '2026-03-11', status: 'excluded', remark: 'dobel' }),
+      h({ source_ref: '4', paid_at: '2026-04-01' }),
+      h({ source_ref: '5', paid_at: '2026-03-15', property_id: null, property_label: '' }),
+    ]
+    const all = buildHistorySheet(rows, MARCH)
+    expect(all.name).toBe('Data Historis')
+    expect(all.columns.map((c) => c.header)).toEqual(['Tanggal', 'Kos', 'Kamar', 'Penghuni', 'Periode awal', 'Periode akhir', 'Catatan', 'Jumlah', 'Status', 'Alasan'])
+    expect(all.rows.map((r) => r.paid_at)).toEqual(['2026-03-10', '2026-03-12', '2026-03-15'])
+    expect(all.rows[1]).toMatchObject({ status: 'Perlu dicek', remark: 'cek dobel', amount: 1_600_000, note: '-' })
+    expect(buildHistorySheet(rows, MARCH, ['kos-a']).rows).toHaveLength(2)
+    expect(buildHistorySheet(rows, MARCH, ['kos-b']).rows).toHaveLength(0)
   })
 })

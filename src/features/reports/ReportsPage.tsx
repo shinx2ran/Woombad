@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { Link } from 'react-router'
-import { Landmark, ShieldOff, Sparkles } from 'lucide-react'
+import { History, Landmark, ShieldOff, Sparkles } from 'lucide-react'
 import { Card, CardBody, EmptyState, ErrorState, LoadingState, PageHeader } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
 import { formatDate, formatRupiah } from '../../lib/format'
@@ -72,6 +72,12 @@ export function ReportsPage() {
       {isPending && <LoadingState label="Menghitung laporan…" />}
       {error !== undefined && <ErrorState error={error} />}
 
+      {data?.historyFailed && (
+        <p role="status" data-testid="history-failed" className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+          Data historis tidak dapat dimuat. Angka di halaman ini belum termasuk data historis.
+        </p>
+      )}
+
       {data && (
         <div className="space-y-6">
           <KpiGrid data={data} />
@@ -100,12 +106,36 @@ export function ReportsPage() {
                   <p className="text-slate-700">
                     Pendapatan sewa bruto periode ini: <span className="font-semibold tabular-nums">{formatRupiah(data.summary.rentRevenue)}</span>
                   </p>
+                  {data.summary.historyRevenue !== 0 && (
+                    <p className="text-slate-700">
+                      Ditambah pemasukan historis (aplikasi sebelumnya):{' '}
+                      <span className="font-semibold tabular-nums">{formatRupiah(data.summary.historyRevenue)}</span>
+                    </p>
+                  )}
                   <p className="mt-0.5 text-xs text-slate-500">
                     Pembayaran sewa (termasuk potong jaminan) sebelum pengembalian; angka acuan untuk pajak final sewa.
                   </p>
                 </div>
               </CardBody>
             </Card>
+            {data.hasHistory && (
+              <Card className="print-break-inside-avoid" data-testid="history-card">
+                <CardBody className="flex items-start gap-3">
+                  <History className="mt-0.5 h-5 w-5 shrink-0 text-slate-400" />
+                  <div className="min-w-0 text-sm">
+                    <p className="font-medium text-slate-900">Data historis</p>
+                    <p className="text-slate-700">
+                      {data.historyInRange.count > 0
+                        ? `Pemasukan dari aplikasi sebelumnya yang dihitung dalam periode ini: ${formatRupiah(data.historyInRange.amount)} (${data.historyInRange.count} baris).`
+                        : 'Tidak ada pemasukan historis dalam periode ini.'}
+                    </p>
+                    <Link to="/laporan/historis" className="mt-1 inline-block font-medium text-brand-700 hover:underline print:hidden">
+                      Buka data historis
+                    </Link>
+                  </div>
+                </CardBody>
+              </Card>
+            )}
           </section>
 
           <ExportPanel data={data} range={report.range} rangeLabel={report.label} today={report.today} />

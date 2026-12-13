@@ -1,5 +1,5 @@
 import { addDays, addMonths, subMonths } from 'date-fns'
-import type { Expense, Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
+import type { Expense, HistoryIncome, Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
 import { newId } from '../ids'
 import { toDateISO } from '../format'
 import { emptyLocalDb, type LocalDb } from './localRepo'
@@ -255,6 +255,38 @@ export function buildDemoDb(today: Date = new Date()): LocalDb {
     if (i === 1) db.expenses.push(mkExpense(kosA, 'supplies', 180_000, addDays(subMonths(today, i), 12), 'Sapu, pel, sabun'))
     if (i === 0) db.expenses.push(mkExpense(null, 'tax', 500_000, addDays(today, -1), 'PBB tahunan (cicilan)'))
   }
+
+  // Data historis (SPEC 7.34): income from a previous app, two calendar years before today's year so that no figure of
+  // the current or previous year changes. d4 was recorded twice (excluded), d7 needs a check (review, still counted).
+  const historyYear = today.getFullYear() - 2
+  const mkHistory = (
+    ref: string,
+    month: number,
+    day: number,
+    amount: number,
+    room: string,
+    tenant: string,
+    status: HistoryIncome['status'] = 'counted',
+    remark = '',
+  ): HistoryIncome => {
+    const paidAt = new Date(historyYear, month - 1, day)
+    return {
+      id: newId(), org_id: DEMO_ORG_ID, property_id: kosA, source: 'demo', source_ref: ref,
+      paid_at: toDateISO(paidAt), period_start: toDateISO(paidAt), period_end: toDateISO(addDays(addMonths(paidAt, 1), -1)),
+      property_label: 'Kos Melati', room_label: room, tenant_name: tenant, note: 'Sewa bulanan',
+      amount, status, remark, ...ts,
+    }
+  }
+  db.history_income.push(
+    mkHistory('d1', 3, 5, 1_500_000, 'A1', 'Andi Setiawan'),
+    mkHistory('d2', 3, 20, 1_600_000, 'A2', 'Maya Anggraini'),
+    mkHistory('d3', 4, 5, 1_500_000, 'B1', 'Dian Permata'),
+    mkHistory('d4', 4, 5, 1_500_000, 'B1', 'Dian Permata', 'excluded', 'Tercatat dua kali di aplikasi lama (sama dengan baris d3)'),
+    mkHistory('d5', 5, 5, 1_500_000, 'A1', 'Andi Setiawan'),
+    mkHistory('d6', 5, 20, 1_600_000, 'A2', 'Maya Anggraini'),
+    mkHistory('d7', 6, 5, 1_600_000, 'A3', 'Fajar Nugroho', 'review', 'Perlu dicek: penghuni yang sama tercatat di dua kamar'),
+    mkHistory('d8', 6, 20, 1_500_000, 'B1', 'Dian Permata'),
+  )
 
   return db
 }

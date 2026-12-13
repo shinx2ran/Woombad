@@ -14,9 +14,10 @@
  *    from the stored `invoices.status` column, except that a void invoice stays 'Dibatalkan'.
  *  - CSV output guards against spreadsheet formula injection (see `toCsv`).
  */
-import type { Expense, Invoice, InvoiceStatus, Lease, Payment, Property, Room, Tenant } from '../types/db'
+import type { Expense, HistoryIncome, Invoice, InvoiceStatus, Lease, Payment, Property, Room, Tenant } from '../types/db'
 import {
   EXPENSE_CATEGORY_LABEL,
+  HISTORY_INCOME_STATUS_LABEL,
   GENDER_LABEL,
   INVOICE_STATUS_LABEL,
   INVOICE_TYPE_LABEL,
@@ -27,6 +28,7 @@ import {
 } from '../types/db'
 import type { CashflowPoint, CategoryBreakdown, FinanceSummary, PropertyBreakdown } from './finance'
 import { isChargeInvoice, paymentIsForCharge, paymentKindLabel } from './billing'
+import { countedHistoryInRange } from './finance'
 import { paymentPeriodType } from './rentReport'
 import { checkoutISO } from '../lib/format'
 import { isLeaseActiveOn, isLeaseReservedOn } from './occupancy'
@@ -250,6 +252,44 @@ export function buildExpensesSheet(expenses: Expense[], ctx: ExportContext, rang
       { key: 'amount', header: 'Jumlah', type: 'money' },
     ],
     rows,
+  }
+}
+
+/**
+ * Historical income (SPEC 7.34) that counts in the range (status Dihitung or Perlu dicek, by paid_at, under the kos
+ * filter): Tanggal, Kos, Kamar, Penghuni, Periode awal, Periode akhir, Catatan, Jumlah, Status, Alasan. Dates, kos and names
+ * are exported as the old app gave them (period_end is not a check-out day here).
+ */
+export function buildHistorySheet(history: HistoryIncome[], range: DateRange, propertyIds?: string[]): ExportSheet {
+  const selected = countedHistoryInRange(history, range, propertyIds).sort(
+    (a, b) => compareStrings(dateCell(a.paid_at), dateCell(b.paid_at)) || compareStrings(a.source_ref, b.source_ref),
+  )
+  return {
+    name: 'Data Historis',
+    columns: [
+      { key: 'paid_at', header: 'Tanggal', type: 'date' },
+      { key: 'property', header: 'Kos', type: 'string' },
+      { key: 'room', header: 'Kamar', type: 'string' },
+      { key: 'tenant', header: 'Penghuni', type: 'string' },
+      { key: 'period_start', header: 'Periode awal', type: 'date' },
+      { key: 'period_end', header: 'Periode akhir', type: 'date' },
+      { key: 'note', header: 'Catatan', type: 'string' },
+      { key: 'amount', header: 'Jumlah', type: 'money' },
+      { key: 'status', header: 'Status', type: 'string' },
+      { key: 'remark', header: 'Alasan', type: 'string' },
+    ],
+    rows: selected.map((h) => ({
+      paid_at: dateCell(h.paid_at),
+      property: text(h.property_label),
+      room: text(h.room_label),
+      tenant: text(h.tenant_name),
+      period_start: h.period_start === null ? null : dateCell(h.period_start),
+      period_end: h.period_end === null ? null : dateCell(h.period_end),
+      note: text(h.note),
+      amount: h.amount,
+      status: HISTORY_INCOME_STATUS_LABEL[h.status],
+      remark: text(h.remark),
+    })),
   }
 }
 
@@ -496,16 +536,19 @@ export interface UnbilledLateFigure {
 }
 
 function reconciliationRows(summary: FinanceSummary, unbilled?: UnbilledLateFigure): SummaryRow[] {
-  const cashIn = summary.rentRevenue + summary.otherRevenue - summary.depositsApplied + summary.depositsReceived
+  // SPEC 7.34: old-app income was cash too; its row and the sums appear only when there is some, so the layout is unchanged otherwise
+  const hasHistory = summary.historyRevenue !== 0
+  const cashIn = summary.rentRevenue + summary.otherRevenue + summary.historyRevenue - summary.depositsApplied + summary.depositsReceived
   const cashOut = summary.expenses + summary.rentRefunds + summary.depositRefunds
   return [
     { label: 'Pendapatan sewa bruto', value: summary.rentRevenue, note: 'Pembayaran sewa, termasuk potong jaminan' },
     { label: 'Pemasukan lain', value: summary.otherRevenue, note: 'Termasuk biaya tambahan' },
+    ...(hasHistory ? [{ label: 'Pendapatan historis', value: summary.historyRevenue, note: 'Dari aplikasi sebelumnya' }] : []),
     { label: 'Pengembalian sewa', value: negate(summary.rentRefunds), note: 'Mengurangi pendapatan' },
-    { label: 'Pendapatan bersih', value: summary.revenue, note: 'Sewa bruto + lain - pengembalian sewa' },
+    { label: 'Pendapatan bersih', value: summary.revenue, note: hasHistory ? 'Sewa bruto + lain + historis - pengembalian sewa' : 'Sewa bruto + lain - pengembalian sewa' },
     { label: 'Uang jaminan diterima', value: summary.depositsReceived, note: 'Kewajiban, bukan pendapatan' },
     { label: 'Potong jaminan (non-kas)', value: negate(summary.depositsApplied), note: 'Sudah termasuk pendapatan, tidak ada kas masuk' },
-    { label: 'Total kas masuk', value: cashIn, note: 'Sewa bruto + lain - potong jaminan + jaminan diterima' },
+    { label: 'Total kas masuk', value: cashIn, note: hasHistory ? 'Sewa bruto + lain + historis - potong jaminan + jaminan diterima' : 'Sewa bruto + lain - potong jaminan + jaminan diterima' },
     { label: 'Pengeluaran operasional', value: summary.expenses, note: '' },
     { label: 'Pengembalian sewa (kas keluar)', value: summary.rentRefunds, note: '' },
     { label: 'Pengembalian uang jaminan', value: summary.depositRefunds, note: '' },
@@ -549,6 +592,8 @@ export function buildSummarySheet(
   const rows: SummaryRow[] = [
     { label: title, value: null, note: `${range.start} s/d ${range.end}` },
     { label: 'Pendapatan', value: summary.revenue, note: '' },
+    // SPEC 7.34.2: only when there is history in the range, so a report without history keeps its old layout
+    ...(summary.historyRevenue !== 0 ? [{ label: 'Pendapatan Historis', value: summary.historyRevenue, note: 'termasuk dalam Pendapatan' }] : []),
     { label: 'Pengeluaran', value: summary.expenses, note: '' },
     { label: 'Laba Bersih', value: summary.netProfit, note: '' },
     { label: 'Margin', value: null, note: formatPercent(summary.margin) },

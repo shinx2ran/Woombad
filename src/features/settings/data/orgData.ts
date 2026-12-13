@@ -18,19 +18,20 @@ export const BACKUP_TABLES = [
   'payments',
   'expenses',
   'waitlist',
+  'history_income',
 ] as const satisfies readonly OrgTableName[]
 
 /**
  * A table the app knows but the server does not have yet (PostgREST PGRST205 "Could not find the table … in the schema
  * cache"; Postgres "relation … does not exist"): the app went out before supabase/schema.sql was re-run. Tables added
- * later (waitlist, SPEC 7.7) are then left out instead of failing the whole backup or import.
+ * later (waitlist, SPEC 7.7; history_income, SPEC 7.34) are then left out instead of failing the whole backup or import.
  */
 export function isMissingTableError(err: unknown): boolean {
   return err instanceof Error && /PGRST205|schema cache|relation .* does not exist/i.test(err.message)
 }
 
 /** Tables added after v0.4: missing on a server whose schema was not re-run yet. */
-const LATER_TABLES: ReadonlySet<OrgTableName> = new Set<OrgTableName>(['waitlist', 'scan_usage'])
+const LATER_TABLES: ReadonlySet<OrgTableName> = new Set<OrgTableName>(['waitlist', 'scan_usage', 'history_income'])
 
 function listOrdered<T extends OrgTableName>(repo: OrgRepo, table: T, column: string): Promise<Row<T>[]> {
   const rows = repo.list(table, { orderBy: { column, ascending: true } } as ListOptions<Row<T>>)

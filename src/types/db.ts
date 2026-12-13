@@ -64,6 +64,13 @@ export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number]
 export const WAITLIST_STATUSES = ['waiting', 'booked', 'cancelled'] as const
 export type WaitlistStatus = (typeof WAITLIST_STATUSES)[number]
 
+/**
+ * Data historis (SPEC 7.34): counted = Dihitung, review = Perlu dicek (still counted, flagged for the owner to decide),
+ * excluded = Tidak dihitung (e.g. recorded twice). A remark is required unless the status is counted.
+ */
+export const HISTORY_INCOME_STATUSES = ['counted', 'review', 'excluded'] as const
+export type HistoryIncomeStatus = (typeof HISTORY_INCOME_STATUSES)[number]
+
 export const GENDERS = ['L', 'P'] as const
 export type Gender = (typeof GENDERS)[number]
 
@@ -366,6 +373,32 @@ export interface WaitlistEntry extends TimestampedRow {
   created_by: string | null
 }
 
+/**
+ * Income recorded in a previous app (SPEC 7.34), stored as it was: kos, room and tenant are text. Every member reads;
+ * owners/admins change only `status` and `remark`; the app never inserts or deletes (an operator imports with SQL).
+ */
+export interface HistoryIncome extends TimestampedRow {
+  /** null = not one of the kos (or the kos was deleted: ON DELETE SET NULL) */
+  property_id: string | null
+  /** where the row came from, e.g. 'kelolapro' */
+  source: string
+  /** row number in the source file; unique per organisation + source */
+  source_ref: string
+  /** YYYY-MM-DD */
+  paid_at: string
+  period_start: string | null
+  period_end: string | null
+  property_label: string
+  room_label: string
+  tenant_name: string
+  note: string
+  /** never 0; negative = money returned */
+  amount: number
+  status: HistoryIncomeStatus
+  /** required unless status is 'counted' */
+  remark: string
+}
+
 // ---------- Table map ----------
 
 export interface Tables {
@@ -384,6 +417,7 @@ export interface Tables {
   waitlist: WaitlistEntry
   audit_log: AuditLogEntry
   scan_usage: ScanUsage
+  history_income: HistoryIncome
 }
 
 export type TableName = keyof Tables
@@ -420,6 +454,7 @@ export const TABLE_NAMES: TableName[] = [
   'waitlist',
   'audit_log',
   'scan_usage',
+  'history_income',
 ]
 
 // ---------- Indonesian labels (shared vocabulary) ----------
@@ -496,6 +531,12 @@ export const WAITLIST_STATUS_LABEL: Record<WaitlistStatus, string> = {
   waiting: 'Menunggu',
   booked: 'Sudah dipesan',
   cancelled: 'Batal',
+}
+
+export const HISTORY_INCOME_STATUS_LABEL: Record<HistoryIncomeStatus, string> = {
+  counted: 'Dihitung',
+  review: 'Perlu dicek',
+  excluded: 'Tidak dihitung',
 }
 
 export const GENDER_LABEL: Record<Gender, string> = {

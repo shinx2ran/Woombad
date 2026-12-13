@@ -11,7 +11,7 @@ import { matchesProperty, outstandingInvoices, summarizeFinance } from '../../do
 import { isLeaseActiveOn, plannedCheckoutOf, roomOccupancy } from '../../domain/occupancy'
 import { addDaysISO, addPeriods, daysBetween, type DateRange } from '../../domain/period'
 import { compareRoomNames } from '../../domain/occupancy'
-import type { Expense, Invoice, Lease, Payment, PeriodType, Property, Room, Tenant } from '../../types/db'
+import type { Expense, HistoryIncome, Invoice, Lease, Payment, PeriodType, Property, Room, Tenant } from '../../types/db'
 
 export interface AiSnapshotInput {
   today: string
@@ -23,6 +23,11 @@ export interface AiSnapshotInput {
   invoices: Invoice[]
   payments: Payment[]
   expenses: Expense[]
+  /**
+   * SPEC 7.34: rows of `history_income`. Only their monthly sum goes into the summary (`pendapatan_historis`): the
+   * tenant names and notes of these rows are never sent.
+   */
+  history?: HistoryIncome[]
   /** the kos filter of finance functions (undefined = every kos, shared expenses included) */
   propertyIds?: string[]
 }
@@ -133,13 +138,14 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
   for (let back = SNAPSHOT_MONTHS - 1; back >= 0; back--) {
     const start = addPeriods(thisMonth.start, 'monthly', -back)
     const range = monthRange(start)
-    const s = summarizeFinance(input.payments, input.expenses, input.invoices, range, ids, today)
+    const s = summarizeFinance(input.payments, input.expenses, input.invoices, range, ids, today, input.history)
     ringkasan_bulanan.push({
       bulan: start.slice(0, 7),
       ...(back === 0 ? { catatan: `bulan berjalan, sampai ${today}` } : {}),
       pendapatan: s.revenue,
       pendapatan_sewa: s.rentRevenue,
       pendapatan_lain: s.otherRevenue,
+      ...(s.historyRevenue !== 0 ? { pendapatan_historis: s.historyRevenue } : {}),
       pengembalian_sewa: s.rentRefunds,
       pengeluaran_operasional: s.expenses,
       laba: s.netProfit,
@@ -148,7 +154,7 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
       jumlah_pembayaran: s.paymentCount,
     })
   }
-  const monthNow = summarizeFinance(input.payments, input.expenses, input.invoices, thisMonth, ids, today)
+  const monthNow = summarizeFinance(input.payments, input.expenses, input.invoices, thisMonth, ids, today, input.history)
 
   // ---- rooms as they are today ----
   const occupancy = roomOccupancy(rooms, leases, today)

@@ -1634,3 +1634,55 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   teks cadangan dan pengingatnya menyebut foto diunduh terpisah. Mode Demo tidak menyimpan foto, jadi tanpa tombol.
 - Uji: `photoBackup.test.ts` (membuka ZIP-nya), `PhotoBackupButton.test.tsx`, `e2e/audit-foto.spec.ts`.
 
+
+### 7.34 Data historis: pemasukan dari aplikasi sebelumnya (13 Des 2026)
+- **Permintaan pemilik**: pemasukan yang dulu dicatat di aplikasi lain (KelolaPro) dimasukkan "sebagai data historis,
+  sehingga kita bisa mengecek pendapatannya", tanpa baris yang tercatat dua kali. Urutan dari pemilik: disaring dulu,
+  pemilik menyatakan datanya benar, baru diimpor.
+- **Mengapa tabel sendiri**: di file lama periode sewa saling tumpang dan nama kamar tidak selalu cocok, jadi baris-baris
+  itu tidak dapat dijadikan sewa, tagihan dan pembayaran Woombad tanpa mengarang data. Tabel `history_income` menyimpan
+  tiap baris apa adanya; kos, kamar dan penghuni lama berupa teks.
+
+#### 7.34.1 Tabel `history_income`
+- Kolom: `org_id`; `property_id` (boleh kosong = bukan salah satu kos; kos dihapus → menjadi kosong); `source` (mis.
+  `kelolapro`) dan `source_ref` (nomor baris di file asal; unik per organisasi + `source`, jadi impor ulang tidak
+  menggandakan); `paid_at`; `period_start`, `period_end` (boleh kosong); `property_label`, `room_label`, `tenant_name`,
+  `note` (teks dari file asal); `amount` (bigint, tidak boleh 0, boleh negatif = uang dikembalikan); `status`; `remark`;
+  `created_at`, `updated_at`.
+- `status`: `counted` = **Dihitung**; `review` = **Perlu dicek** (tetap dihitung, ditandai untuk diputuskan pemilik);
+  `excluded` = **Tidak dihitung** (mis. tercatat dua kali, atau sudah ada sebagai pembayaran Woombad). `remark` wajib
+  diisi bila status bukan `counted`.
+- **Hak**: semua anggota membaca (sama dengan pembayaran, supaya Dashboard staf menunjukkan angka yang sama); hanya
+  pemilik/admin mengubah, dan hanya kolom `status` dan `remark` (grant per kolom); tidak ada tambah atau hapus lewat
+  aplikasi (impor dikerjakan operator dengan SQL). Riwayat perubahan mencatat perubahan dan penghapusan, bukan
+  penambahan (impor ratusan baris tidak membanjiri Riwayat).
+- Cadangan: tabel ikut di `export_backup()`, "Unduh cadangan lengkap" dan cadangan Mode Demo; cadangan lama tanpa tabel
+  ini tetap dapat dipulihkan (tabel kosong). Impor Mode Demo → online tidak membawa tabel ini.
+
+#### 7.34.2 Angka
+- Baris `counted` dan `review` adalah pendapatan pada tanggal `paid_at`: `FinanceSummary.historyRevenue`, dan
+  `revenue = rentRevenue + otherRevenue + historyRevenue − rentRefunds`.
+- **Masuk** ke: kartu Pendapatan, Laba Bersih dan Margin, pembanding periode, grafik arus kas (Laporan dan Dashboard),
+  Ringkasan per kos (baris tanpa kos masuk baris "Bersama"), lembar Ringkasan ekspor, ringkasan untuk Tanya AI.
+- **Tidak masuk** ke: `rentRevenue` (kartu per jenis sewa dan per kamar tetap = pembayaran Woombad), pendapatan per
+  metode bayar, penagihan, piutang, uang jaminan, jumlah pembayaran.
+- Filter satu kos: baris tanpa kos tidak dihitung (seperti pengeluaran Bersama).
+- Contoh: bulan Maret, pembayaran Woombad sewa Rp 3.000.000, data historis tiga baris Rp 1.500.000 (`counted`),
+  Rp 1.600.000 (`review`), Rp 1.500.000 (`excluded`) → `historyRevenue` = Rp 3.100.000, Pendapatan = Rp 6.100.000.
+
+#### 7.34.3 Tampilan
+- **Laporan**: kartu Pendapatan menambah "· Historis Rp …" bila bukan 0; kartu "Dasar pajak" menambah baris "Ditambah
+  pemasukan historis (aplikasi sebelumnya): Rp …" bila bukan 0; kartu **Data historis** (hanya bila organisasi punya
+  baris historis) menampilkan jumlah yang dihitung dalam periode itu dan tautan **Buka data historis**. Bila tabel gagal
+  dimuat, Laporan dan Dashboard tetap tampil dan Laporan memberi peringatan "Data historis tidak dapat dimuat. Angka di
+  halaman ini belum termasuk data historis."
+- **Halaman** `/laporan/historis` (pemilik/admin; staf melihat "Tidak memiliki akses" seperti Laporan), mengikuti filter kos:
+  empat angka (Dihitung, Perlu dicek, Tidak dihitung, Total di sumber, masing-masing dengan jumlah baris); tabel
+  **Per bulan** (Bulan, Baris, Dihitung, Tidak dihitung, dengan pilihan tahun dan baris total); **Rincian** dengan
+  saringan status, bulan (ketuk baris bulan) dan pencarian (penghuni, kamar, catatan, alasan), 50 baris per halaman,
+  urut tanggal. Tiap baris: tanggal, kamar, penghuni, periode, jumlah, status dan alasannya.
+- **Ubah status** (pemilik/admin): pilih Dihitung / Perlu dicek / Tidak dihitung dan isi alasan (wajib selain Dihitung).
+  Angka halaman ini, Laporan dan Dashboard langsung mengikuti.
+- Mode Demo: beberapa baris contoh dua tahun sebelum tahun berjalan (tidak mengubah angka contoh tahun ini dan tahun lalu).
+- Uji: `historyIncome.test.ts`, `finance.test.ts`, `supabase/tests/34-data-historis.sql`, `HistoryIncomePage.test.tsx`,
+  `e2e/data-historis.spec.ts`.

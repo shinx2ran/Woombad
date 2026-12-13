@@ -7,6 +7,10 @@
  * - **Operating expenses** = every expense except the REFUND_CATEGORIES ('deposit_refund', 'rent_refund'),
  *   which are money returned to a tenant rather than cost.
  * - **Receivables** are derived from payments (`paidAmountFor`), never from `invoices.status`.
+ * - **Data historis** (SPEC 7.34): `history_income` rows with status 'counted' or 'review' are revenue on their
+ *   `paid_at` date (`historyRevenue`), apart from `rentRevenue`/`otherRevenue`. They never enter payment counts, billing,
+ *   receivables, deposits or the per-method split. With a property filter, a row without a property is left out (like a
+ *   shared expense). Every `history` parameter is the last one and defaults to no rows.
  * - **Biaya tambahan** (SPEC 7.31): a payment on a charge invoice is kind 'rent' in the database (it settles an invoice)
  *   but is income other than rent: it counts in `otherRevenue`, never in `rentRevenue`. Open charges are receivables
  *   like any invoice.
@@ -16,11 +20,12 @@
  * are excluded and their total is reported in `FinanceSummary.sharedExpensesExcluded` so the UI can show a
  * note. An empty array matches nothing.
  */
-import type { Expense, ExpenseCategory, Invoice, Lease, Payment, PaymentMethod, Property } from '../types/db'
+import type { Expense, ExpenseCategory, HistoryIncome, Invoice, Lease, Payment, PaymentMethod, Property } from '../types/db'
 import { EXPENSE_CATEGORY_LABEL, PAYMENT_METHOD_LABEL, REFUND_CATEGORIES } from '../types/db'
 import type { DateRange, Granularity } from './period'
 import { bucketKey, bucketKeysInRange, bucketLabel, daysBetween, inRange } from './period'
 import { paidAmountFor, paymentIsForCharge } from './billing'
+import { isHistoryCounted } from './historyIncome'
 
 // ---------- shared filters ----------
 
@@ -54,6 +59,16 @@ export function revenuePaymentsInRange(payments: Payment[], range: DateRange, pr
   return payments.filter(
     (p) => isRevenuePayment(p) && inRange(p.paid_at, range) && matchesProperty(p.property_id, propertyIds),
   )
+}
+
+/** Data historis rows that count as revenue (status not 'excluded') within the range and property filter. */
+export function countedHistoryInRange(history: HistoryIncome[], range: DateRange, propertyIds?: string[]): HistoryIncome[] {
+  return history.filter((h) => isHistoryCounted(h) && inRange(h.paid_at, range) && matchesProperty(h.property_id, propertyIds))
+}
+
+/** Sum of the counted data historis rows in range (may be negative when money was returned). */
+export function historyRevenueInRange(history: HistoryIncome[], range: DateRange, propertyIds?: string[]): number {
+  return sumAmount(countedHistoryInRange(history, range, propertyIds))
 }
 
 /** Operating expenses (excluding REFUND_CATEGORIES) within the range and property filter. */
@@ -90,12 +105,17 @@ function sumAmount(rows: ReadonlyArray<{ amount: number }>): number {
 // ---------- summary ----------
 
 export interface FinanceSummary {
-  /** rentRevenue + otherRevenue - rentRefunds (cash basis, by paid_at / expense_date in range) */
+  /** rentRevenue + otherRevenue + historyRevenue - rentRefunds (cash basis, by paid_at / expense_date in range) */
   revenue: number
   /** payments kind 'rent' on rent invoices by paid_at in range (any method, including 'deposit') */
   rentRevenue: number
   /** payments kind 'other', and payments on charges (biaya tambahan, SPEC 7.31), by paid_at in range (any method, including 'deposit') */
   otherRevenue: number
+  /**
+   * data historis rows with status counted or review by paid_at in range (SPEC 7.34); counted in `revenue` but not in
+   * rentRevenue, otherRevenue, paymentCount or the per-method split
+   */
+  historyRevenue: number
   /** expenses category 'rent_refund' by expense_date in range */
   rentRefunds: number
   /** operating expenses: every category except deposit_refund / rent_refund */
@@ -147,9 +167,22 @@ export interface FinanceSummary {
   expenseCount: number
 }
 
-/** Revenue in range: rent/other payments by paid_at minus rent_refund expenses by expense_date. */
-export function revenueInRange(payments: Payment[], expenses: Expense[], range: DateRange, propertyIds?: string[]): number {
-  return sumAmount(revenuePaymentsInRange(payments, range, propertyIds)) - rentRefundsInRange(expenses, range, propertyIds)
+/**
+ * Revenue in range: rent/other payments by paid_at plus counted data historis rows by paid_at, minus rent_refund
+ * expenses by expense_date.
+ */
+export function revenueInRange(
+  payments: Payment[],
+  expenses: Expense[],
+  range: DateRange,
+  propertyIds?: string[],
+  history: HistoryIncome[] = [],
+): number {
+  return (
+    sumAmount(revenuePaymentsInRange(payments, range, propertyIds)) +
+    historyRevenueInRange(history, range, propertyIds) -
+    rentRefundsInRange(expenses, range, propertyIds)
+  )
 }
 
 /** Operating expenses in range (excludes deposit_refund and rent_refund). */
@@ -168,6 +201,7 @@ export function summarizeFinance(
   range: DateRange,
   propertyIds?: string[],
   todayISO: string = range.end,
+  history: HistoryIncome[] = [],
 ): FinanceSummary {
   const today = todayISO.slice(0, 10)
   const revenueRows = revenuePaymentsInRange(payments, range, propertyIds)
@@ -184,7 +218,8 @@ export function summarizeFinance(
     if (p.method === 'deposit') depositsApplied += p.amount
   }
   const rentRefunds = rentRefundsInRange(expenses, range, propertyIds)
-  const revenue = rentRevenue + otherRevenue - rentRefunds
+  const historyRevenue = historyRevenueInRange(history, range, propertyIds)
+  const revenue = rentRevenue + otherRevenue + historyRevenue - rentRefunds
   const opex = sumAmount(expenseRows)
   const netProfit = revenue - opex
 
@@ -238,6 +273,7 @@ export function summarizeFinance(
     revenue,
     rentRevenue,
     otherRevenue,
+    historyRevenue,
     rentRefunds,
     expenses: opex,
     netProfit,
@@ -264,7 +300,7 @@ export function summarizeFinance(
 export interface CashflowPoint {
   key: string
   label: string
-  /** revenue payments in the bucket net of rent_refund expenses in the bucket (may be negative) */
+  /** revenue payments and counted data historis rows in the bucket net of rent_refund expenses in the bucket (may be negative) */
   revenue: number
   /** operating expenses in the bucket */
   expenses: number
@@ -279,6 +315,7 @@ export function cashflowSeries(
   range: DateRange,
   granularity: Granularity,
   propertyIds?: string[],
+  history: HistoryIncome[] = [],
 ): CashflowPoint[] {
   const keys = bucketKeysInRange(range, granularity)
   const byKey = new Map<string, CashflowPoint>()
@@ -288,6 +325,10 @@ export function cashflowSeries(
   for (const p of revenuePaymentsInRange(payments, range, propertyIds)) {
     const point = byKey.get(bucketKey(p.paid_at, granularity))
     if (point) point.revenue += p.amount
+  }
+  for (const h of countedHistoryInRange(history, range, propertyIds)) {
+    const point = byKey.get(bucketKey(h.paid_at, granularity))
+    if (point) point.revenue += h.amount
   }
   for (const e of rentRefundsListInRange(expenses, range, propertyIds)) {
     const point = byKey.get(bucketKey(e.expense_date, granularity))
@@ -338,7 +379,7 @@ export function expensesByCategory(expenses: Expense[], range: DateRange, proper
 export interface PropertyBreakdown {
   propertyId: string
   name: string
-  /** revenue payments minus rent_refund expenses attributed to the property */
+  /** revenue payments plus counted data historis rows minus rent_refund expenses attributed to the property */
   revenue: number
   /** operating expenses attributed to the property */
   expenses: number
@@ -348,9 +389,17 @@ export interface PropertyBreakdown {
 /**
  * Per-property P&L for the range, one row per property in the given order. Rows whose property_id is
  * null (shared operating expenses, or a rent_refund without a property) are gathered in a trailing row
- * with propertyId 'shared', name 'Bersama', which is only appended when it is non-zero.
+ * with propertyId 'shared', name 'Bersama', which is only appended when it is non-zero. Counted data historis rows
+ * add to their property's revenue; one without a property goes to the shared row, one whose property is not in
+ * `properties` is ignored (like a payment).
  */
-export function profitByProperty(payments: Payment[], expenses: Expense[], properties: Property[], range: DateRange): PropertyBreakdown[] {
+export function profitByProperty(
+  payments: Payment[],
+  expenses: Expense[],
+  properties: Property[],
+  range: DateRange,
+  history: HistoryIncome[] = [],
+): PropertyBreakdown[] {
   const rows: PropertyBreakdown[] = properties.map((prop) => ({
     propertyId: prop.id,
     name: prop.name,
@@ -365,6 +414,10 @@ export function profitByProperty(payments: Payment[], expenses: Expense[], prope
   for (const p of revenuePaymentsInRange(payments, range)) {
     const row = byId.get(p.property_id)
     if (row) row.revenue += p.amount
+  }
+  for (const h of countedHistoryInRange(history, range)) {
+    const row = h.property_id === null ? shared : byId.get(h.property_id)
+    if (row) row.revenue += h.amount
   }
   for (const e of rentRefundsListInRange(expenses, range)) {
     const row = e.property_id === null ? shared : byId.get(e.property_id)

@@ -6,6 +6,7 @@ import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
 import { formatUsd, todayISO } from '../../lib/format'
 import { MAX_MESSAGES, MAX_MESSAGE_CHARS, type ChatMessage } from '../../../supabase/functions/tanya-ai/chat.ts'
+import { useHistoryIncome } from '../reports/useHistoryIncome'
 import { buildAiSnapshot } from './snapshot'
 import { AskAiError, DEMO_ANSWER_COST_USD, SUGGESTED_QUESTIONS, askAi, demoAnswer } from './tanyaAi'
 
@@ -35,6 +36,8 @@ function TanyaAiConversation() {
   const payments = useTable('payments')
   const expenses = useTable('expenses')
   const tables = [rooms, tenants, leases, invoices, payments, expenses]
+  // SPEC 7.34: a history table that cannot be loaded means no history in the figures, not a blocked page
+  const history = useHistoryIncome()
 
   const [turns, setTurns] = useState<Turn[]>([])
   const [draft, setDraft] = useState('')
@@ -44,7 +47,7 @@ function TanyaAiConversation() {
   const frozen = useRef<{ text: string; object: ReturnType<typeof buildAiSnapshot> } | null>(null)
   const endRef = useRef<HTMLDivElement>(null)
 
-  const ready = tables.every((t) => t.data !== undefined)
+  const ready = tables.every((t) => t.data !== undefined) && !history.isPending
   const loadError = tables.find((t) => t.error)?.error
   const today = todayISO()
   const live = useMemo(() => {
@@ -59,9 +62,10 @@ function TanyaAiConversation() {
       invoices: invoices.data!,
       payments: payments.data!,
       expenses: expenses.data!,
+      history: history.rows,
       propertyIds: financePropertyIds,
     })
-  }, [ready, today, org.name, properties, rooms.data, tenants.data, leases.data, invoices.data, payments.data, expenses.data, financePropertyIds])
+  }, [ready, today, org.name, properties, rooms.data, tenants.data, leases.data, invoices.data, payments.data, expenses.data, history.rows, financePropertyIds])
 
   useEffect(() => {
     if (turns.length > 0 || asking) endRef.current?.scrollIntoView?.({ block: 'end' })

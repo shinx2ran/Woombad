@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
+import { useHistoryIncome } from '../reports/useHistoryIncome'
 import { todayISO } from '../../lib/format'
 import { cashflowSeries, comparePeriods, summarizeFinance, type CashflowPoint, type FinanceSummary, type PeriodComparison } from '../../domain/finance'
 import { sumUnbilledLate, unbilledLateRent } from '../../domain/billing'
@@ -48,9 +49,11 @@ export function useDashboardData() {
   const expenses = useTable('expenses')
   const tenants = useTable('tenants')
   const addons = useTable('lease_addons')
+  // SPEC 7.34: history rows count in the figures; a failed query is simply no history, the dashboard still shows
+  const history = useHistoryIncome()
 
   const queries = [rooms, leases, invoices, payments, expenses, tenants, addons]
-  const isPending = queries.some((q) => q.isPending)
+  const isPending = queries.some((q) => q.isPending) || history.isPending
   // fatal only without data: a failed background refresh keeps the page as it is, like useOrg
   const error = queries.find((q) => q.isError && q.data === undefined)?.error ?? null
 
@@ -58,6 +61,7 @@ export function useDashboardData() {
 
   const data = useMemo<DashboardData | null>(() => {
     if (!rooms.data || !leases.data || !invoices.data || !payments.data || !expenses.data || !tenants.data || !addons.data) return null
+    const historyRows = history.rows
     const filter = new Set(propertyFilterIds)
     const inFilter = (propertyId: string | null) => propertyId !== null && filter.has(propertyId)
 
@@ -69,10 +73,10 @@ export function useDashboardData() {
     const occupancy = roomOccupancy(filteredRooms, leases.data, today)
 
     const monthRange = rangeForPreset('monthly', today)
-    const month = summarizeFinance(payments.data, expenses.data, invoices.data, monthRange, financePropertyIds, today)
+    const month = summarizeFinance(payments.data, expenses.data, invoices.data, monthRange, financePropertyIds, today, historyRows)
     const cmp = comparableRanges(monthRange, today, 'monthly')
-    const current = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.current, financePropertyIds, today)
-    const previous = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.previous, financePropertyIds, today)
+    const current = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.current, financePropertyIds, today, historyRows)
+    const previous = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.previous, financePropertyIds, today, historyRows)
     const comparison = comparePeriods(current, previous)
 
     const unbilledLate = sumUnbilledLate(unbilledLateRent(filteredLeases, invoices.data, payments.data, today))
@@ -82,7 +86,7 @@ export function useDashboardData() {
     const expiring = buildExpiringItems(filteredLeases, attentionIds, lookups, today)
     const vacant = buildVacantGroups(filteredRooms, leases.data, lookups, properties, today)
     const recentPayments = buildRecentPayments(filteredPayments, leases.data, lookups, 5)
-    const cashflow = cashflowSeries(payments.data, expenses.data, lastSixMonthsRange(today), 'month', financePropertyIds)
+    const cashflow = cashflowSeries(payments.data, expenses.data, lastSixMonthsRange(today), 'month', financePropertyIds, historyRows)
 
     return {
       today,
@@ -100,7 +104,7 @@ export function useDashboardData() {
       cashflow,
       totals: { properties: properties.length, rooms: rooms.data.length, leases: leases.data.length },
     }
-  }, [rooms.data, leases.data, invoices.data, payments.data, expenses.data, tenants.data, addons.data, properties, propertyFilterIds, financePropertyIds, today])
+  }, [rooms.data, leases.data, invoices.data, payments.data, expenses.data, tenants.data, addons.data, history.rows, properties, propertyFilterIds, financePropertyIds, today])
 
   return { data, isPending, error }
 }

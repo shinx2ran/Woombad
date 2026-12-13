@@ -173,6 +173,20 @@ describe('summarizeAuditEntry', () => {
     )
   })
 
+  it('describes a data historis status change by room and tenant (SPEC 7.34)', () => {
+    const base = { room_label: 'B1', tenant_name: 'Dian Permata', amount: 1_500_000 }
+    const summary = summarizeAuditEntry(
+      entry({
+        table_name: 'history_income',
+        old_data: { ...base, status: 'counted', remark: '' },
+        new_data: { ...base, status: 'excluded', remark: 'Tercatat dua kali' },
+      }),
+    )
+    expect(summary.tableLabel).toBe('Data historis')
+    expect(summary.subject).toBe('B1 · Dian Permata · Rp 1.500.000')
+    expect(summary.changes).toEqual(['Status: Dihitung → Tidak dihitung', 'Alasan: – → Tercatat dua kali'])
+  })
+
   it('falls back to the raw table name for unknown tables', () => {
     const s = summarizeAuditEntry(entry({ action: 'insert', table_name: 'something_new', new_data: { name: 'X' } }))
     expect(s.tableLabel).toBe('something_new')

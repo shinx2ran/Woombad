@@ -41,6 +41,7 @@ export function KpiGrid({ data }: { data: ReportData }) {
             <Sub>
               <span>
                 Sewa {formatRupiah(s.rentRevenue)} · Lain {formatRupiah(s.otherRevenue)}
+                {s.historyRevenue !== 0 && <> · Historis {formatRupiah(s.historyRevenue)}</>}
                 {s.rentRefunds > 0 && <> · Pengembalian sewa −{formatRupiah(s.rentRefunds)}</>}
               </span>
               <Delta info={describeDelta(c.revenueDelta, p.revenue, formatRupiah)} />

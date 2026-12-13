@@ -61,6 +61,18 @@ describe('a server without the daftar tunggu table yet (schema.sql not re-run, S
     expect((await fetchExistingOnline(missing(repo))).ids.waitlist.size).toBe(0)
   })
 
+  it('a server without history_income (SPEC 7.34) gets the same treatment: the backup leaves the table empty', async () => {
+    const { repo } = demoRepo()
+    const noHistory: OrgRepo = {
+      ...repo,
+      list: ((table: Parameters<OrgRepo['list']>[0], opts?: Parameters<OrgRepo['list']>[1]) =>
+        table === 'history_income' ? Promise.reject(new Error("Could not find the table 'public.history_income' in the schema cache")) : repo.list(table, opts)) as OrgRepo['list'],
+    }
+    const file = await fetchOrgBackup(noHistory)
+    expect(file.tables.history_income).toEqual([])
+    expect(file.tables.rooms).toHaveLength(10)
+  })
+
   it('other errors still stop the backup', async () => {
     const { repo } = demoRepo()
     const offline: OrgRepo = { ...repo, list: (() => Promise.reject(new Error('Tidak dapat terhubung ke server.'))) as OrgRepo['list'] }

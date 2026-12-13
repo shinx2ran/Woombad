@@ -6,6 +6,7 @@ import { useOrg } from '../../hooks/useOrg'
 import type { DateRange } from '../../domain/period'
 import {
   buildExpensesSheet,
+  buildHistorySheet,
   buildInvoicesSheet,
   buildPaymentsSheet,
   buildSummarySheet,
@@ -59,6 +60,11 @@ export function ExportPanel({ data, range, rangeLabel, today }: { data: ReportDa
           sheets.push(buildTenantsSheet(ctx, financePropertyIds, today))
           break
       }
+    }
+    // SPEC 7.34: the counted history rows of the range, only when there are some and only in the workbook
+    if (format === 'xlsx' && sheets.length > 0) {
+      const historySheet = buildHistorySheet(data.history, range, financePropertyIds)
+      if (historySheet.rows.length > 0) sheets.push(historySheet)
     }
     return sheets
   }
