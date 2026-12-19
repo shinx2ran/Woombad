@@ -167,6 +167,32 @@ describe('OrgProvider', () => {
     expect(client.getQueryState(['membership', 'u1'])?.status).toBe('error')
   })
 
+  it('a refusal that arrives as the browser goes offline is not answered from the membership on the device', async () => {
+    const state: { role: MemberRole; failMembership?: Error } = { role: 'admin' }
+    const repo = fakeRepo(state)
+    const client = setup(repo)
+    await screen.findByText('Peran: admin')
+    // what the query reported for each failed attempt (a retry offline may legitimately use the copy)
+    const failures: string[] = []
+    const stop = client.getQueryCache().subscribe((event) => {
+      if (event.type === 'updated' && event.action.type === 'failed') failures.push((event.action.error as Error).message)
+    })
+    try {
+      repo.ensureMembership.mockImplementationOnce(async () => {
+        vi.stubGlobal('navigator', { onLine: false })
+        throw new Error('Anda tidak memiliki izin untuk tindakan ini.')
+      })
+      await act(async () => {
+        await client.refetchQueries({ queryKey: ['membership'] })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+      expect(failures).toEqual(['Anda tidak memiliki izin untuk tindakan ini.'])
+    } finally {
+      stop()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('drops an invitation code opened by someone who is already a member, and says so', async () => {
     savePendingCode('ABCD-EFGH')
     setup(fakeRepo({ role: 'owner' }))

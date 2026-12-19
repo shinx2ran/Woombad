@@ -1,6 +1,6 @@
 import type { Insert, Row, TableName, Update } from '../../types/db'
 import type { MemberRole } from '../../types/db'
-import { isNetworkError } from '../networkError'
+import { isFetchFailure } from '../networkError'
 import { getMirror, type Mirror, type RefreshResult } from '../offline/mirror'
 import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 
@@ -36,12 +36,15 @@ export class OfflineRepo implements Repo {
       const rows = await this.fromMirror(() => this.mirror.list(table, opts))
       if (rows) return rows
     }
+    // taken before the request goes out: a clear or a local write meanwhile makes the answer out of date
+    const token = this.mirror.begin(table)
     try {
       const rows = await this.remote.list(table, opts)
-      quietly(this.mirror.applyList(table, opts, rows))
+      quietly(this.mirror.applyList(table, opts, rows, token))
       return rows
     } catch (err) {
-      if (!isNetworkError(err)) throw err
+      // strict: only an error that looks like a failed fetch is answered from the copy, whatever navigator.onLine says
+      if (!isFetchFailure(err)) throw err
       const rows = await this.fromMirror(() => this.mirror.list(table, opts))
       if (rows) return rows
       throw err
@@ -53,12 +56,13 @@ export class OfflineRepo implements Repo {
       const hit = await this.fromMirror(() => this.mirror.get(table, id))
       if (hit) return hit.row
     }
+    const token = this.mirror.begin(table)
     try {
       const row = await this.remote.get(table, id)
-      quietly(this.mirror.applyGet(table, id, row))
+      quietly(this.mirror.applyGet(table, id, row, token))
       return row
     } catch (err) {
-      if (!isNetworkError(err)) throw err
+      if (!isFetchFailure(err)) throw err
       const hit = await this.fromMirror(() => this.mirror.get(table, id))
       if (hit) return hit.row
       throw err
@@ -84,26 +88,30 @@ export class OfflineRepo implements Repo {
   }
 
   async insert<T extends TableName>(table: T, row: Insert<T>): Promise<Row<T>> {
+    const generation = this.mirror.generation
     const created = await this.remote.insert(table, row)
-    quietly(this.mirror.upsert(table, [created]))
+    quietly(this.mirror.upsert(table, [created], generation))
     return created
   }
 
   async insertMany<T extends TableName>(table: T, rows: Insert<T>[]): Promise<Row<T>[]> {
+    const generation = this.mirror.generation
     const created = await this.remote.insertMany(table, rows)
-    quietly(this.mirror.upsert(table, created))
+    quietly(this.mirror.upsert(table, created, generation))
     return created
   }
 
   async update<T extends TableName>(table: T, id: string, patch: Update<T>, orgId?: string): Promise<Row<T>> {
+    const generation = this.mirror.generation
     const updated = await this.remote.update(table, id, patch, orgId)
-    quietly(this.mirror.upsert(table, [updated]))
+    quietly(this.mirror.upsert(table, [updated], generation))
     return updated
   }
 
   async remove<T extends TableName>(table: T, id: string, orgId?: string): Promise<void> {
+    const generation = this.mirror.generation
     await this.remote.remove(table, id, orgId)
-    quietly(this.mirror.removeRow(table, id))
+    quietly(this.mirror.removeRow(table, id, generation))
   }
 
   ensureMembership(user: { id: string; email: string | null }): Promise<string> {

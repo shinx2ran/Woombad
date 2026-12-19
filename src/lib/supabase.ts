@@ -87,6 +87,20 @@ export function hasStoredSession(): boolean {
 const SIGN_OUT_WAIT_MS = 3000
 
 /**
+ * Removes every supabase-js session key of this device (the session, and the user / code-verifier keys next to it).
+ * supabase-js leaves them when its sign-out cannot reach the server with an expired token, so the app calls this
+ * after every sign-out (SPEC 7.35).
+ */
+export function removeStoredSessionKeys(): void {
+  try {
+    const storage = globalThis.localStorage
+    for (const key of Object.keys(storage)) if (/^sb-.+-auth-token/.test(key)) storage.removeItem(key)
+  } catch {
+    /* storage blocked: nothing stored either */
+  }
+}
+
+/**
  * Sign out on this device only, also when the server cannot be reached (no signal, paused project): after a short
  * wait the stored session is removed anyway. Needs no React providers (used by the error screen).
  */
@@ -98,12 +112,7 @@ export async function signOutThisDevice(sb?: Pick<SupabaseClient, 'auth'>): Prom
   } catch {
     /* removed below */
   }
-  try {
-    const storage = globalThis.localStorage
-    for (const key of Object.keys(storage)) if (/^sb-.+-auth-token/.test(key)) storage.removeItem(key)
-  } catch {
-    /* storage blocked: nothing stored either */
-  }
+  removeStoredSessionKeys()
   // the copy of the data on this device goes with the session (SPEC 7.35)
   await clearOfflineData()
 }

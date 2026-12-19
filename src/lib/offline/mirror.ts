@@ -24,8 +24,25 @@ interface FullSyncRecord {
 const tableKey = (table: TableName) => `rows:${table}`
 const FULL_SYNC_KEY = 'meta:fullSync'
 
-/** Tables a member lists in full on a refresh: every table of the organisation (everything but `organizations`). */
-export const ORG_TABLES: OrgTableName[] = TABLE_NAMES.filter((t): t is OrgTableName => t !== 'organizations')
+/** Large, growing and not needed offline (SPEC 7.35.1): never copied, never answered from the device. */
+export const UNMIRRORED_TABLES: readonly TableName[] = ['audit_log', 'scan_usage']
+
+export function isMirrored(table: TableName): boolean {
+  return !UNMIRRORED_TABLES.includes(table)
+}
+
+/** Tables a member lists in full on a refresh: every mirrored table of the organisation (not `organizations`). */
+export const ORG_TABLES: OrgTableName[] = TABLE_NAMES.filter((t): t is OrgTableName => t !== 'organizations' && isMirrored(t))
+
+/**
+ * Taken when a request STARTS: the device generation (bumped by every clear) and the table's local-write count. A
+ * result whose token is out of date by the time it would be written is dropped, so a late answer cannot bring back
+ * data of a previous user or overwrite a row a later write already changed.
+ */
+export interface ReadToken {
+  generation: number
+  writes: number
+}
 
 export interface RefreshResult {
   /** a full pass completed and was recorded as the last full sync */
@@ -55,13 +72,35 @@ function listScope(opts: ListOptions<never> | undefined): { full: boolean; orgId
  */
 export class Mirror {
   private queue: Promise<unknown> = Promise.resolve()
+  private generationCount = 0
+  private readonly writeCounts = new Map<TableName, number>()
 
-  private readonly store: KvStore
+  private readonly fixedStore: KvStore | undefined
   private readonly now: () => Date
 
-  constructor(store: KvStore = getKvStore(), now: () => Date = () => new Date()) {
-    this.store = store
+  /** Without a store the device's shared one is used, looked up at each call (so tests can swap it). */
+  constructor(store?: KvStore, now: () => Date = () => new Date()) {
+    this.fixedStore = store
     this.now = now
+  }
+
+  private get store(): KvStore {
+    return this.fixedStore ?? getKvStore()
+  }
+
+  /** Counts every clear. Capture it when a request starts and pass it on with the result. */
+  get generation(): number {
+    return this.generationCount
+  }
+
+  /** The token for a read of `table` that is about to be sent. */
+  begin(table: TableName): ReadToken {
+    return { generation: this.generationCount, writes: this.writeCounts.get(table) ?? 0 }
+  }
+
+  private isStale(table: TableName, token: ReadToken | undefined): boolean {
+    if (!token) return false
+    return token.generation !== this.generationCount || token.writes !== (this.writeCounts.get(table) ?? 0)
   }
 
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
@@ -75,18 +114,23 @@ export class Mirror {
   }
 
   /** What a successful list returned: replaces the table's rows when the list was unfiltered, else upserts them. */
-  applyList<T extends TableName>(table: T, opts: ListOptions<Row<T>> | undefined, rows: Row<T>[]): Promise<void> {
+  applyList<T extends TableName>(table: T, opts: ListOptions<Row<T>> | undefined, rows: Row<T>[], token?: ReadToken): Promise<void> {
+    if (!isMirrored(table)) return Promise.resolve()
     const scope = listScope(opts as ListOptions<never> | undefined)
     return this.enqueue(async () => {
-      const current = scope.full ? undefined : await this.load(table)
+      if (this.isStale(table, token)) return
       if (scope.full) await this.replaceUnlocked(table, scope.orgId, rows)
-      else await this.upsertUnlocked(table, rows, current, true)
+      else await this.upsertUnlocked(table, rows, await this.load(table))
     })
   }
 
   /** Lists every row of a table (of one organisation when `orgId` is given): the answer replaces what is held. */
-  replaceTable<T extends TableName>(table: T, orgId: string | null, rows: Row<T>[]): Promise<void> {
-    return this.enqueue(() => this.replaceUnlocked(table, orgId, rows))
+  replaceTable<T extends TableName>(table: T, orgId: string | null, rows: Row<T>[], token?: ReadToken): Promise<void> {
+    if (!isMirrored(table)) return Promise.resolve()
+    return this.enqueue(async () => {
+      if (this.isStale(table, token)) return
+      await this.replaceUnlocked(table, orgId, rows)
+    })
   }
 
   private async replaceUnlocked(table: TableName, orgId: string | null, rows: unknown[]): Promise<void> {
@@ -99,34 +143,58 @@ export class Mirror {
     await this.store.set(tableKey(table), { rows: kept, syncedAt: this.now().toISOString(), listed: true } satisfies TableCopy)
   }
 
-  /** Rows the server returned for a filtered list, or after a write: added or updated by id, nothing dropped. */
-  upsert<T extends TableName>(table: T, rows: Row<T>[]): Promise<void> {
-    return this.enqueue(async () => this.upsertUnlocked(table, rows, await this.load(table), false))
+  /**
+   * A write that succeeded on the server (insert, update): the rows are added or updated by id. Counts as a local
+   * write of the table, so a list requested before it cannot overwrite these rows when it arrives. `generation` is
+   * the one captured before the write was sent: after a clear the rows are dropped.
+   */
+  upsert<T extends TableName>(table: T, rows: Row<T>[], generation?: number): Promise<void> {
+    if (!isMirrored(table)) return Promise.resolve()
+    this.writeCounts.set(table, (this.writeCounts.get(table) ?? 0) + 1)
+    return this.enqueue(async () => {
+      if (generation !== undefined && generation !== this.generationCount) return
+      await this.upsertUnlocked(table, rows, await this.load(table))
+    })
   }
 
-  private async upsertUnlocked(table: TableName, rows: unknown[], current: TableCopy | undefined, fromList: boolean): Promise<void> {
-    const next: TableCopy = { rows: { ...(current?.rows ?? {}) }, syncedAt: this.now().toISOString(), listed: fromList || (current?.listed ?? false) }
+  /** Adds rows by id; a table gets `listed` only from a full list (replaceUnlocked), never from rows added here. */
+  private async upsertUnlocked(table: TableName, rows: unknown[], current: TableCopy | undefined): Promise<void> {
+    const next: TableCopy = { rows: { ...(current?.rows ?? {}) }, syncedAt: this.now().toISOString(), listed: current?.listed ?? false }
     for (const row of rows as Record<string, unknown>[]) next.rows[String(row.id)] = row
     await this.store.set(tableKey(table), next)
   }
 
   /** A successful get: the row is stored, or removed when the server says it does not exist (null). */
-  applyGet<T extends TableName>(table: T, id: string, row: Row<T> | null): Promise<void> {
-    return row ? this.upsert(table, [row]) : this.removeRow(table, id)
+  applyGet<T extends TableName>(table: T, id: string, row: Row<T> | null, token?: ReadToken): Promise<void> {
+    if (!isMirrored(table)) return Promise.resolve()
+    return this.enqueue(async () => {
+      if (this.isStale(table, token)) return
+      if (row) await this.upsertUnlocked(table, [row], await this.load(table))
+      else await this.removeUnlocked(table, id)
+    })
   }
 
-  removeRow(table: TableName, id: string): Promise<void> {
+  /** A delete that succeeded on the server. Counts as a local write of the table (see upsert). */
+  removeRow(table: TableName, id: string, generation?: number): Promise<void> {
+    if (!isMirrored(table)) return Promise.resolve()
+    this.writeCounts.set(table, (this.writeCounts.get(table) ?? 0) + 1)
     return this.enqueue(async () => {
-      const current = await this.load(table)
-      if (!current || !(id in current.rows)) return
-      const rows = { ...current.rows }
-      delete rows[id]
-      await this.store.set(tableKey(table), { rows, syncedAt: this.now().toISOString(), listed: current.listed } satisfies TableCopy)
+      if (generation !== undefined && generation !== this.generationCount) return
+      await this.removeUnlocked(table, id)
     })
+  }
+
+  private async removeUnlocked(table: TableName, id: string): Promise<void> {
+    const current = await this.load(table)
+    if (!current || !(id in current.rows)) return
+    const rows = { ...current.rows }
+    delete rows[id]
+    await this.store.set(tableKey(table), { rows, syncedAt: this.now().toISOString(), listed: current.listed } satisfies TableCopy)
   }
 
   /** The held rows of a table, or null when the device never held that table. */
   read<T extends TableName>(table: T): Promise<{ rows: Row<T>[]; syncedAt: string; listed: boolean } | null> {
+    if (!isMirrored(table)) return Promise.resolve(null)
     return this.enqueue(async () => {
       const copy = await this.load(table)
       return copy ? { rows: Object.values(copy.rows) as unknown as Row<T>[], syncedAt: copy.syncedAt, listed: copy.listed } : null
@@ -136,13 +204,20 @@ export class Mirror {
   /** A list answered from the device with the same rules as the server (Mode Demo's): null if no list ever filled the table. */
   async list<T extends TableName>(table: T, opts?: ListOptions<Row<T>>): Promise<Row<T>[] | null> {
     const copy = await this.read(table)
-    return copy?.listed ? applyListOptions(copy.rows, opts) : null
+    // same secondary order as the server (id ascending), so ties come out the same offline
+    return copy?.listed ? applyListOptions(copy.rows, opts, { tiebreakById: true }) : null
   }
 
-  async get<T extends TableName>(table: T, id: string): Promise<{ row: Row<T> | null } | null> {
+  /**
+   * The held row. `{ row: null }` (a real "not found") only when a full list covered the table; for a table that was
+   * never listed a missing row is unknown, so null is returned and the caller rethrows the network error.
+   */
+  async get<T extends TableName>(table: T, id: string): Promise<{ row: Row<T> } | { row: null } | null> {
     const copy = await this.read(table)
     if (!copy) return null
-    return { row: ((copy.rows as unknown as { id: string }[]).find((r) => r.id === id) as unknown as Row<T>) ?? null }
+    const row = (copy.rows as unknown as { id: string }[]).find((r) => r.id === id) as unknown as Row<T> | undefined
+    if (row) return { row }
+    return copy.listed ? { row: null } : null
   }
 
   /** When every table was last read in full (this device), and for which organisation. */
@@ -158,34 +233,82 @@ export class Mirror {
    */
   async refreshAll(orgId: string, remote: Repo): Promise<RefreshResult> {
     const failed: OrgTableName[] = []
+    // a clear (sign-out, another user) during the pass ends it: nothing more may be written
+    const generation = this.generationCount
+    const tokenFor = (table: TableName): ReadToken => ({ generation, writes: this.begin(table).writes })
     try {
+      const token = tokenFor('organization_members')
       const members = await remote.list('organization_members', { where: { org_id: orgId } })
       if (members.length === 0) return { ok: false, failed }
-      await this.replaceTable('organization_members', orgId, members)
+      await this.replaceTable('organization_members', orgId, members, token)
     } catch {
       return { ok: false, failed: ['organization_members'] }
     }
     for (const table of ORG_TABLES) {
       if (table === 'organization_members') continue
+      if (this.generationCount !== generation) return { ok: false, failed }
       try {
+        const token = tokenFor(table)
         const rows = await remote.list(table, { where: { org_id: orgId } as never })
-        await this.replaceTable(table, orgId, rows)
+        await this.replaceTable(table, orgId, rows, token)
       } catch (err) {
         if (isNetworkError(err)) return { ok: false, failed }
         failed.push(table)
       }
     }
+    if (this.generationCount !== generation) return { ok: false, failed }
     try {
-      await this.applyGet('organizations', orgId, await remote.get('organizations', orgId))
+      const token = tokenFor('organizations')
+      await this.applyGet('organizations', orgId, await remote.get('organizations', orgId), token)
     } catch (err) {
       if (isNetworkError(err)) return { ok: false, failed }
     }
-    await this.enqueue(() => this.store.set(FULL_SYNC_KEY, { orgId, at: this.now().toISOString() } satisfies FullSyncRecord))
-    return { ok: true, failed }
+    await this.enqueue(async () => {
+      if (this.generationCount !== generation) return
+      await this.store.set(FULL_SYNC_KEY, { orgId, at: this.now().toISOString() } satisfies FullSyncRecord)
+    })
+    return { ok: this.generationCount === generation, failed }
+  }
+
+  /**
+   * Small values kept next to the tables (the user id, a user's membership). Same rules as the rows: a write
+   * carries the generation captured when its request started and is dropped after a clear.
+   */
+  getMeta<T>(key: string): Promise<T | undefined> {
+    return this.enqueue(() => this.store.get<T>(key))
+  }
+
+  setMeta(key: string, value: unknown, generation?: number): Promise<void> {
+    return this.enqueue(async () => {
+      if (generation !== undefined && generation !== this.generationCount) return
+      await this.store.set(key, value)
+    })
+  }
+
+  delMeta(key: string): Promise<void> {
+    return this.enqueue(() => this.store.del(key))
+  }
+
+  /**
+   * Sets the user id kept on the device; when it differs from a previous one, everything of the previous user is
+   * cleared first (inside the same queue, so no earlier write can land after it).
+   */
+  adoptUser(userId: string, key: string): Promise<void> {
+    return this.enqueue(async () => {
+      const previous = await this.store.get<string>(key)
+      if (previous === userId) return
+      if (previous !== undefined) {
+        this.generationCount++
+        await this.store.clear()
+      }
+      await this.store.set(key, userId)
+    })
   }
 
   /** Sign-out or another user: nothing of the previous member's data stays on the device. */
   clear(): Promise<void> {
+    // bumped at once: every request started before this call has an out-of-date token from here on
+    this.generationCount++
     return this.enqueue(() => this.store.clear())
   }
 }

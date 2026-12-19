@@ -2,8 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { MemberRole, Organization, Property } from '../types/db'
 import { getRepo, bindOrg, LocalRepo, NotMemberError, OfflineRepo, type OrgRepo } from '../lib/repo'
-import { isNetworkError } from '../lib/networkError'
-import { adoptUser, cacheMembership, forgetMembership, readCachedMembership } from '../lib/offline/userData'
+import { isFetchFailure } from '../lib/networkError'
+import { adoptUser, cacheMembership, deviceGeneration, forgetMembership, readCachedMembership } from '../lib/offline/userData'
 import { startMirrorRefresh } from '../lib/offline/refresh'
 import { JoinOrganization } from '../features/auth/JoinOrganization'
 import { clearPendingCode, readPendingEntry } from '../features/auth/pendingCode'
@@ -60,14 +60,17 @@ async function loadMembership(userId: string, email: string | null) {
     const cached = await readCachedMembership(userId)
     if (cached) return cached
   }
+  // taken before the request: a sign-out meanwhile must not leave this result on the device
+  const generation = deviceGeneration()
   try {
     const result = await fetchMembership(repo, userId, email)
-    void cacheMembership(userId, result)
+    void cacheMembership(userId, result, generation)
     return result
   } catch (err) {
     // no longer a member (or never): the old copy must not open the app offline
     if (err instanceof NotMemberError) await forgetMembership(userId)
-    if (!isNetworkError(err)) throw err
+    // strict: a refusal that arrives as the browser goes offline is still a refusal
+    if (!isFetchFailure(err)) throw err
     const cached = await readCachedMembership(userId)
     if (cached) return cached
     throw err

@@ -48,8 +48,9 @@ describe('OfflineRepo', () => {
     expect(online.length).toBeGreaterThan(1)
     state.failWith = networkDown()
     const offline = await repo.list('rooms', org)
-    expect(offline).toEqual(online)
-    expect(offline).toEqual(await local.list('rooms', org))
+    // the server breaks ties by id (finding 8); the demo LocalRepo behind this fake keeps stored order
+    expect(offline).toEqual(applyListOptions(online, org, { tiebreakById: true }))
+    expect(offline).toEqual(applyListOptions(await local.list('rooms', org), org, { tiebreakById: true }))
   })
 
   it('answers from the mirror straight away when the browser says it is offline', async () => {
@@ -132,6 +133,12 @@ describe('OfflineRepo', () => {
     state.failWith = null
     await local.remove('expenses', row.id)
     expect(await repo.get('expenses', row.id)).toBeNull()
+    // the table was never listed, so "not held" is unknown, not "not found" (finding 5): the network error stands
+    state.failWith = networkDown()
+    await expect(repo.get('expenses', row.id)).rejects.toBe(state.failWith)
+    // once a full list covered the table, an absent row is a real "not found"
+    state.failWith = null
+    await repo.list('expenses', org)
     state.failWith = networkDown()
     expect(await repo.get('expenses', row.id)).toBeNull()
   })
@@ -201,11 +208,12 @@ describe('Mirror', () => {
 
   it('refreshAll reads every organisation table, continues past a table it cannot read and records one sync time', async () => {
     const { remote, state, mirror } = setup()
-    state.failTables.add('audit_log')
+    // (audit_log is never mirrored any more, so another table plays the one the member cannot read)
+    state.failTables.add('waitlist')
     const result = await mirror.refreshAll(DEMO_ORG_ID, remote)
-    expect(result).toEqual({ ok: true, failed: ['audit_log'] })
+    expect(result).toEqual({ ok: true, failed: ['waitlist'] })
     expect((await mirror.read('rooms'))?.rows.length).toBeGreaterThan(1)
-    expect(await mirror.read('audit_log')).toBeNull()
+    expect(await mirror.read('waitlist')).toBeNull()
     expect((await mirror.read('organizations'))?.rows.length).toBe(1)
     expect(await mirror.lastFullSync()).toEqual({ orgId: DEMO_ORG_ID, at: '2026-12-19T03:00:00.000Z' })
   })
@@ -227,5 +235,208 @@ describe('Mirror', () => {
     expect((await mirror.refreshAll(DEMO_ORG_ID, empty)).ok).toBe(false)
     expect((await mirror.read('rooms'))?.rows.length).toBeGreaterThan(1)
     expect(remote).toBeDefined()
+  })
+})
+
+/** Remote whose next call to `method` waits for `release()`, answering with what it saw when it was called. */
+function holdNext(remote: Repo, method: 'list' | 'get') {
+  let release: () => void = () => undefined
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const real = (remote[method] as (...a: unknown[]) => Promise<unknown>).bind(remote)
+  vi.spyOn(remote, method).mockImplementationOnce(((...args: unknown[]) => {
+    const answer = real(...args)
+    return gate.then(() => answer)
+  }) as never)
+  return release
+}
+
+describe('Mirror: late answers (findings 2 and 4)', () => {
+  beforeEach(() => vi.stubGlobal('navigator', { onLine: true }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('a list still in flight when the device is cleared leaves nothing for the next user', async () => {
+    const { repo, remote, mirror } = setup()
+    const release = holdNext(remote, 'list')
+    const inflight = repo.list('rooms', org)
+    await mirror.clear()
+    release()
+    expect((await inflight).length).toBeGreaterThan(1)
+    expect(await mirror.read('rooms')).toBeNull()
+  })
+
+  it('a refreshAll pass running during a clear stops and writes nothing more', async () => {
+    const { repo, remote, mirror } = setup()
+    const release = holdNext(remote, 'list')
+    // the first table of the pass is held; the clear lands while it is in flight
+    const pass = mirror.refreshAll(DEMO_ORG_ID, repo)
+    await mirror.clear()
+    release()
+    expect((await pass).ok).toBe(false)
+    for (const table of ['organization_members', 'rooms', 'tenants', 'organizations'] as const) expect(await mirror.read(table)).toBeNull()
+    expect(await mirror.lastFullSync()).toBeNull()
+  })
+
+  it('a refreshAll pass cleared between two tables does not go on to the next', async () => {
+    const { remote, mirror } = setup()
+    const listed: string[] = []
+    const watching = new Proxy(remote, {
+      get: (t, p, r) =>
+        p === 'list'
+          ? async (table: string, opts: never) => {
+              listed.push(table)
+              const rows = await (t.list as (...a: unknown[]) => Promise<unknown[]>)(table, opts)
+              if (table === 'organization_members') void mirror.clear()
+              return rows
+            }
+          : Reflect.get(t, p, r),
+    }) as unknown as Repo
+    expect((await mirror.refreshAll(DEMO_ORG_ID, watching)).ok).toBe(false)
+    expect(listed).toEqual(['organization_members'])
+    expect(await mirror.read('rooms')).toBeNull()
+  })
+
+  it('a list requested before a local write does not overwrite the newer row when it arrives', async () => {
+    const { repo, remote, local } = setup()
+    const rows = await repo.list('expenses', org)
+    const snapshot = await local.list('expenses', org)
+    const release = holdNext(remote, 'list')
+    const inflight = repo.list('expenses', org)
+    await repo.update('expenses', rows[0].id, { description: 'versi baru' })
+    release()
+    // the caller still gets the answer it asked for; the copy keeps the newer row
+    expect(snapshot.find((r) => r.id === rows[0].id)?.description).not.toBe('versi baru')
+    await inflight
+    vi.stubGlobal('navigator', { onLine: false })
+    expect((await repo.list('expenses', org)).find((r) => r.id === rows[0].id)?.description).toBe('versi baru')
+  })
+
+  it('a get requested before a local write does not overwrite the newer row either', async () => {
+    const { repo, remote } = setup()
+    const rows = await repo.list('expenses', org)
+    const release = holdNext(remote, 'get')
+    const inflight = repo.get('expenses', rows[0].id)
+    await repo.update('expenses', rows[0].id, { description: 'versi baru' })
+    release()
+    await inflight
+    vi.stubGlobal('navigator', { onLine: false })
+    expect((await repo.get('expenses', rows[0].id))?.description).toBe('versi baru')
+  })
+
+  it('a refreshAll table requested before a local write is skipped, the write stays', async () => {
+    const { repo, remote, mirror } = setup()
+    const rows = await repo.list('expenses', org)
+    const release = holdNext(remote, 'list')
+    // hold the first list of the pass (organization_members); write to that table meanwhile
+    const pass = mirror.refreshAll(DEMO_ORG_ID, repo)
+    const member = (await repo.list('organization_members', org))[0]
+    await repo.update('organization_members', member.id, { email: 'baru@contoh.id' } as never)
+    release()
+    await pass
+    expect((await mirror.read('organization_members'))?.rows.find((r) => r.id === member.id)?.email).toBe('baru@contoh.id')
+    expect(rows.length).toBeGreaterThan(0)
+  })
+})
+
+describe('Mirror: what marks a table as listed (findings 3 and 5)', () => {
+  beforeEach(() => vi.stubGlobal('navigator', { onLine: true }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('filtered, dated or limited lists only add rows: offline the table is not answered as if complete', async () => {
+    const { repo, state, mirror } = setup()
+    const all = await repo.list('rooms', org)
+    for (const opts of [
+      { where: { org_id: DEMO_ORG_ID, property_id: all[0].property_id } },
+      { where: { org_id: DEMO_ORG_ID }, limit: 1 },
+      { where: { org_id: DEMO_ORG_ID }, gte: { created_at: '2000-01-01' } },
+      { where: { org_id: DEMO_ORG_ID }, lte: { created_at: '2999-01-01' } },
+    ]) {
+      await mirror.clear()
+      await repo.list('rooms', opts as never)
+      expect((await mirror.read('rooms'))?.listed).toBe(false)
+      state.failWith = networkDown()
+      await expect(repo.list('rooms', org)).rejects.toBe(state.failWith)
+      state.failWith = null
+    }
+    await repo.list('rooms', org)
+    expect((await mirror.read('rooms'))?.listed).toBe(true)
+  })
+
+  it('a row that is not held is unknown while the table was never listed, and not found once it was', async () => {
+    const { repo, mirror } = setup()
+    const room = (await repo.list('rooms', org))[0]
+    await mirror.clear()
+    await mirror.upsert('rooms', [room])
+    expect(await mirror.get('rooms', 'tidak-ada')).toBeNull()
+    expect((await mirror.get('rooms', room.id))?.row).toEqual(room)
+    await repo.list('rooms', org)
+    expect(await mirror.get('rooms', 'tidak-ada')).toEqual({ row: null })
+  })
+})
+
+describe('Mirror: tables that are never copied (finding 6b)', () => {
+  beforeEach(() => vi.stubGlobal('navigator', { onLine: true }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('audit_log and scan_usage are not read by refreshAll, not filled from list/get, and fail offline as before', async () => {
+    const { repo, remote, state, mirror } = setup()
+    const spy = vi.spyOn(remote, 'list')
+    const result = await mirror.refreshAll(DEMO_ORG_ID, remote)
+    expect(result.ok).toBe(true)
+    const asked = spy.mock.calls.map((c) => c[0])
+    expect(asked).not.toContain('audit_log')
+    expect(asked).not.toContain('scan_usage')
+    expect(asked).toContain('rooms')
+    for (const table of ['audit_log', 'scan_usage'] as const) {
+      await repo.list(table, org)
+      await repo.get(table, 'x')
+      expect(await mirror.read(table)).toBeNull()
+      state.failWith = networkDown()
+      await expect(repo.list(table, org)).rejects.toBe(state.failWith)
+      await expect(repo.get(table, 'x')).rejects.toBe(state.failWith)
+      state.failWith = null
+    }
+  })
+})
+
+describe('OfflineRepo: strict network check (finding 7)', () => {
+  beforeEach(() => vi.stubGlobal('navigator', { onLine: true }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('a refusal that arrives as the browser goes offline is rethrown, not answered from the copy', async () => {
+    const { repo, remote } = setup()
+    await repo.list('rooms', org)
+    const room = (await repo.list('rooms', org))[0]
+    const refuse = (): never => {
+      vi.stubGlobal('navigator', { onLine: false })
+      throw new Error('permission denied for table rooms')
+    }
+    vi.spyOn(remote, 'list').mockImplementationOnce(async () => refuse())
+    await expect(repo.list('rooms', org)).rejects.toThrow('permission denied')
+    vi.stubGlobal('navigator', { onLine: true })
+    vi.spyOn(remote, 'get').mockImplementationOnce(async () => refuse())
+    await expect(repo.get('rooms', room.id)).rejects.toThrow('permission denied')
+  })
+
+  it('a failed fetch is still answered from the copy while navigator.onLine says online', async () => {
+    const { repo, state } = setup()
+    const online = await repo.list('rooms', org)
+    state.failWith = networkDown()
+    expect(await repo.list('rooms', org)).toEqual(applyListOptions(online, org, { tiebreakById: true }))
+  })
+})
+
+describe('Mirror: list order on ties (finding 8)', () => {
+  beforeEach(() => vi.stubGlobal('navigator', { onLine: true }))
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('rows with the same sort value come out by id ascending offline, as the server answers; Mode Demo is unchanged', async () => {
+    const { mirror } = setup()
+    const base = { property_id: 'p', floor: null, price_daily: null, price_weekly: null, price_monthly: null, status: 'available', notes: null, created_at: 'same', updated_at: 'x', org_id: 'o' }
+    const rows = ['c', 'a', 'b'].map((id) => ({ ...base, id, name: 'sama' }))
+    await mirror.replaceTable('rooms', 'o', rows as never)
+    expect((await mirror.list('rooms', { where: { org_id: 'o' } }))?.map((r) => r.id)).toEqual(['a', 'b', 'c'])
+    expect((await mirror.list('rooms', { where: { org_id: 'o' }, orderBy: { column: 'name', ascending: false } }))?.map((r) => r.id)).toEqual(['a', 'b', 'c'])
+    // LocalRepo does not pass the option: ties keep their stored order
+    expect(applyListOptions(rows as never[], { where: { org_id: 'o' } } as never).map((r) => (r as { id: string }).id)).toEqual(['c', 'a', 'b'])
   })
 })

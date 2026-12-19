@@ -111,4 +111,46 @@ describe('SupabaseAuth.getSession offline', () => {
     await new SupabaseAuth(sb).signOut()
     expect(await readCachedMembership('u1')).toBeUndefined()
   })
+
+  it('sign-out removes the stored session and tells the listeners although supabase-js failed and fired nothing', async () => {
+    // expired token + no connection: auth-js returns an error, keeps the stored session and emits no SIGNED_OUT
+    storeSession()
+    localStorage.setItem(`${KEY}-user`, JSON.stringify({ user: { id: 'u1' } }))
+    localStorage.setItem('unrelated', 'keep')
+    const signOut = vi.fn(async () => ({ error: { name: 'AuthRetryableFetchError' } }))
+    const sb = { auth: { signOut, onAuthStateChange: vi.fn(() => ({ data: { subscription: { unsubscribe: vi.fn() } } })) } } as unknown as SupabaseClient
+    const auth = new SupabaseAuth(sb)
+    const seen: unknown[] = []
+    auth.onAuthStateChange((s) => seen.push(s))
+    expect(readStoredUser()).toEqual(stored)
+    await auth.signOut()
+    expect(signOut).toHaveBeenCalled()
+    expect(readStoredUser()).toBeNull()
+    expect(localStorage.getItem(`${KEY}-user`)).toBeNull()
+    expect(localStorage.getItem('unrelated')).toBe('keep')
+    expect(seen).toEqual([null])
+  })
+
+  it('does not tell a listener twice when supabase-js already fired SIGNED_OUT', async () => {
+    storeSession()
+    let emit: (event: string, session: unknown) => void = () => undefined
+    const sb = {
+      auth: {
+        signOut: vi.fn(async () => {
+          emit('SIGNED_OUT', null)
+          return { error: null }
+        }),
+        onAuthStateChange: (cb: typeof emit) => {
+          emit = cb
+          return { data: { subscription: { unsubscribe: vi.fn() } } }
+        },
+      },
+    } as unknown as SupabaseClient
+    const auth = new SupabaseAuth(sb)
+    const seen: unknown[] = []
+    auth.onAuthStateChange((s) => seen.push(s))
+    await auth.signOut()
+    expect(readStoredUser()).toBeNull()
+    expect(seen).toEqual([null])
+  })
 })

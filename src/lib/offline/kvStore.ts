@@ -37,18 +37,44 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
   })
 }
 
+/** Some Safari / blocked-storage cases never answer an open: after this the store gives up (FallbackKvStore: memory). */
+export const OPEN_TIMEOUT_MS = 2000
+
 export class IndexedDbKvStore implements KvStore {
   private db: Promise<IDBDatabase> | null = null
+  private readonly factory: Pick<IDBFactory, 'open'> | undefined
+  private readonly openTimeoutMs: number
+
+  constructor(factory?: Pick<IDBFactory, 'open'>, openTimeoutMs: number = OPEN_TIMEOUT_MS) {
+    this.factory = factory
+    this.openTimeoutMs = openTimeoutMs
+  }
 
   private open(): Promise<IDBDatabase> {
     this.db ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1)
+      let settled = false
+      const timer = setTimeout(() => {
+        settled = true
+        reject(new Error('IndexedDB open timed out'))
+      }, this.openTimeoutMs)
+      const req = (this.factory ?? indexedDB).open(DB_NAME, 1)
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE)
       }
-      req.onsuccess = () => resolve(req.result)
-      req.onerror = () => reject(req.error ?? new Error('IndexedDB open failed'))
-      req.onblocked = () => reject(new Error('IndexedDB open blocked'))
+      req.onsuccess = () => {
+        clearTimeout(timer)
+        // an open that answers after the timeout is of no use any more: do not leave the connection open
+        if (settled) req.result.close()
+        else resolve(req.result)
+      }
+      req.onerror = () => {
+        clearTimeout(timer)
+        reject(req.error ?? new Error('IndexedDB open failed'))
+      }
+      req.onblocked = () => {
+        clearTimeout(timer)
+        reject(new Error('IndexedDB open blocked'))
+      }
     })
     // a failed open is tried again on the next call
     this.db.catch(() => {

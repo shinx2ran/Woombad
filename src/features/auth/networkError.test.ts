@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NETWORK_ERROR_MESSAGE, errorMessage, isNetworkError } from './networkError'
+import { isFetchFailure } from '../../lib/networkError'
 
 describe('networkError', () => {
   afterEach(() => vi.unstubAllGlobals())
@@ -25,5 +26,12 @@ describe('networkError', () => {
   it('treats any failure while offline as a network error', () => {
     vi.stubGlobal('navigator', { onLine: false })
     expect(isNetworkError(new Error('anything'))).toBe(true)
+  })
+
+  it('the strict check ignores navigator.onLine: only an error that looks like a failed fetch counts', () => {
+    vi.stubGlobal('navigator', { onLine: false })
+    expect(isFetchFailure(new Error('permission denied for table rooms'))).toBe(false)
+    expect(isFetchFailure(new TypeError('Failed to fetch'))).toBe(true)
+    expect(isFetchFailure('Failed to fetch')).toBe(false)
   })
 })

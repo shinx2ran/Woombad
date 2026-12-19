@@ -15,8 +15,9 @@ export function compare(a: unknown, b: unknown): number {
  * Evaluates where / gte / lte / orderBy / limit on rows held in memory: the one list rule shared by Mode Demo
  * (LocalRepo) and the offline mirror, so a list answered offline matches what the server would have answered.
  * Returns copies, so callers cannot change the rows they read from.
+ * `tiebreakById` adds the server's secondary order (id ascending, SupabaseRepo.list); Mode Demo does not pass it.
  */
-export function applyListOptions<R extends object>(source: readonly R[], opts: ListOptions<R> = {}): R[] {
+export function applyListOptions<R extends object>(source: readonly R[], opts: ListOptions<R> = {}, extra: { tiebreakById?: boolean } = {}): R[] {
   const where = (opts.where ?? {}) as Record<string, unknown>
   let rows = source.filter((r) => {
     for (const [col, val] of Object.entries(where)) {
@@ -39,7 +40,10 @@ export function applyListOptions<R extends object>(source: readonly R[], opts: L
   const order = opts.orderBy ?? { column: 'created_at', ascending: false }
   rows = [...rows].sort((a, b) => {
     const c = compare(rec(a)[order.column], rec(b)[order.column])
-    return order.ascending === false ? -c : c
+    if (c !== 0 || !extra.tiebreakById) return order.ascending === false ? -c : c
+    // plain code-unit order, like the database's order by id (uuids are lowercase hex)
+    const [ia, ib] = [String(rec(a).id), String(rec(b).id)]
+    return ia < ib ? -1 : ia > ib ? 1 : 0
   })
   if (opts.limit) rows = rows.slice(0, opts.limit)
   return rows.map((r) => ({ ...r }))
