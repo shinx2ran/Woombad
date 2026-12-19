@@ -1,0 +1,82 @@
+import type { Organization, MemberRole } from '../../types/db'
+import { getMirror } from './mirror'
+
+/** What loadMembership returns; kept so the app can open without the server. */
+export interface CachedMembership {
+  org: Organization
+  role: MemberRole
+}
+
+const USER_KEY = 'meta:userId'
+const membershipKey = (userId: string) => `membership:${userId}`
+
+/**
+ * How long a caller on the start-up path waits for the device's copy. The IndexedDB open gives up after about 2 s
+ * (kvStore.ts) and falls back to memory; this is the outer bound for everything on top of that.
+ */
+export const DEVICE_COPY_WAIT_MS = 2500
+
+/** The answer of `work`, or `fallback` when it takes longer than DEVICE_COPY_WAIT_MS (the work carries on unseen). */
+async function boundedByDevice<T>(work: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([work, new Promise<T>((resolve) => (timer = setTimeout(() => resolve(fallback), DEVICE_COPY_WAIT_MS)))])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Capture this when the membership request STARTS and hand it to cacheMembership: a clear (sign-out, another user)
+ * while the request was running makes the late result be dropped instead of surviving for the next user.
+ */
+export function deviceGeneration(): number {
+  return getMirror().generation
+}
+
+/** After every successful membership load: the next offline start opens with it. */
+export async function cacheMembership(userId: string, value: CachedMembership, generation: number = deviceGeneration()): Promise<void> {
+  try {
+    await getMirror().setMeta(membershipKey(userId), value, generation)
+  } catch {
+    /* the copy is a convenience */
+  }
+}
+
+/** The membership last loaded for this user id; never another user's. Never waits longer than DEVICE_COPY_WAIT_MS. */
+export async function readCachedMembership(userId: string): Promise<CachedMembership | undefined> {
+  try {
+    return await boundedByDevice(getMirror().getMeta<CachedMembership>(membershipKey(userId)), undefined)
+  } catch {
+    return undefined
+  }
+}
+
+export async function forgetMembership(userId: string): Promise<void> {
+  try {
+    await getMirror().delMeta(membershipKey(userId))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Sign-out, or another account: nothing of the previous member's data stays on the device. */
+export async function clearOfflineData(): Promise<void> {
+  try {
+    await getMirror().clear()
+  } catch {
+    /* nothing readable is left to keep either */
+  }
+}
+
+/**
+ * Call when a user id is known: the copy of another user is cleared before anything of this user is stored. It is
+ * awaited on the online start path, so it never waits longer than DEVICE_COPY_WAIT_MS.
+ */
+export async function adoptUser(userId: string): Promise<void> {
+  try {
+    await boundedByDevice(getMirror().adoptUser(userId, USER_KEY), undefined)
+  } catch {
+    /* ignore */
+  }
+}

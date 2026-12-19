@@ -1686,3 +1686,76 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 - Mode Demo: beberapa baris contoh dua tahun sebelum tahun berjalan (tidak mengubah angka contoh tahun ini dan tahun lalu).
 - Uji: `historyIncome.test.ts`, `finance.test.ts`, `supabase/tests/34-data-historis.sql`, `HistoryIncomePage.test.tsx`,
   `e2e/data-historis.spec.ts`.
+
+### 7.35 Bekerja sementara tanpa internet (19 Des 2026)
+- **Permintaan pemilik**: aplikasi tetap bisa dipakai saat internet putus, lalu menyinkronkan sendiri saat online
+  kembali. Rencana lengkap dan keputusan pemilik ada di `docs/PLAN.md`. Dikerjakan dalam tiga tahap; **bagian ini
+  hanya tahap 1 (melihat data saat offline)**.
+- **Tahap 2 (direncanakan, belum ada)**: mencatat pembayaran, pengeluaran dan check-in saat offline lewat antrean
+  tulis, sinkron otomatis saat online, layar "Belum terkirim" untuk catatan yang ditolak server. Sampai tahap itu
+  dikerjakan, **menyimpan saat offline tetap ditolak** dengan pesan "Tidak dapat terhubung ke server. Periksa koneksi
+  internet." seperti sebelumnya.
+- **Hanya Mode Online.** Mode Demo tidak berubah (datanya memang di perangkat).
+
+#### 7.35.1 Cermin data di perangkat
+- Aplikasi menyimpan salinan data terakhir yang dibaca di IndexedDB (`woombad-offline`, tanpa pustaka baru): per
+  tabel, baris menurut id dan waktu sinkron. Sumbernya: setiap `list`/`get` yang berhasil, dan penyegaran penuh.
+- **Tabel yang disalin**: semua tabel kecuali `audit_log` dan `scan_usage` (besar, terus bertambah, tidak dibutuhkan
+  offline). Dua tabel itu tidak ikut penyegaran penuh, tidak diisi dari `list`/`get`, dan offline tetap gagal dengan
+  galat jaringan seperti sebelumnya. Yang disalin: `organizations`, `organization_members`, `invitations`, `properties`,
+  `rooms`, `addon_catalog`, `tenants`, `leases`, `lease_addons`, `invoices`, `payments`, `expenses`, `waitlist`,
+  `history_income`.
+- **Aturan mengisi**: hanya daftar yang satu-satunya saringannya organisasi (atau tanpa saringan), tanpa batas tanggal
+  dan tanpa `limit`, yang **mengganti** isi tabel itu dan menandainya "pernah didaftar penuh" (baris organisasi lain
+  tidak disentuh); daftar yang disaring hanya **menambah/memperbarui** baris menurut id, tidak pernah membuang dan
+  tidak menandai tabel; `get` menyimpan barisnya, atau membuangnya bila server menjawab "tidak ada". Offline, baris
+  yang tidak tersimpan dijawab "tidak ada" hanya bila tabelnya pernah didaftar penuh; kalau belum, hasilnya galat
+  jaringan yang asli. Tulisan yang berhasil (tambah, ubah, hapus) ikut memperbarui salinan, supaya baris yang dihapus
+  tidak muncul lagi.
+- **Jawaban yang datang terlambat tidak ditulis**: tiap pengosongan (keluar, ganti pengguna) menaikkan satu penghitung
+  generasi, dan tiap tulisan ke salinan (daftar, `get`, penyegaran penuh, keanggotaan) membawa generasi saat
+  permintaannya dikirim; bila sudah berubah, jawaban itu dibuang. Penyegaran penuh berhenti di tabel berikutnya.
+  Pengosongan berjalan di antrean yang sama dengan tulisan. Tiap tabel juga punya penghitung tulisan lokal: daftar
+  atau `get` yang diminta **sebelum** tambah/ubah/hapus yang kemudian berhasil tidak menimpa baris yang lebih baru
+  (dilewati; bacaan berikutnya menyegarkan).
+- **Urutan**: bacaan dari salinan memakai urutan yang sama dengan server, termasuk urutan kedua `id` menaik bila
+  nilai urutan sama (Mode Demo tidak berubah).
+- **Penyegaran penuh**: setelah organisasi diketahui dan aplikasi online, semua tabel organisasi dibaca penuh satu
+  kali per aplikasi dibuka, lagi saat peramban kembali online, dan paling sering tiap 10 menit selama aplikasi terlihat.
+  Tidak menghambat layar dan tidak menampilkan galat. Tabel yang tidak boleh dibaca anggota dilewati; gangguan
+  jaringan menghentikan putaran itu. Bila baris anggota sendiri kembali kosong (permintaan tanpa login sah), salinan
+  tidak diganti. Waktu penyegaran penuh terakhir disimpan.
+- **Membaca saat offline**: bila peramban offline, atau permintaan gagal karena **jaringan** (bukan penolakan izin atau
+  validasi), jawaban diambil dari salinan dengan aturan saringan, urutan dan `limit` yang sama seperti Mode Demo
+  (`applyListOptions`). Tabel yang belum pernah terisi oleh daftar menghasilkan galat jaringan yang asli. Galat izin
+  atau validasi tidak pernah dijawab dari salinan: yang dihitung galat jaringan hanya galat yang pesannya memang
+  berbunyi gagal mengambil (`isFetchFailure`), bukan sekadar karena peramban melapor offline. Tulis, RPC dan file diteruskan ke server tanpa diubah; tautan foto
+  (`getFileUrl`) tetap butuh internet.
+- Penyimpanan yang rusak atau tidak tersedia tidak pernah merusak bacaan online (jatuh ke memori, galatnya diabaikan).
+  Membuka IndexedDB yang tidak menjawab dibatasi sekitar 2 detik, lalu jatuh ke memori; `adoptUser` dan pembacaan
+  keanggotaan di jalur start tidak menunggu salinan lebih dari 2,5 detik.
+  `navigator.storage.persist` diminta juga di Mode Online (Safari iOS dapat menghapus data situs yang lama tidak dibuka).
+
+#### 7.35.2 Membuka aplikasi saat offline
+- **Keanggotaan**: setelah tiap `loadMembership` yang berhasil, hasilnya disimpan per id pengguna. Bila gagal karena
+  jaringan dan ada salinan untuk id pengguna yang **sama**, salinan itu dipakai (saat peramban offline langsung, tanpa
+  menunggu). `NotMemberError` dan galat lain berperilaku seperti sebelumnya; salinan dibuang saat server menjawab
+  bukan anggota.
+- **Sesi**: bila perangkat menyimpan sesi tetapi server **tidak menjawab**, dan token akses sudah kedaluwarsa,
+  supabase-js tidak memberi sesi (ia mencoba memperbarui token sekitar 25 detik lalu mengembalikan galat jaringan).
+  Aplikasi lalu dibuka dengan pengguna dari sesi tersimpan (id dan email saja; tidak ada token yang dipakai ulang),
+  paling lama 3 detik menunggu. Hanya bila server tidak menjawab (peramban offline, atau galat jaringan pada
+  pembaruan token). Bila server **menjawab** bahwa sesi tidak sah, atau tidak ada sesi tersimpan, perilakunya tetap:
+  layar masuk. Saat koneksi kembali, pembaruan token oleh supabase-js berjalan seperti biasa.
+- **Keluar** (dan sesi yang dicabut server) serta **ganti pengguna** (id berbeda) mengosongkan seluruh salinan dan
+  salinan keanggotaan dari perangkat. Keluar saat offline dengan token kedaluwarsa: supabase-js mengembalikan galat dan
+  membiarkan sesi tersimpan, jadi aplikasi sendiri menghapus semua kunci `sb-…-auth-token…` di perangkat dan memberi
+  tahu pendengar status masuk bahwa sesi kosong, supaya aplikasi tidak terbuka lagi sebagai pengguna itu.
+
+#### 7.35.3 Tampilan
+- **Pita offline** di atas halaman (di bawah bilah atas), muncul bila peramban offline atau permintaan terakhir ke
+  server tidak dijawab: "Offline. Menampilkan data terakhir (disinkronkan {tanggal jam}). Perubahan belum bisa
+  disimpan sampai online." Bila belum pernah ada penyegaran penuh: "Offline. Data belum pernah disimpan di perangkat
+  ini." Hilang sendiri saat permintaan berhasil lagi. Tidak pernah muncul di Mode Demo.
+- Uji: `offlineRepo.test.ts`, `offline/refresh.test.ts`, `offline/userData.test.ts`, `offline/kvStore.test.ts`,
+  `auth/offlineSession.test.ts`, `OfflineBanner.test.tsx`, `useOrg.test.tsx`.

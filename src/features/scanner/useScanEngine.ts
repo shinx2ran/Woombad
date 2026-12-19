@@ -3,28 +3,17 @@
  * is Mode Demo, who sees costs, whether the device is online, and what to do after a Claude scan. Kept in one hook so
  * the panel itself stays a plain component (its tests replace this hook).
  */
-import { useCallback, useSyncExternalStore } from 'react'
+import { useCallback } from 'react'
 import { useAuth } from '../../hooks/useAuth'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
+import { useOnline } from '../../hooks/useOnline'
 import { DEMO_KTP_SCAN_USAGE } from './claudeScan'
 import { orgScanEngine, type ScanEngine } from './engine'
 import type { DocumentScanResult } from './ocr'
 
-function subscribeOnline(onChange: () => void): () => void {
-  window.addEventListener('online', onChange)
-  window.addEventListener('offline', onChange)
-  return () => {
-    window.removeEventListener('online', onChange)
-    window.removeEventListener('offline', onChange)
-  }
-}
-const readOnline = () => (typeof navigator === 'undefined' ? true : navigator.onLine !== false)
-
-/** true while the browser reports a network connection (false only when it says so) */
-export function useOnline(): boolean {
-  return useSyncExternalStore(subscribeOnline, readOnline, () => true)
-}
+// the hook moved to src/hooks (the offline banner uses it too); this path stays for its importers
+export { useOnline }
 
 export interface ScanEngineContext {
   orgId: string

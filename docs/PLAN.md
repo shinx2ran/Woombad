@@ -1,0 +1,46 @@
+# Rencana: Woombad bekerja sementara tanpa internet (SPEC 7.35)
+
+Permintaan pemilik (19 Des 2026): PWA tetap bisa dipakai saat offline, lalu menyinkronkan sendiri ke database saat online.
+
+## Keputusan pemilik
+
+| Pertanyaan | Jawaban |
+|---|---|
+| Cakupan offline | Melihat semua data terakhir, dan mencatat hal rutin: pembayaran, pengeluaran, penghuni baru / check-in. Ubah harga, hapus data, ubah tanggal mulai sewa, undangan dan anggota tetap butuh online. |
+| Pemakai | Satu orang di dua perangkat (HP dan iPad). |
+| Catatan yang ditolak server | Ditahan dan ditanyakan: masuk daftar "Belum terkirim" dengan alasannya; tidak pernah menimpa data server diam-diam, tidak pernah hilang diam-diam. |
+
+## Keadaan sekarang (hasil pemetaan)
+
+- Service worker (vite-plugin-pwa) sudah menyimpan kerangka aplikasi, jadi aplikasi terbuka saat offline. Data tidak: tidak ada cermin data, tidak ada antrean tulis.
+- `src/App.tsx` sengaja memakai `networkMode: 'always'`: simpan saat offline langsung gagal, supaya tidak ada baris ganda.
+- Semua baca/tulis lewat satu antarmuka generik `Repo` (`src/lib/repo/types.ts`): `list`, `get`, `insert`, `insertMany`, `update`, `remove`, ditambah beberapa RPC. Id baris dibuat di perangkat (`newId()`), jadi insert bisa diulang dengan aman.
+- `LocalRepo` (Mode Demo) sudah meniru aturan server (status tagihan setelah pembayaran, penjaga bentrok kamar).
+- Nomor tagihan dihitung di perangkat; database hanya menolak nomor kembar.
+- Sesi login disimpan supabase-js di localStorage; token perlu jaringan untuk diperbarui. `ensure_membership` (RPC) dipanggil saat aplikasi dibuka.
+
+## Rancangan
+
+`OfflineRepo` membungkus `SupabaseRepo` (hanya Mode Online; Mode Demo tidak berubah).
+
+1. **Cermin data** di IndexedDB (tanpa pustaka baru): baris tiap tabel organisasi dan waktu sinkron terakhir. Diisi dari setiap `list`/`get` yang berhasil dan dari penyegaran penuh saat online.
+2. **Baca saat offline**: `list`/`get` yang gagal karena jaringan dijawab dari cermin dengan aturan filter yang sama seperti `LocalRepo`.
+3. **Antrean tulis (outbox)** di IndexedDB: operasi yang diizinkan dicatat berurutan, diterapkan ke cermin (dengan aturan `LocalRepo`), dan layar langsung menampilkannya.
+4. **Sinkron**: saat online kembali (event `online`, aplikasi dibuka, tombol "Sinkronkan"), antrean dikirim berurutan. Insert dengan id yang sudah ada dianggap sudah terkirim. Update membawa `updated_at` asal; bila baris di server sudah berubah, operasi ditahan. Penolakan server menghentikan antrean pada operasi itu (urutan dijaga) dan menampilkannya di "Belum terkirim" dengan pilihan kirim ulang atau buang. Gangguan jaringan hanya menunda.
+5. **Buka aplikasi saat offline**: sesi dan keanggotaan terakhir dipakai hanya bila server tidak terjangkau; bila server menjawab sesi tidak sah, tetap keluar seperti sekarang. Keluar (sign out) menghapus cermin dan antrean dari perangkat, setelah peringatan bila masih ada catatan belum terkirim.
+
+## Tahap
+
+| Tahap | Isi | Selesai bila |
+|---|---|---|
+| 1. Lihat saat offline | Cermin data, baca dari cermin, buka aplikasi offline, pita "Offline, data per jam ..". Simpan masih ditolak dengan pesan jelas. | Enam pemeriksaan lulus; uji unit `OfflineRepo`; uji Playwright atau uji komponen untuk pita offline. |
+| 2. Catat saat offline | Outbox, operasi rutin yang diizinkan, sinkron otomatis, layar "Belum terkirim", aturan bentrok. | Uji sinkron dengan server tiruan (idempoten, urutan, penolakan, nomor tagihan kembar, `updated_at` basi); `breaker` pada logika uang dan sinkron. |
+| 3. Pengerasan | Foto (KTP, nota) yang diambil offline, batas umur cermin, pesan di Pengaturan. | Diputuskan setelah tahap 2 dipakai pemilik. |
+
+Setiap tahap: PR sendiri ke `master`, digabung setelah CI hijau.
+
+## Batas yang diketahui
+
+- Data penghuni tersimpan di perangkat (IndexedDB) selama masuk; hilang saat keluar. Perangkat yang hilang berarti data itu ikut terbawa, sama seperti sesi login yang tersimpan sekarang.
+- Pindai KTP/nota dengan AI, Tanya AI, unggah foto dan tautan foto tetap butuh internet (pindai di perangkat tetap jalan).
+- Safari iOS dapat menghapus penyimpanan situs yang lama tidak dibuka; aplikasi meminta penyimpanan tetap (`navigator.storage.persist`).

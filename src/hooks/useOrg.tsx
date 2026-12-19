@@ -1,7 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { MemberRole, Organization, Property } from '../types/db'
-import { getRepo, bindOrg, LocalRepo, NotMemberError, type OrgRepo } from '../lib/repo'
+import { getRepo, bindOrg, LocalRepo, NotMemberError, OfflineRepo, type OrgRepo } from '../lib/repo'
+import { isFetchFailure } from '../lib/networkError'
+import { adoptUser, cacheMembership, deviceGeneration, forgetMembership, readCachedMembership } from '../lib/offline/userData'
+import { startMirrorRefresh } from '../lib/offline/refresh'
 import { JoinOrganization } from '../features/auth/JoinOrganization'
 import { clearPendingCode, readPendingEntry } from '../features/auth/pendingCode'
 import { useToast } from '../components/ui'
@@ -39,12 +42,42 @@ interface OrgContextValue {
 
 const OrgContext = createContext<OrgContextValue | null>(null)
 
+/**
+ * Online, the last membership of this user is kept on the device (SPEC 7.35): when the server cannot be reached the
+ * app opens with it. Only a network failure uses it; NotMemberError and every other error behave as before, and a
+ * cached membership of another user id is never read.
+ */
 async function loadMembership(userId: string, email: string | null) {
   const repo = getRepo()
   if (repo.mode === 'local') {
     const local = repo as LocalRepo
     if (local.isEmpty()) local.replaceAll(buildDemoDb())
+    return fetchMembership(repo, userId, email)
   }
+  await adoptUser(userId)
+  // offline for sure: no point waiting for requests that cannot be sent
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const cached = await readCachedMembership(userId)
+    if (cached) return cached
+  }
+  // taken before the request: a sign-out meanwhile must not leave this result on the device
+  const generation = deviceGeneration()
+  try {
+    const result = await fetchMembership(repo, userId, email)
+    void cacheMembership(userId, result, generation)
+    return result
+  } catch (err) {
+    // no longer a member (or never): the old copy must not open the app offline
+    if (err instanceof NotMemberError) await forgetMembership(userId)
+    // strict: a refusal that arrives as the browser goes offline is still a refusal
+    if (!isFetchFailure(err)) throw err
+    const cached = await readCachedMembership(userId)
+    if (cached) return cached
+    throw err
+  }
+}
+
+async function fetchMembership(repo: ReturnType<typeof getRepo>, userId: string, email: string | null) {
   // Membership is resolved server-side (ensure_membership RPC): the client never creates organisations
   // and never picks an organisation itself, which closes the "invite the owner into my org" attack.
   const orgId = await repo.ensureMembership({ id: userId, email })
@@ -112,6 +145,15 @@ export function OrgProvider({ children, fallback }: { children: ReactNode; fallb
         : null,
     [orgId, queryClient],
   )
+
+  // The copy of the data on this device (Mode Online): once per app start, when the connection returns, and every
+  // ten minutes while the app is visible. Never blocks the screen and never shows an error.
+  useEffect(() => {
+    if (!orgId) return
+    const base = getRepo()
+    if (!(base instanceof OfflineRepo)) return
+    return startMirrorRefresh(() => base.refreshAll(orgId))
+  }, [orgId])
 
   // An invitation link opened by a member: the join screen never shows, so drop the code here.
   const isMember = membership.isSuccess
