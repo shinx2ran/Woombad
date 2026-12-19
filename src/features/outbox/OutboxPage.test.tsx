@@ -1,0 +1,194 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router'
+import { ToastProvider } from '../../components/ui'
+import { setMirrorForTests } from '../../lib/offline/mirror'
+import { setOutboxForTests } from '../../lib/offline/outbox'
+import { ORG, expense, makeDevice, payment, setOnline } from '../../lib/offline/outbox.testkit'
+import { bindOrg } from '../../lib/repo/types'
+
+const ctx: { isLocalMode: boolean; repo: ReturnType<typeof bindOrg> | null } = { isLocalMode: false, repo: null }
+vi.mock('../../hooks/useOrg', () => ({
+  useOrg: () => ({ isLocalMode: ctx.isLocalMode, org: { id: ORG, name: 'Kos' }, repo: ctx.repo }),
+}))
+
+import { OFFLINE_SYNC_NOTE, OutboxPage } from './OutboxPage'
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date('2026-12-19T03:00:00Z'))
+  setOnline(true)
+  ctx.isLocalMode = false
+})
+afterEach(() => {
+  cleanup()
+  setOutboxForTests(null)
+  setMirrorForTests(null)
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+async function setup() {
+  const device = await makeDevice()
+  // the page reaches the device's copy through the singletons: point them at this test's device
+  setMirrorForTests(device.mirror)
+  setOutboxForTests(device.outbox)
+  await device.outbox.load()
+  ctx.repo = bindOrg(device.repo, ORG)
+  // the sender runs as in the app (its manual button and the retry both go through it)
+  const stop = device.sync.start()
+  await device.sync.run()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(
+    <QueryClientProvider client={client}>
+      <ToastProvider>
+        <MemoryRouter>
+          <OutboxPage />
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  )
+  return { ...device, stop, view }
+}
+
+const row = (text: RegExp | string) => screen.getByText(text).closest('li') as HTMLElement
+
+describe('Belum terkirim', () => {
+  it('lists each record in the order it will be sent, readable, with the people and room from the copy', async () => {
+    const { repo, stop } = await setup()
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 400_000, { method: 'transfer' }))
+    await repo.insert('expenses', expense(45_000, { description: 'Sapu' }))
+    expect(await screen.findByText('1. Pembayaran sewa Rp 400.000')).toBeTruthy()
+    const items = screen.getAllByRole('listitem')
+    expect(items).toHaveLength(2)
+    expect(items[0].textContent).toContain('1. Pembayaran sewa Rp 400.000')
+    expect(items[1].textContent).toContain('2. Pengeluaran Rp 45.000')
+    // names resolved from the device's copy: tenant, room, invoice, the date paid and the way
+    await waitFor(() => expect(items[0].textContent).toContain('Budi · Kamar A1 · INV-202612-0001 · 19 Des 2026 · Transfer'))
+    expect(items[1].textContent).toContain('Sapu · 19 Des 2026')
+    // both wait: no buttons for them, a state each
+    expect(within(items[0]).getByText('Menunggu')).toBeTruthy()
+    expect(within(items[1]).getByText('Menunggu')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Kirim ulang' })).toBeNull()
+    expect(screen.getByText('2 menunggu · 0 ditahan')).toBeTruthy()
+    stop()
+  })
+
+  it('shows an empty list as a good thing', async () => {
+    const { stop } = await setup()
+    expect(screen.getByText('Tidak ada catatan yang belum terkirim')).toBeTruthy()
+    expect(screen.getByText('Semua catatan sudah terkirim.')).toBeTruthy()
+    stop()
+  })
+
+  it('offline the sync button is off and says why; online it sends the records', async () => {
+    const { repo, server, outbox, stop } = await setup()
+    setOnline(false)
+    await repo.insert('expenses', expense(9_000))
+    // the page reads the browser state from the window events
+    window.dispatchEvent(new Event('offline'))
+    const button = (await screen.findByRole('button', { name: 'Sinkronkan sekarang' })) as HTMLButtonElement
+    await waitFor(() => expect(button.disabled).toBe(true))
+    expect(screen.getByText(OFFLINE_SYNC_NOTE)).toBeTruthy()
+
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    await waitFor(() => expect(button.disabled).toBe(false))
+    expect(screen.queryByText(OFFLINE_SYNC_NOTE)).toBeNull()
+    fireEvent.click(button)
+    await waitFor(async () => expect(await outbox.entries()).toEqual([]))
+    expect(await server.list('expenses')).toHaveLength(2)
+    await screen.findByText('Tidak ada catatan yang belum terkirim')
+    stop()
+  })
+
+  it('a held record shows the server’s reason; "Kirim ulang" puts it back and it goes out', async () => {
+    const { repo, ctl, server, outbox, stop } = await setup()
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 300_000))
+    ctl.errors.push({ key: 'insert:payments', error: new Error('Tagihan sudah dibatalkan di perangkat lain.') })
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = row('1. Pembayaran sewa Rp 300.000')
+      expect(within(li).getByText('Ditahan')).toBeTruthy()
+      return li
+    })
+    expect(within(item).getByText('Tagihan sudah dibatalkan di perangkat lain.')).toBeTruthy()
+    expect(screen.getByText('0 menunggu · 1 ditahan')).toBeTruthy()
+    expect(await server.list('payments')).toHaveLength(0)
+
+    // the server accepts it now
+    ctl.errors.length = 0
+    fireEvent.click(within(item).getByRole('button', { name: 'Kirim ulang' }))
+    await screen.findByText('Tidak ada catatan yang belum terkirim')
+    expect(await outbox.entries()).toEqual([])
+    expect(await server.list('payments')).toHaveLength(1)
+    stop()
+  })
+
+  it('"Buang" asks first, naming what goes with it; Batal keeps everything; confirming removes it and its rows', async () => {
+    const { repo, ctl, outbox, server, stop } = await setup()
+    setOnline(false)
+    const invoice = await repo.insert('invoices', {
+      org_id: ORG, property_id: 'P1', lease_id: 'L1', invoice_number: 'INV-202612-0003', period_type: 'monthly', period_start: '2026-12-01', period_end: '2026-12-31',
+      quantity: 1, base_amount: 300_000, addons_amount: 0, extra_amount: 0, discount_amount: 0, total_amount: 300_000, due_date: '2026-12-01', status: 'unpaid', notes: null,
+    } as never)
+    await repo.insert('payments', payment(invoice.id, 100_000))
+    await repo.insert('expenses', expense(7_000, { description: 'Lampu' }))
+    ctl.errors.push({ key: 'insert:invoices', error: new Error('Kamar tidak ditemukan.') })
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = row(/^1\. Tagihan sewa Rp 300\.000/)
+      expect(within(li).getByText('Ditahan')).toBeTruthy()
+      return li
+    })
+
+    fireEvent.click(within(item).getByRole('button', { name: 'Buang' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('Buang catatan ini?')).toBeTruthy()
+    // the invoice, and the payment that depends on it; the unrelated expense stays out
+    const lines = within(dialog).getAllByRole('listitem').map((li) => li.textContent ?? '')
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toContain('Tagihan sewa Rp 300.000')
+    expect(lines[0]).toContain('INV-202612-0003')
+    expect(lines[1]).toContain('Pembayaran sewa Rp 100.000')
+    expect(within(dialog).queryByText(/Lampu/)).toBeNull()
+    expect(within(dialog).getByText(/ikut dibuang/)).toBeTruthy()
+
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Batal' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(await outbox.entries()).toHaveLength(3)
+
+    fireEvent.click(within(row(/^1\. Tagihan sewa/)).getByRole('button', { name: 'Buang' }))
+    const again = await screen.findByRole('dialog')
+    fireEvent.click(within(again).getByRole('button', { name: 'Buang' }))
+    await waitFor(async () => expect((await outbox.entries()).map((e) => e.table)).toEqual(['expenses']))
+    // the rows those records made are gone from the device; the unrelated expense is still queued, and goes out
+    expect(await repo.get('invoices', invoice.id)).toBeNull()
+    await waitFor(async () => expect(await outbox.entries()).toEqual([]))
+    expect((await server.list('expenses')).map((e) => e.amount).sort((a, b) => a - b)).toEqual([7_000, 25_000])
+    expect(await server.list('payments')).toHaveLength(0)
+    expect((await server.list('invoices')).some((i) => i.id === invoice.id)).toBe(false)
+    stop()
+  })
+
+  it('Mode Demo: nothing to send, and the queue is never touched', async () => {
+    ctx.isLocalMode = true
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <ToastProvider>
+          <MemoryRouter>
+            <OutboxPage />
+          </MemoryRouter>
+        </ToastProvider>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByText('Tidak tersedia di Mode Demo')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Sinkronkan sekarang' })).toBeNull()
+  })
+})

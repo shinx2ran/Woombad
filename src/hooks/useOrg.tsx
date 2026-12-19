@@ -5,6 +5,7 @@ import { getRepo, bindOrg, LocalRepo, NotMemberError, OfflineRepo, type OrgRepo 
 import { isFetchFailure } from '../lib/networkError'
 import { adoptUser, cacheMembership, deviceGeneration, forgetMembership, readCachedMembership } from '../lib/offline/userData'
 import { startMirrorRefresh } from '../lib/offline/refresh'
+import { startSyncSession } from '../lib/offline/syncSession'
 import { JoinOrganization } from '../features/auth/JoinOrganization'
 import { clearPendingCode, readPendingEntry } from '../features/auth/pendingCode'
 import { useToast } from '../components/ui'
@@ -154,6 +155,18 @@ export function OrgProvider({ children, fallback }: { children: ReactNode; fallb
     if (!(base instanceof OfflineRepo)) return
     return startMirrorRefresh(() => base.refreshAll(orgId))
   }, [orgId])
+
+  // The sender of the offline queue (SPEC 7.35, phase 2), Mode Online only: it delivers the records made without a
+  // connection, and once the queue is empty every query is read again. Stopped when the user or the organisation changes.
+  useEffect(() => {
+    if (!orgId || !userId) return
+    const base = getRepo()
+    if (!(base instanceof OfflineRepo)) return
+    return startSyncSession(base, orgId, {
+      invalidateAll: () => void queryClient.invalidateQueries(),
+      notify: (message, kind, durationMs) => toast.toast(message, kind, durationMs ? { durationMs } : undefined),
+    })
+  }, [orgId, userId, queryClient, toast])
 
   // An invitation link opened by a member: the join screen never shows, so drop the code here.
   const isMember = membership.isSuccess

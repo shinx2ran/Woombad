@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { LogOut, Info, KeyRound } from 'lucide-react'
 import { Button, Card, CardBody, CardHeader } from '../../components/ui'
+import { useConfirmSignOut } from '../../hooks/useConfirmSignOut'
 
 export const APP_VERSION = 'v0.3'
 
@@ -15,6 +16,8 @@ export function AboutCard({ onSignOut, email, repoMode }: { onSignOut: () => Pro
     await onSignOut()
     navigate('/login', { replace: true })
   }
+  // unsent offline records (Mode Online): ask before they are wiped from this device
+  const ask = useConfirmSignOut(repoMode === 'supabase', signOut)
   return (
     <Card>
       <CardHeader title="Tentang" action={<Info className="h-5 w-5 text-slate-400" />} />
@@ -34,11 +37,12 @@ export function AboutCard({ onSignOut, email, repoMode }: { onSignOut: () => Pro
               Ganti kata sandi
             </Link>
           )}
-          <Button variant="outline" icon={<LogOut className="h-4 w-4" />} onClick={signOut} loading={signingOut}>
+          <Button variant="outline" icon={<LogOut className="h-4 w-4" />} onClick={() => void ask.request()} loading={signingOut}>
             Keluar
           </Button>
         </div>
       </CardBody>
+      {ask.dialog}
     </Card>
   )
 }

@@ -9,6 +9,7 @@ import { isValidNik } from '../../domain/ktp'
 import { newId } from '../../lib/ids'
 import { normalizePhone } from '../../lib/format'
 import { DocumentScanner } from '../scanner/DocumentScanner'
+import { photoFailureDetail } from '../../lib/offline/requireOnline'
 import {
   applyScanPrefill,
   findFormTenantMatches,
@@ -194,7 +195,7 @@ export function TenantFormModal({
         } catch (err) {
           if (path && saved.ktp_image_path !== path) await repo.removeFile('ktp', path).catch(() => undefined)
           path = null
-          toast.error(`Data penyewa tersimpan, tetapi foto dokumen gagal diunggah: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}`)
+          toast.error(`Data penyewa tersimpan, tetapi foto dokumen gagal diunggah: ${photoFailureDetail(err)}`)
         }
         if (path && oldPath && oldPath !== path) {
           await repo.removeFile('ktp', oldPath).catch(() => toast.error('Foto dokumen lama gagal dihapus dari penyimpanan.'))

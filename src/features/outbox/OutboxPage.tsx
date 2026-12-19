@@ -1,0 +1,249 @@
+import { useState, useSyncExternalStore } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, CloudUpload, RefreshCw, RotateCcw, Trash2, X } from 'lucide-react'
+import { Badge, Button, Card, CardBody, ConfirmDialog, EmptyState, PageHeader, useToast } from '../../components/ui'
+import { useServerStatus } from '../../components/serverStatus'
+import { useOnline } from '../../hooks/useOnline'
+import { useSyncState } from '../../hooks/useOfflineQueue'
+import { useOrg } from '../../hooks/useOrg'
+import { formatDateTime } from '../../lib/format'
+import { getOutbox, type OutboxEntry } from '../../lib/offline/outbox'
+import { dismissRenumbered, syncNow } from '../../lib/offline/sync'
+import type { Invoice, Lease, Room, Tenant } from '../../types/db'
+import { describeOutboxEntry, EMPTY_NAMES, referencedIds, type OutboxNames } from './describe'
+
+export const OFFLINE_SYNC_NOTE = 'Sedang offline. Tombol ini aktif lagi saat internet tersambung; catatan terkirim otomatis begitu online.'
+
+/** "Belum terkirim": every record made without a connection that the server has not taken yet, in the order it is sent. */
+export function OutboxPage() {
+  const { isLocalMode } = useOrg()
+  if (isLocalMode) {
+    return (
+      <>
+        <PageHeader title="Belum terkirim" />
+        <EmptyState title="Tidak tersedia di Mode Demo" description="Mode Demo menyimpan data di perangkat ini, jadi tidak ada yang perlu dikirim." />
+      </>
+    )
+  }
+  return <OutboxList />
+}
+
+async function lookup<T>(read: () => Promise<T | null>): Promise<T | null> {
+  try {
+    return await read()
+  } catch {
+    return null
+  }
+}
+
+/** The people, rooms and invoices the queued records point at, read from the device's copy (pending ones included). */
+function useNames(entries: readonly OutboxEntry[]) {
+  const { repo, org } = useOrg()
+  const signature = entries.map((e) => e.id).join(',')
+  return useQuery<OutboxNames>({
+    queryKey: ['org', org.id, 'outbox-names', signature],
+    enabled: entries.length > 0,
+    staleTime: 0,
+    queryFn: async () => {
+      const ids = referencedIds(entries)
+      const [leases, invoices, tenants0, rooms0] = await Promise.all([
+        Promise.all(ids.leases.map((id) => lookup(() => repo.get('leases', id)))),
+        Promise.all(ids.invoices.map((id) => lookup(() => repo.get('invoices', id)))),
+        Promise.all(ids.tenants.map((id) => lookup(() => repo.get('tenants', id)))),
+        Promise.all(ids.rooms.map((id) => lookup(() => repo.get('rooms', id)))),
+      ])
+      const have = <T extends { id: string }>(rows: (T | null)[]) => new Map(rows.filter((r): r is T => r !== null).map((r) => [r.id, r]))
+      const leaseMap = have<Lease>(leases)
+      const tenantMap = have<Tenant>(tenants0)
+      const roomMap = have<Room>(rooms0)
+      // the tenant and room of a lease that was only found through a payment or an invoice
+      const more = await Promise.all([
+        ...[...leaseMap.values()].filter((l) => !tenantMap.has(l.tenant_id)).map((l) => lookup(() => repo.get('tenants', l.tenant_id))),
+      ])
+      for (const t of more) if (t) tenantMap.set(t.id, t)
+      const moreRooms = await Promise.all([...leaseMap.values()].filter((l) => !roomMap.has(l.room_id)).map((l) => lookup(() => repo.get('rooms', l.room_id))))
+      for (const r of moreRooms) if (r) roomMap.set(r.id, r)
+      return { leases: leaseMap, invoices: have<Invoice>(invoices), tenants: tenantMap, rooms: roomMap }
+    },
+  })
+}
+
+function OutboxList() {
+  const toast = useToast()
+  const qc = useQueryClient()
+  const online = useOnline()
+  const server = useServerStatus()
+  const offline = !online || server === 'unreachable'
+  const outbox = getOutbox()
+  const snapshot = useSyncExternalStore(outbox.subscribe, outbox.getSnapshot, outbox.getSnapshot)
+  const sync = useSyncState(true)
+  const names = useNames(snapshot.entries)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  // the entry whose discard is being confirmed, and everything that goes with it
+  const [discarding, setDiscarding] = useState<{ entry: OutboxEntry; cascade: OutboxEntry[] } | null>(null)
+  const [discardBusy, setDiscardBusy] = useState(false)
+
+  const textOf = (entry: OutboxEntry) => describeOutboxEntry(entry, names.data ?? EMPTY_NAMES)
+  const oneLine = (entry: OutboxEntry) => {
+    const text = textOf(entry)
+    return text.details.length > 0 ? `${text.title} (${text.details.join(' · ')})` : text.title
+  }
+
+  const runSync = async () => {
+    const result = await syncNow()
+    if (result.outcome === 'offline') toast.error('Server belum terjangkau. Dicoba lagi otomatis.')
+    else if (result.outcome === 'held') toast.error('Pengiriman berhenti: ada catatan yang ditahan.')
+    else if (result.outcome === 'idle') toast.toast('Tidak ada catatan yang perlu dikirim.')
+    // 'done' says so itself (sync session), 'busy' means another tab is sending
+  }
+
+  const retry = async (entry: OutboxEntry) => {
+    setBusyId(entry.id)
+    try {
+      await outbox.retry(entry.id)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mengirim ulang.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const askDiscard = async (entry: OutboxEntry) => {
+    setBusyId(entry.id)
+    try {
+      setDiscarding({ entry, cascade: await outbox.previewDiscard(entry.id) })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memeriksa catatan.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const confirmDiscard = async () => {
+    if (!discarding) return
+    setDiscardBusy(true)
+    try {
+      const gone = await outbox.discard(discarding.entry.id)
+      toast.success(gone.length > 1 ? `${gone.length} catatan dibuang.` : 'Catatan dibuang.')
+      // the rows those records made are gone from the copy: every screen reads again
+      void qc.invalidateQueries()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal membuang catatan.')
+    } finally {
+      setDiscardBusy(false)
+      setDiscarding(null)
+    }
+  }
+
+  const subtitle = snapshot.total === 0 ? 'Semua catatan sudah terkirim.' : `${snapshot.pending} menunggu · ${snapshot.held} ditahan`
+
+  return (
+    <>
+      <PageHeader
+        title="Belum terkirim"
+        subtitle={subtitle}
+        actions={
+          <Button icon={<RefreshCw className="h-4 w-4" />} onClick={() => void runSync()} loading={sync.running} disabled={offline}>
+            Sinkronkan sekarang
+          </Button>
+        }
+      />
+      {offline && <p className="mb-3 text-sm text-amber-800">{OFFLINE_SYNC_NOTE}</p>}
+
+      {sync.renumbered.length > 0 && (
+        <div role="status" className="mb-4 flex items-start gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-900">
+          <p className="min-w-0 flex-1">
+            Nomor tagihan diubah karena sudah dipakai di perangkat lain: {sync.renumbered.map((r) => `${r.from} → ${r.to}`).join(', ')}.
+          </p>
+          <button type="button" onClick={() => dismissRenumbered()} className="shrink-0 rounded p-0.5 hover:bg-sky-100" aria-label="Tutup pemberitahuan">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {snapshot.total === 0 ? (
+        <EmptyState
+          icon={<CloudUpload className="h-10 w-10" />}
+          title="Tidak ada catatan yang belum terkirim"
+          description="Catatan yang dibuat saat offline muncul di sini sampai terkirim ke server."
+        />
+      ) : (
+        <div className="space-y-2">
+          {snapshot.held > 0 && (
+            <p className="flex items-start gap-2 text-sm text-slate-700">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-orange-600" aria-hidden />
+              Pengiriman berhenti di catatan yang ditahan; catatan sesudahnya menunggu keputusan Anda.
+            </p>
+          )}
+          <ol className="space-y-2">
+            {snapshot.entries.map((entry, index) => {
+              const text = textOf(entry)
+              const held = entry.state === 'held'
+              return (
+                <li key={entry.id}>
+                  <Card className={held ? 'border-orange-300' : undefined}>
+                    <CardBody className="space-y-2">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-slate-900">
+                            {index + 1}. {text.title}
+                          </p>
+                          {text.details.length > 0 && <p className="text-xs text-slate-600">{text.details.join(' · ')}</p>}
+                          <p className="text-xs text-slate-400">Dicatat {formatDateTime(entry.createdAt)}</p>
+                        </div>
+                        <Badge tone={held ? 'warning' : 'info'}>{held ? 'Ditahan' : 'Menunggu'}</Badge>
+                      </div>
+                      {held && (
+                        <>
+                          <p className="rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-900">{entry.holdReason ?? 'Ditolak server.'}</p>
+                          <div className="flex flex-wrap gap-2">
+                            <Button size="sm" variant="secondary" icon={<RotateCcw className="h-4 w-4" />} onClick={() => void retry(entry)} loading={busyId === entry.id}>
+                              Kirim ulang
+                            </Button>
+                            <Button size="sm" variant="outline" icon={<Trash2 className="h-4 w-4" />} onClick={() => void askDiscard(entry)} disabled={busyId === entry.id}>
+                              Buang
+                            </Button>
+                          </div>
+                        </>
+                      )}
+                    </CardBody>
+                  </Card>
+                </li>
+              )
+            })}
+          </ol>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={discarding !== null}
+        onClose={() => (discardBusy ? undefined : setDiscarding(null))}
+        onConfirm={() => void confirmDiscard()}
+        loading={discardBusy}
+        title="Buang catatan ini?"
+        confirmLabel="Buang"
+        cancelLabel="Batal"
+        message={
+          discarding && (
+            <div className="space-y-2">
+              <p>Catatan ini tidak akan dikirim ke server dan hilang dari perangkat ini:</p>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>{oneLine(discarding.entry)}</li>
+              </ul>
+              {discarding.cascade.length > 1 && (
+                <>
+                  <p>Catatan sesudahnya yang bergantung padanya ikut dibuang:</p>
+                  <ul className="list-disc space-y-1 pl-5">
+                    {discarding.cascade.slice(1).map((entry) => (
+                      <li key={entry.id}>{oneLine(entry)}</li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
+          )
+        }
+      />
+    </>
+  )
+}

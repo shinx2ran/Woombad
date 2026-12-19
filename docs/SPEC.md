@@ -1689,13 +1689,11 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 
 ### 7.35 Bekerja sementara tanpa internet (19 Des 2026)
 - **Permintaan pemilik**: aplikasi tetap bisa dipakai saat internet putus, lalu menyinkronkan sendiri saat online
-  kembali. Rencana lengkap dan keputusan pemilik ada di `docs/PLAN.md`. Dikerjakan dalam tiga tahap; **bagian ini
-  hanya tahap 1 (melihat data saat offline)**.
-- **Tahap 2 (direncanakan, belum ada)**: mencatat pembayaran, pengeluaran dan check-in saat offline lewat antrean
-  tulis, sinkron otomatis saat online, layar "Belum terkirim" untuk catatan yang ditolak server. Sampai tahap itu
-  dikerjakan, **menyimpan saat offline tetap ditolak** dengan pesan "Tidak dapat terhubung ke server. Periksa koneksi
-  internet." seperti sebelumnya.
-- **Hanya Mode Online.** Mode Demo tidak berubah (datanya memang di perangkat).
+  kembali. Rencana lengkap dan keputusan pemilik ada di `docs/PLAN.md`. Dikerjakan dalam tiga tahap: **tahap 1 =
+  melihat data saat offline (7.35.1 sampai 7.35.3)**, **tahap 2 = mencatat hal rutin saat offline lewat antrean tulis
+  (7.35.4)**, tahap 3 (pengerasan: foto yang diambil offline, batas umur salinan) menunggu pemakaian tahap 2.
+- **Hanya Mode Online.** Mode Demo tidak berubah (datanya memang di perangkat): antrean tidak pernah dibuat atau
+  dijalankan, dan tidak ada tampilan baru yang muncul di Mode Demo.
 
 #### 7.35.1 Cermin data di perangkat
 - Aplikasi menyimpan salinan data terakhir yang dibaca di IndexedDB (`woombad-offline`, tanpa pustaka baru): per
@@ -1729,8 +1727,8 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   validasi), jawaban diambil dari salinan dengan aturan saringan, urutan dan `limit` yang sama seperti Mode Demo
   (`applyListOptions`). Tabel yang belum pernah terisi oleh daftar menghasilkan galat jaringan yang asli. Galat izin
   atau validasi tidak pernah dijawab dari salinan: yang dihitung galat jaringan hanya galat yang pesannya memang
-  berbunyi gagal mengambil (`isFetchFailure`), bukan sekadar karena peramban melapor offline. Tulis, RPC dan file diteruskan ke server tanpa diubah; tautan foto
-  (`getFileUrl`) tetap butuh internet.
+  berbunyi gagal mengambil (`isFetchFailure`), bukan sekadar karena peramban melapor offline. Tulis, RPC dan file:
+  lihat 7.35.4 (tahap 2); tautan foto (`getFileUrl`) tetap butuh internet.
 - Penyimpanan yang rusak atau tidak tersedia tidak pernah merusak bacaan online (jatuh ke memori, galatnya diabaikan).
   Membuka IndexedDB yang tidak menjawab dibatasi sekitar 2 detik, lalu jatuh ke memori; `adoptUser` dan pembacaan
   keanggotaan di jalur start tidak menunggu salinan lebih dari 2,5 detik.
@@ -1754,8 +1752,76 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 
 #### 7.35.3 Tampilan
 - **Pita offline** di atas halaman (di bawah bilah atas), muncul bila peramban offline atau permintaan terakhir ke
-  server tidak dijawab: "Offline. Menampilkan data terakhir (disinkronkan {tanggal jam}). Perubahan belum bisa
-  disimpan sampai online." Bila belum pernah ada penyegaran penuh: "Offline. Data belum pernah disimpan di perangkat
-  ini." Hilang sendiri saat permintaan berhasil lagi. Tidak pernah muncul di Mode Demo.
+  server tidak dijawab: "Offline. Menampilkan data terakhir (disinkronkan {tanggal jam}). Pembayaran, pengeluaran,
+  dan penghuni baru tetap bisa dicatat; terkirim otomatis saat online." (tahap 1 berbunyi "Perubahan belum bisa
+  disimpan sampai online."). Bila belum pernah ada penyegaran penuh: "Offline. Data belum pernah disimpan di perangkat
+  ini." Hilang sendiri saat permintaan berhasil lagi. Tidak pernah muncul di Mode Demo. Baris catatan belum terkirim:
+  7.35.4.
 - Uji: `offlineRepo.test.ts`, `offline/refresh.test.ts`, `offline/userData.test.ts`, `offline/kvStore.test.ts`,
   `auth/offlineSession.test.ts`, `OfflineBanner.test.tsx`, `useOrg.test.tsx`.
+
+#### 7.35.4 Mencatat saat offline: antrean tulis (tahap 2, 19 Des 2026)
+- **Boleh saat offline** (daftar izin per tindakan): catat pembayaran sewa (penuh, sebagian, kelebihan sebagai Pemasukan
+  Lain, dari uang jaminan yang dipegang) dan uang jaminan; tagihan berikutnya / perpanjang (tanpa "Jadikan jenis/harga
+  tetap"); biaya tambahan (bayar sekarang atau nanti); Check-in cepat; Sewa baru (wizard) dan check-in dari Rencana;
+  penghuni baru dan ubah penghuni; pengeluaran baru dan ubah (termasuk bagi rata dan hasil pindai di perangkat); daftar
+  tunggu tambah, ubah, Batal / Aktifkan lagi.
+- **Tetap butuh online** (ditolak di baris pertama, sebelum ada yang dibaca atau disimpan, dengan "Tindakan ini butuh
+  koneksi internet."): semua hapus (termasuk daftar tunggu dan undangan) dan Urungkan; batalkan tagihan (void), ubah
+  angka tagihan, bayar dengan diskon (mengubah total tagihan), ubah atau hapus pembayaran; check-out, batal sewa,
+  pindah kamar, ubah tanggal mulai, Rencana keluar, no. kendaraan dan catatan sewa sesudah check-in, add-on sewa,
+  "Jadikan jenis/harga tetap"; kos, kamar, add-on katalog, harga, data historis; anggota, undangan, organisasi,
+  pengaturan scan; impor data; semua unggah dan hapus foto. Aturan dasarnya **tolak bila tidak disebut di atas**:
+  `requireOnline(repo)` (`lib/offline/requireOnline.ts`) dipanggil sebagai baris pertama setiap tindakan itu (aksi di
+  `useLeaseActions`, `useRencanaActions`, kartu Pengaturan, `useInsert/useUpdate/useRemove` untuk tabel di luar
+  daftar), jadi tindakan bertahap tidak pernah berhenti separuh jalan. Penolakan juga berlaku bila permintaan terakhir ke
+  server tidak dijawab (`serverStatus`), karena tulisan pertama yang gagal diambil akan masuk antrean sedangkan langkah
+  berikutnya yang ditolak tidak. Selain itu `OfflineRepo` sendiri menolak tulisan yang tidak boleh diantrekan
+  (`OfflineRefusedError`, `reason` 'offline' atau 'outbox').
+- **Antrean (outbox)**: disimpan di IndexedDB (kunci `outbox:v1` di salinan), satu langkah dengan baris hasilnya.
+  `insert`/`insertMany`/`update` yang diizinkan dicatat berurutan lalu diterapkan ke salinan dengan aturan Mode Demo
+  (`LocalRepo`: bentrok kamar, bentuk tagihan); id baris dibuat di perangkat sebelum kirim pertama, jadi kiriman yang
+  jawabannya hilang dikenali dari id-nya. Status tagihan setelah pembayaran dihitung di salinan saja (di server oleh
+  pemicu database), jadi tagihan yang dibayar offline langsung tampil Lunas / Sebagian dan **tidak** ada update status
+  yang ikut dikirim. Selama antrean belum kosong, semua tulisan yang diizinkan masuk antrean (urutan dijaga, juga saat
+  online), tulisan lain ditolak dengan "Selesaikan dulu catatan yang belum terkirim (menu Belum terkirim).", dan setiap
+  bacaan (online maupun offline) menampilkan catatan yang belum terkirim di atas data server.
+- **Kirim** (`offline/sync.ts`): saat aplikasi dibuka, peramban kembali online, sesudah mencatat, tiap 30 detik selama
+  ada catatan, dan tombol "Sinkronkan sekarang"; satu putaran sekaligus (kunci antar tab bila ada), satu catatan per
+  kali, berurutan. Insert yang idnya sudah ada di server = sudah terkirim (dibaca balik). Nomor tagihan yang sudah dipakai
+  = nomor berikutnya bulan itu dipakai otomatis (paling banyak 3 kali) dan dicatat lama → baru. Update membawa
+  `updated_at` asal: bila baris di server sudah berubah dan isinya berbeda, ditahan ("Data ini sudah diubah dari perangkat
+  lain."), bila sudah hilang ditahan. Gangguan jaringan = berhenti diam-diam dan dicoba lagi. Penolakan lain (izin,
+  validasi) = catatan itu **ditahan** dengan alasan dari server dan antrean berhenti di sana (urutan dijaga); tidak ada yang
+  menimpa data server diam-diam dan tidak ada yang hilang diam-diam. Setelah antrean kosong, salinan dibaca penuh dari
+  server dan **semua query** dibaca ulang, sehingga layar menampilkan data server. Toast "Semua catatan offline sudah
+  terkirim."; bila ada nomor tagihan yang berubah, toast kedua menyebut lama → baru (dan layar Belum terkirim
+  menyimpannya sampai ditutup).
+- **Tampilan**: pita (7.35.3) menambah baris "N catatan belum terkirim" (online maupun offline) dengan tautan Lihat, dan
+  baris peringatan "N catatan ditahan: perlu keputusan Anda". Layar **Belum terkirim** (`/belum-terkirim`; menu samping dan
+  ikon di bilah atas hanya muncul bila ada catatan; di Pengaturan selalu ada kartunya) mendaftar tiap catatan berurutan:
+  kata benda tabel, jumlah (Rp), tanggal, dan nama penyewa / kamar / nomor tagihan dari salinan; status Menunggu atau
+  Ditahan + alasan. Untuk catatan ditahan: **Kirim ulang** (kembali Menunggu) dan **Buang**; Buang selalu minta konfirmasi
+  yang menyebut catatan itu **dan** catatan sesudahnya yang bergantung padanya (tagihan yang dibuang membuang
+  pembayarannya), lalu baris yang dibuatnya hilang dari salinan dan status tagihan dihitung ulang dari pembayaran yang
+  tersisa. "Sinkronkan sekarang" nonaktif saat offline dengan penjelasannya. Mode Demo: tidak ada.
+- **Keluar**: bila ada catatan belum terkirim, setiap tombol Keluar (bilah samping dan atas, Pengaturan, layar gabung,
+  layar galat) bertanya dulu: "Ada N catatan yang belum terkirim. Keluar akan menghapusnya dari perangkat ini." dengan
+  Batal / "Keluar dan hapus". Tanpa catatan: seperti sebelumnya. Sesi yang berakhir sendiri (token ditolak server) tidak
+  menghapus antrean; antrean dilanjutkan saat akun yang sama masuk lagi, akun lain mengosongkannya.
+- **Foto**: tidak ikut antrean. Unggah foto KTP / struk saat offline ditolak, dan alur yang sudah menyimpan datanya
+  (check-in, penghuni, pengeluaran) tetap berhasil dengan peringatan "… foto … gagal diunggah: tidak ada koneksi
+  internet. Tambahkan fotonya nanti saat online".
+- **Batas yang diketahui**: waktu catat di server (`created_at`, riwayat perubahan) adalah waktu kirim, bukan waktu
+  ketuk (tanggal bayar tetap yang diisi). Pemicu pembayaran di server menggeser `updated_at` tagihan, jadi ubahan tagihan
+  lain yang diantrekan sesudah pembayaran itu ditahan sebagai bentrok (aman, tetapi bisa palsu). Teks catatan kelebihan
+  bayar memuat nomor tagihan lama bila nomornya berubah. Tulisan yang berjalan saat Keluar dijawab "Data di perangkat ini
+  baru saja dikosongkan". Sesi yang kedaluwarsa tidak diperiksa sebelum kirim: catatan yang ditolak karena itu ditahan
+  dengan pesan izin dan bisa Kirim ulang setelah masuk lagi. Antrean tab lain dibaca tiap 30 detik. Satu orang di dua
+  perangkat: catatan perangkat lain baru terlihat setelah dikirim.
+- Uji: `offline/outbox.test.ts`, `offline/offlineWrite.test.ts`, `offline/sync.test.ts`, `offline/syncSession.test.ts`,
+  `offline/requireOnline.test.ts`, `repo/offlineRepo.test.ts`, `features/leases/offlineActions.test.tsx` (pembayaran penuh /
+  sebagian / jaminan / kelebihan, jawaban hilang, dan tindakan yang ditolak tanpa mengantre apa pun),
+  `features/outbox/OutboxPage.test.tsx`, `features/outbox/describe.test.ts`, `app/OfflineBanner.test.tsx`,
+  `app/AppShell.signout.test.tsx`, `components/SignOutDialog.test.tsx`, `components/ErrorScreen.unsent.test.tsx`,
+  `settings/AboutCard.test.tsx`, `auth/JoinOrganization.signout.test.tsx`, `hooks/useOrg.sync.test.tsx`.

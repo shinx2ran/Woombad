@@ -31,6 +31,7 @@ import { PlateInput } from './PlateInput'
 import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
 import { PAY_MODE_LABEL, scannedExtraFields, validatePayment, type PayMode } from './newLeaseUtils'
+import { photoFailureDetail } from '../../lib/offline/requireOnline'
 
 interface DraftAddon {
   key: string
@@ -312,7 +313,7 @@ export function NewLeasePage() {
             const path = await repo.uploadFile('ktp', `${createdTenant.id}.jpg`, scanImage, 'image/jpeg')
             if (path) await repo.update('tenants', createdTenant.id, { ktp_image_path: path })
           } catch (err) {
-            toast.error(`Foto dokumen gagal diunggah: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Sewa tetap disimpan.`)
+            toast.error(`Foto dokumen gagal diunggah: ${photoFailureDetail(err)}. Sewa tetap disimpan.`)
           }
         }
       }

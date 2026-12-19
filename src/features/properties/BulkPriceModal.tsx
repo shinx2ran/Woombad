@@ -4,6 +4,7 @@ import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
 import type { Room, Update } from '../../types/db'
 import { sortRoomsNatural, zeroToNull } from './roomUtils'
+import { requireOnline } from '../../lib/offline/requireOnline'
 
 type PriceKey = 'price_monthly' | 'price_weekly' | 'price_daily'
 
@@ -50,6 +51,7 @@ export function BulkPriceModal({
     setError(null)
     setSaving(true)
     try {
+      await requireOnline(repo)
       await Promise.all(rooms.map((r) => repo.update('rooms', r.id, patch)))
       await invalidate('rooms')
       toast.success(`Harga ${rooms.length} kamar diperbarui.`)

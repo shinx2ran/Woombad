@@ -1,13 +1,15 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router'
 import { clsx } from 'clsx'
-import { LayoutDashboard, DoorOpen, Users, ReceiptText, Wallet, BarChart3, Settings, LogOut, FlaskConical, Sparkles } from 'lucide-react'
-import { ConfirmDialog } from '../components/ui'
+import { LayoutDashboard, DoorOpen, Users, ReceiptText, Wallet, BarChart3, Settings, LogOut, FlaskConical, Sparkles, CloudUpload } from 'lucide-react'
+import { SignOutDialog } from '../components/SignOutDialog'
+import { useUnsentCount } from '../hooks/useOfflineQueue'
 import { useAuth } from '../hooks/useAuth'
 import { useOrg } from '../hooks/useOrg'
 import { PropertySwitcher } from './PropertySwitcher'
 import { BackupReminderBanner } from './BackupReminderBanner'
 import { OfflineBanner } from './OfflineBanner'
+import { OUTBOX_PATH } from '../features/outbox/path'
 import { appUpdater } from './appUpdate'
 import { forgetOtherPages } from './dirtyState'
 import { reportRenderedLocation } from './pageTransitions'
@@ -56,6 +58,7 @@ export function AppShell() {
   const mobileItems = items.filter((i) => MOBILE_NAV.includes(i.to))
 
   // Both log-out buttons only ask first: a tap next to the Pengaturan gear must not end the session by accident.
+  const unsent = useUnsentCount(!isLocalMode)
   const [confirmSignOut, setConfirmSignOut] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const signOut = async () => {
@@ -99,6 +102,22 @@ export function AppShell() {
               {item.label}
             </NavLink>
           ))}
+          {/* only while records made offline wait; Pengaturan always has the entry (SPEC 7.35) */}
+          {unsent > 0 && (
+            <NavLink
+              to={OUTBOX_PATH}
+              className={({ isActive }) =>
+                clsx(
+                  'flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',
+                  isActive ? 'bg-brand-50 text-brand-800' : 'text-slate-700 hover:bg-slate-100',
+                )
+              }
+            >
+              <CloudUpload className="h-4.5 w-4.5" />
+              Belum terkirim
+              <span className="ml-auto rounded-full bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">{unsent}</span>
+            </NavLink>
+          )}
         </nav>
         <div className="border-t border-slate-100 px-4 py-3">
           <p className="truncate text-xs text-slate-500">{session?.user.email}</p>
@@ -119,6 +138,16 @@ export function AppShell() {
             {/* min-w-0: a long kos name is cut short instead of pushing the logout button off the screen */}
             <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
               <PropertySwitcher />
+              {unsent > 0 && (
+                <NavLink
+                  to={OUTBOX_PATH}
+                  aria-label={`Belum terkirim (${unsent})`}
+                  className={({ isActive }) => clsx('relative rounded-lg p-2 hover:bg-slate-100 md:hidden', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600')}
+                >
+                  <CloudUpload className="h-5 w-5" />
+                  <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[10px] font-semibold leading-4 text-white">{unsent}</span>
+                </NavLink>
+              )}
               {/* the bottom tabs hold five entries only: Pengaturan (anggota, undangan, data) lives up here on phones */}
               <NavLink
                 to="/pengaturan"
@@ -167,17 +196,7 @@ export function AppShell() {
         </nav>
       </div>
 
-      <ConfirmDialog
-        open={confirmSignOut}
-        onClose={() => setConfirmSignOut(false)}
-        onConfirm={signOut}
-        loading={signingOut}
-        title="Keluar dari akun?"
-        message="Anda perlu masuk lagi untuk membuka aplikasi."
-        confirmLabel="Keluar"
-        cancelLabel="Batal"
-        danger={false}
-      />
+      <SignOutDialog open={confirmSignOut} unsent={unsent} onClose={() => setConfirmSignOut(false)} onConfirm={signOut} loading={signingOut} />
     </div>
   )
 }

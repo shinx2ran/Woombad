@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query'
 import type { OrgInsert, OrgTableName, Row, Update } from '../types/db'
 import type { ListOptions } from '../lib/repo'
+import { requireOnline } from '../lib/offline/requireOnline'
 import { useOrg } from './useOrg'
 
 /**
@@ -41,11 +42,21 @@ export function useInvalidate() {
     Promise.all(tables.map((t) => qc.invalidateQueries({ queryKey: tableKey(org.id, t) })))
 }
 
+/**
+ * The generic insert/update hooks serve forms of both kinds. Only these tables take part in the offline queue (the
+ * routine records, SPEC 7.35); a write to any other table (kos, kamar, add-on, data historis) is refused first thing
+ * while there is no connection or records wait. Delete (`useRemove`) is always online-only.
+ */
+const QUEUED_OFFLINE: ReadonlySet<OrgTableName> = new Set<OrgTableName>(['tenants'])
+
 export function useInsert<T extends OrgTableName>(table: T, alsoInvalidate: OrgTableName[] = []) {
   const { repo } = useOrg()
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: (row: OrgInsert<T>) => repo.insert(table, row),
+    mutationFn: async (row: OrgInsert<T>) => {
+      if (!QUEUED_OFFLINE.has(table)) await requireOnline(repo)
+      return repo.insert(table, row)
+    },
     onSuccess: () => invalidate(table, ...alsoInvalidate),
   })
 }
@@ -54,7 +65,10 @@ export function useUpdate<T extends OrgTableName>(table: T, alsoInvalidate: OrgT
   const { repo } = useOrg()
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: Update<T> }) => repo.update(table, id, patch),
+    mutationFn: async ({ id, patch }: { id: string; patch: Update<T> }) => {
+      if (!QUEUED_OFFLINE.has(table)) await requireOnline(repo)
+      return repo.update(table, id, patch)
+    },
     onSuccess: () => invalidate(table, ...alsoInvalidate),
   })
 }
@@ -63,7 +77,10 @@ export function useRemove<T extends OrgTableName>(table: T, alsoInvalidate: OrgT
   const { repo } = useOrg()
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: (id: string) => repo.remove(table, id),
+    mutationFn: async (id: string) => {
+      await requireOnline(repo)
+      return repo.remove(table, id)
+    },
     // also after a refusal: the row may already be gone on another device
     onSettled: () => invalidate(table, ...alsoInvalidate),
   })

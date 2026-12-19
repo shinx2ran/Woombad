@@ -10,6 +10,7 @@ import { DEFAULT_MONTHLY_CREDIT_USD, DEFAULT_RENEWAL_DAY, costMicros, creditCycl
 import type { ScanOutcome, ScanUsage } from '../../types/db'
 import { FORMER_MEMBER_ACTOR, actorLabel, memberEmails } from './audit/auditSummary'
 import { isMissingTableError } from './data/orgData'
+import { requireOnline } from '../../lib/offline/requireOnline'
 
 // ---------------------------------------------------------------- Kredit Claude (SPEC 7.17, owner/admin)
 
@@ -91,6 +92,7 @@ export function ScanCreditCard({ isLocalMode }: { isLocalMode: boolean }) {
       const patch: { claude_credit_monthly_usd?: number; claude_credit_renewal_day?: number } = {}
       if (credit !== Math.round(savedCredit)) patch.claude_credit_monthly_usd = credit
       if (day !== savedDay) patch.claude_credit_renewal_day = day
+      await requireOnline(repo)
       await repo.raw.update('organizations', org.id, patch)
       await qc.invalidateQueries({ queryKey: ['membership'] })
       setDraft(null)

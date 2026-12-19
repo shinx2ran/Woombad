@@ -10,6 +10,7 @@ import { useMemo } from 'react'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
 import { todayISO } from '../../lib/format'
+import { requireOnline } from '../../lib/offline/requireOnline'
 import { LEASE_OVERLAP_MESSAGE } from '../../lib/repo/types'
 import type { Invoice, Lease, Payment, PaymentMethod, PeriodType, Room, Tenant, WaitlistEntry } from '../../types/db'
 import { QuickCheckInError, saveStayBooking } from '../quick/quickCheckIn'
@@ -180,6 +181,7 @@ export function useRencanaActions() {
 
     /** Owner/admin only (RLS online); staff cancel instead. */
     async function removeEntry(entry: WaitlistEntry): Promise<void> {
+      await requireOnline(repo)
       if (!isAdmin) throw new Error(WAITLIST_DELETE_STAFF_MESSAGE)
       try {
         await repo.remove('waitlist', entry.id)

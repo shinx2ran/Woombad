@@ -8,6 +8,7 @@ import { MEMBER_ROLE_LABEL } from '../../types/db'
 import { InviteModal } from './members/InviteModal'
 import { MemberList } from './members/MemberList'
 import { PendingInvitations } from './members/PendingInvitations'
+import { requireOnline } from '../../lib/offline/requireOnline'
 
 // ---------------------------------------------------------------- Members
 
@@ -53,6 +54,7 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
             myRole={myRole}
             currentUserId={currentUserId}
             onChangeRole={async (member, role) => {
+              await requireOnline(repo)
               await repo.setMemberRole(member.user_id, role)
               toast.success(`Peran ${member.email ?? 'anggota'} sekarang ${MEMBER_ROLE_LABEL[role]}.`)
               await invalidate('organization_members')
@@ -60,6 +62,7 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
               if (member.user_id === currentUserId) await qc.invalidateQueries({ queryKey: ['membership'] })
             }}
             onRemove={async (member) => {
+              await requireOnline(repo)
               await repo.removeMember(member.user_id)
               toast.success('Anggota dihapus.')
               await invalidate('organization_members')
@@ -72,6 +75,7 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
             invitations={invitations.data ?? []}
             onCancel={async (inv) => {
               try {
+                await requireOnline(repo)
                 await repo.remove('invitations', inv.id)
               } finally {
                 // refresh even when it was already used or cancelled on another device
@@ -89,6 +93,7 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
           orgName={org.name}
           isLocalMode={isLocalMode}
           onCreate={async (role, label) => {
+            await requireOnline(repo)
             const created = await repo.createInvitation(role, label)
             void invalidate('invitations')
             return created

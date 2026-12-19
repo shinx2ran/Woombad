@@ -53,6 +53,7 @@ import {
 import { validatePaymentEdit, type PaymentEditContext, type PaymentEditPatch } from './paymentEdit'
 import { REDATE_INACTIVE_MESSAGE, REDATE_STAFF_MESSAGE, planLeaseRedate, redateDataChanged, redateNoteLine, type LeaseRedatePlan } from './redate'
 import { CHARGE_SHAPE_MESSAGE, StaleWriteError } from '../../lib/repo/types'
+import { requireOnline } from '../../lib/offline/requireOnline'
 
 export type { PartialDecision } from './leaseUtils'
 
@@ -315,6 +316,11 @@ export function useLeaseActions() {
     }
 
     async function issueInvoice(input: IssueInvoiceInput): Promise<Invoice> {
+      // A type or price switch made permanent writes lease terms, which stay online-only: the whole action waits for the
+      // connection, so no invoice is queued without the lease change that goes with it. A plain extension may be queued.
+      if (input.makePermanent && ((input.periodType ?? input.lease.period_type) !== input.lease.period_type || (input.pricePerPeriod ?? input.lease.price_per_period) !== input.lease.price_per_period)) {
+        await requireOnline(repo)
+      }
       if (input.makePermanent && !canEditLeaseTerms) {
         const type = input.periodType ?? input.lease.period_type
         const price = input.pricePerPeriod ?? input.lease.price_per_period
@@ -398,6 +404,8 @@ export function useLeaseActions() {
 
       const settling = input.amount < outstanding && !!input.settleWithDiscount
       if (settling && !canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
+      // A discount changes the invoice's total (a price change): online only, so it is never queued ahead of its payment.
+      if (settling) await requireOnline(repo)
       if (!settling && input.amount > outstanding && !input.excessAsOther) throw new Error(`Jumlah melebihi sisa tagihan (${formatRupiah(outstanding)}).`)
 
       // fresh rows, before any write (the discount below included)
@@ -575,6 +583,7 @@ export function useLeaseActions() {
       payments: Payment[],
       patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number },
     ): Promise<void> {
+      await requireOnline(repo)
       if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       const base = patch.base_amount ?? invoice.base_amount
       if (patch.extra_amount < 0 || patch.discount_amount < 0 || base < 0) throw new Error('Nilai tidak boleh negatif.')
@@ -614,6 +623,7 @@ export function useLeaseActions() {
     }
 
     async function voidInvoice(invoice: Invoice, lease: Lease, leaseInvoices: Invoice[], payments: Payment[]): Promise<void> {
+      await requireOnline(repo)
       if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       if (paidAmountFor(invoice.id, payments) > 0) throw new Error('Tagihan sudah memiliki pembayaran. Hapus pembayaran dulu atau kecilkan total lewat diskon.')
       await repo.update('invoices', invoice.id, { status: 'void' })
@@ -623,6 +633,7 @@ export function useLeaseActions() {
     }
 
     async function deleteInvoice(invoice: Invoice, lease: Lease, leaseInvoices: Invoice[], payments: Payment[]): Promise<void> {
+      await requireOnline(repo)
       if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       if (paidAmountFor(invoice.id, payments) > 0) throw new Error('Tagihan sudah memiliki pembayaran dan tidak dapat dihapus.')
       await removeRow('invoices', invoice.id)
@@ -632,6 +643,7 @@ export function useLeaseActions() {
 
     /** SPEC 7.5: correct a payment's amount, date, method or note (owner/admin); the invoice status follows. */
     async function updatePayment(payment: Payment, patch: PaymentEditPatch, ctx: PaymentEditContext): Promise<void> {
+      await requireOnline(repo)
       if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat mengubah pembayaran.')
       const error = validatePaymentEdit(payment, patch, ctx)
       if (error) throw new Error(error)
@@ -641,6 +653,7 @@ export function useLeaseActions() {
     }
 
     async function deletePayment(payment: Payment): Promise<void> {
+      await requireOnline(repo)
       if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat menghapus pembayaran.')
       await removeRow('payments', payment.id)
       if (payment.invoice_id) await syncInvoiceStatus(payment.invoice_id)
@@ -742,6 +755,7 @@ export function useLeaseActions() {
      * screens show an ended lease's checkout_date itself.
      */
     async function checkout(input: CheckoutInput): Promise<void> {
+      await requireOnline(repo)
       const { lease, checkoutDate, invoices, payments, settlement, partialDecisions } = input
       if (!checkoutDate) throw new Error('Tanggal checkout wajib diisi.')
       if (checkoutDate < lease.start_date) throw new Error('Tanggal checkout tidak boleh sebelum tanggal mulai sewa.')
@@ -771,6 +785,7 @@ export function useLeaseActions() {
 
     /** SPEC 2b.4: void unpaid invoices, close partial ones per decision, settle the deposit, status cancelled. */
     async function cancelLease(input: CancelInput): Promise<void> {
+      await requireOnline(repo)
       const { lease, invoices, payments, partialDecisions, settlement, dateISO } = input
       if (!dateISO) throw new Error('Tanggal pembatalan wajib diisi.')
       const live = invoices.filter((inv) => inv.lease_id === lease.id && inv.status !== 'void')
@@ -809,6 +824,7 @@ export function useLeaseActions() {
       dateISO: string,
       opts: { checkoutFollows?: boolean } = {},
     ): Promise<void> {
+      await requireOnline(repo)
       const priceChanged = newPrice !== null && newPrice !== lease.price_per_period
       if (priceChanged && !canEditLeaseTerms) throw new Error(STAFF_TERMS_ERROR)
       // the dialog's check (moveRoomAvailability) again on fresh rows: another phone may have booked or filled the room
@@ -843,17 +859,20 @@ export function useLeaseActions() {
     }
 
     async function addAddon(lease: Lease, name: string, amount: number, billing: AddonBilling): Promise<void> {
+      await requireOnline(repo)
       if (!name.trim()) throw new Error('Nama add-on wajib diisi.')
       await repo.insert('lease_addons', { lease_id: lease.id, name: name.trim(), amount, billing })
       await invalidate('lease_addons')
     }
 
     async function removeAddon(addon: LeaseAddon): Promise<void> {
+      await requireOnline(repo)
       await removeRow('lease_addons', addon.id)
       await invalidate('lease_addons')
     }
 
     async function updateLeaseNotes(lease: Lease, notes: string | null): Promise<void> {
+      await requireOnline(repo)
       await repo.update('leases', lease.id, { notes })
       await invalidate('leases')
     }
@@ -864,6 +883,7 @@ export function useLeaseActions() {
      * lease is read fresh first: one checked out or cancelled on another device meanwhile keeps its plate as history.
      */
     async function setVehiclePlate(lease: Lease, plate: string | null): Promise<Lease> {
+      await requireOnline(repo)
       try {
         const fresh = await repo.get('leases', lease.id)
         if (!fresh) throw new Error('Sewa tidak ditemukan.')
@@ -885,6 +905,7 @@ export function useLeaseActions() {
      * neither LocalRepo nor the database guard watch this column.
      */
     async function setPlannedCheckout(lease: Lease, checkoutDay: string | null): Promise<Lease> {
+      await requireOnline(repo)
       try {
         const fresh = await repo.get('leases', lease.id)
         if (!fresh) throw new Error('Sewa tidak ditemukan.')
@@ -919,6 +940,7 @@ export function useLeaseActions() {
      * changed in between. Payments, amounts, numbers and statuses are never touched.
      */
     async function redateLease(input: RedateLeaseActionInput): Promise<LeaseRedatePlan> {
+      await requireOnline(repo)
       if (!canEditLeaseTerms) throw new Error(REDATE_STAFF_MESSAGE)
       if (input.lease.status !== 'active') throw new Error(REDATE_INACTIVE_MESSAGE)
       try {

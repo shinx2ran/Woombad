@@ -8,6 +8,8 @@ import { AuthLayout } from './LoginPage'
 import { formatCodeInput, isCompleteCode } from './codeInput'
 import { errorMessage, isNetworkError } from './networkError'
 import { clearPendingCode, readPendingEntry, savePendingCode } from './pendingCode'
+import { useConfirmSignOut } from '../../hooks/useConfirmSignOut'
+import { isSupabaseConfigured } from '../../lib/supabase'
 
 /**
  * Shown by OrgProvider when the signed-in account is not a member of any organisation yet.
@@ -26,6 +28,8 @@ export function JoinOrganization({ onJoined }: { onJoined: () => void }) {
   const [joined, setJoined] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const autoSubmitted = useRef(false)
+  // records made offline by this account are wiped with the sign-out: ask first when there are any
+  const signOutAsk = useConfirmSignOut(isSupabaseConfigured, () => auth.signOut())
 
   // State is only set after the request settles, so this is safe to start from an effect.
   const join = useCallback(
@@ -115,12 +119,13 @@ export function JoinOrganization({ onJoined }: { onJoined: () => void }) {
         </Button>
         <button
           type="button"
-          onClick={() => auth.signOut()}
+          onClick={() => void signOutAsk.request()}
           className="mx-auto flex items-center gap-1.5 text-sm text-slate-600 hover:text-red-700"
         >
           <LogOut className="h-4 w-4" /> Bukan akun Anda? Keluar
         </button>
       </form>
+      {signOutAsk.dialog}
     </AuthLayout>
   )
 }
