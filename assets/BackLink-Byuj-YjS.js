@@ -1,0 +1,1 @@
+import{Bt as e,gt as t,ot as n}from"./useTable-BIFquqj6.js";import{va as r}from"./index-CNCbrX15.js";var i=e();function a({to:e,className:a,children:o}){let s=t();return(0,i.jsx)(n,{to:e,className:a,onClick:t=>{t.button!==0||t.metaKey||t.ctrlKey||t.shiftKey||t.altKey||r()===e&&(t.preventDefault(),s(-1))},children:o})}export{a as t};
