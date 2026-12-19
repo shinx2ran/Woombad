@@ -1,6 +1,7 @@
 import type { Insert, Row, TableName, Update } from '../../types/db'
 import { KTP_SCAN_ENGINES, TABLE_NAMES } from '../../types/db'
 import { newId } from '../ids'
+import { applyListOptions } from './listOptions'
 import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
   CODE_ALPHABET,
@@ -95,14 +96,6 @@ function saveDb(db: Db) {
 
 const rec = (r: unknown) => r as Record<string, unknown>
 
-function compare(a: unknown, b: unknown): number {
-  if (a == null && b == null) return 0
-  if (a == null) return 1
-  if (b == null) return -1
-  if (typeof a === 'number' && typeof b === 'number') return a - b
-  return String(a).localeCompare(String(b))
-}
-
 /**
  * Browser-only persistence (localStorage). Used for "Mode Demo" when Supabase is not configured,
  * and for unit tests. Data never leaves the device.
@@ -137,33 +130,7 @@ export class LocalRepo implements Repo {
   }
 
   async list<T extends TableName>(table: T, opts: ListOptions<Row<T>> = {}): Promise<Row<T>[]> {
-    let rows = this.db[table] as Row<T>[]
-    const where = opts.where ?? {}
-    rows = rows.filter((r) => {
-      for (const [col, val] of Object.entries(where)) {
-        if (val === undefined) continue
-        const actual = rec(r)[col]
-        if (Array.isArray(val)) {
-          if (!(val as unknown[]).includes(actual)) return false
-        } else if (actual !== val) return false
-      }
-      for (const [col, val] of Object.entries(opts.gte ?? {})) {
-        if (val == null) continue
-        if (compare(rec(r)[col], val) < 0) return false
-      }
-      for (const [col, val] of Object.entries(opts.lte ?? {})) {
-        if (val == null) continue
-        if (compare(rec(r)[col], val) > 0) return false
-      }
-      return true
-    })
-    const order = opts.orderBy ?? { column: 'created_at', ascending: false }
-    rows = [...rows].sort((a, b) => {
-      const c = compare(rec(a)[order.column], rec(b)[order.column])
-      return order.ascending === false ? -c : c
-    })
-    if (opts.limit) rows = rows.slice(0, opts.limit)
-    return rows.map((r) => ({ ...r }))
+    return applyListOptions(this.db[table] as Row<T>[], opts)
   }
 
   async get<T extends TableName>(table: T, id: string): Promise<Row<T> | null> {

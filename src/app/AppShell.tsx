@@ -7,6 +7,7 @@ import { useAuth } from '../hooks/useAuth'
 import { useOrg } from '../hooks/useOrg'
 import { PropertySwitcher } from './PropertySwitcher'
 import { BackupReminderBanner } from './BackupReminderBanner'
+import { OfflineBanner } from './OfflineBanner'
 import { appUpdater } from './appUpdate'
 import { forgetOtherPages } from './dirtyState'
 import { reportRenderedLocation } from './pageTransitions'
@@ -143,6 +144,7 @@ export function AppShell() {
 
         <main className="flex-1 px-4 py-4 pb-24 md:px-6 md:py-6 md:pb-8">
           <div className="mx-auto w-full max-w-6xl">
+            <OfflineBanner />
             <BackupReminderBanner />
             <Outlet />
           </div>

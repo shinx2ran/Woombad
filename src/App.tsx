@@ -7,8 +7,9 @@ import { router } from './app/routes'
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    // 'always': without a connection requests fail at once with the network message instead of pausing silently
-    // and replaying on reconnect (a save tapped twice offline would then create the row twice)
+    // 'always': without a connection requests fail at once instead of pausing silently and replaying on reconnect
+    // (a save tapped twice offline would then create the row twice). Reads are answered from the copy on the device
+    // (OfflineRepo, SPEC 7.35); saving still fails with the network message.
     queries: {
       staleTime: 30_000,
       retry: 1,

@@ -7,6 +7,7 @@ import { ToastProvider } from '../components/ui'
 import { setRepoForTests, type Repo } from '../lib/repo'
 import type { MemberRole } from '../types/db'
 import { readPendingCode, savePendingCode } from '../features/auth/pendingCode'
+import { MemoryKvStore, getKvStore, setKvStoreForTests } from '../lib/offline/kvStore'
 
 vi.mock('./useAuth', () => ({
   useAuth: () => ({ auth: { signOut: vi.fn() }, session: { user: { id: 'u1', email: 'istri@contoh.id' } }, loading: false }),
@@ -67,9 +68,14 @@ function setup(repo: ReturnType<typeof fakeRepo>) {
 }
 
 describe('OrgProvider', () => {
-  beforeEach(() => vi.useFakeTimers({ toFake: ['Date'] }))
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    // each test starts with an empty offline copy (SPEC 7.35)
+    setKvStoreForTests(new MemoryKvStore())
+  })
   afterEach(() => {
     cleanup()
+    setKvStoreForTests(null)
     vi.useRealTimers()
     localStorage.clear()
     setRepoForTests(null)
@@ -123,6 +129,9 @@ describe('OrgProvider', () => {
     const client = setup(repo)
     await screen.findByText('Peran: admin')
 
+    // Since SPEC 7.35 a network failure is answered from the membership kept on the device (next test). This one
+    // checks the error path itself, for a device that holds nothing.
+    await getKvStore().clear()
     state.failMembership = new Error('Tidak dapat terhubung ke server. Periksa koneksi internet.')
     await act(async () => {
       await client.refetchQueries({ queryKey: ['membership'] })
@@ -132,6 +141,30 @@ describe('OrgProvider', () => {
     expect(client.getQueryState(['membership', 'u1'])?.status).toBe('error')
     expect(screen.getByText('Peran: admin')).toBeTruthy()
     expect(screen.queryByText('Terjadi kesalahan')).toBeNull()
+  })
+
+  it('opens with the membership kept on the device when the server cannot be reached', async () => {
+    const state: { role: MemberRole; failMembership?: Error } = { role: 'admin' }
+    const repo = fakeRepo(state)
+    const client = setup(repo)
+    await screen.findByText('Peran: admin')
+
+    state.failMembership = new Error('TypeError: Failed to fetch')
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['membership'] })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(repo.ensureMembership).toHaveBeenCalledTimes(2)
+    expect(client.getQueryState(['membership', 'u1'])?.status).toBe('success')
+    expect(screen.getByText('Peran: admin')).toBeTruthy()
+
+    // a refusal that is not a network failure is never answered from the copy
+    state.failMembership = new Error('Anda tidak memiliki izin untuk tindakan ini.')
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ['membership'] })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(client.getQueryState(['membership', 'u1'])?.status).toBe('error')
   })
 
   it('drops an invitation code opened by someone who is already a member, and says so', async () => {

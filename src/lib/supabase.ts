@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { clearOfflineData } from './offline/userData'
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim()
 const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim()
@@ -103,4 +104,6 @@ export async function signOutThisDevice(sb?: Pick<SupabaseClient, 'auth'>): Prom
   } catch {
     /* storage blocked: nothing stored either */
   }
+  // the copy of the data on this device goes with the session (SPEC 7.35)
+  await clearOfflineData()
 }

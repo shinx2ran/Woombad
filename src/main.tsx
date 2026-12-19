@@ -4,7 +4,6 @@ import { registerSW } from 'virtual:pwa-register'
 import './index.css'
 import App from './App.tsx'
 import { AppErrorBoundary, DeviceDataGate } from './components/ErrorBoundary'
-import { isSupabaseConfigured } from './lib/supabase'
 import { requestPersistentStorage } from './features/settings/data/backupReminder'
 import { appUpdater, watchForUpdates } from './app/appUpdate'
 import { UpdateBanner } from './app/UpdateBanner'
@@ -23,8 +22,9 @@ const updateSW = registerSW({
   },
 })
 
-// Mode Demo keeps everything in this browser: ask it not to evict the data when storage runs low.
-if (!isSupabaseConfigured) void requestPersistentStorage()
+// Mode Demo keeps everything in this browser, Mode Online keeps a copy of the data for offline use (SPEC 7.35): ask the
+// browser not to evict it when storage runs low.
+void requestPersistentStorage()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

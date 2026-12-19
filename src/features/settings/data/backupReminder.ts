@@ -1,4 +1,4 @@
-/** Backup reminder state (per device, localStorage) and the Mode Demo persistent-storage request. */
+/** Backup reminder state (per device, localStorage) and the persistent-storage request (Mode Demo data, Mode Online offline copy). */
 import { useSyncExternalStore } from 'react'
 import { isSupabaseConfigured } from '../../../lib/supabase'
 
@@ -85,7 +85,8 @@ export function useLastBackupAt(): string | null {
 let persistRequest: Promise<boolean> | null = null
 
 /**
- * Ask the browser not to evict Mode Demo data under storage pressure (Safari/Chrome may otherwise clear it).
+ * Ask the browser not to evict this site's data under storage pressure (Safari/Chrome may otherwise clear it): the
+ * Mode Demo data, or Mode Online's offline copy.
  * Runs once per app start; failures and unsupported browsers are ignored.
  */
 export function requestPersistentStorage(): Promise<boolean> {
