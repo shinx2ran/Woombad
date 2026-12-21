@@ -31,6 +31,7 @@ import { PlateInput } from './PlateInput'
 import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
 import { PAY_MODE_LABEL, scannedExtraFields, validatePayment, type PayMode } from './newLeaseUtils'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { photoFailureDetail } from '../../lib/offline/requireOnline'
 
 interface DraftAddon {
@@ -291,7 +292,7 @@ export function NewLeasePage() {
   }
 
   // ---------- save ----------
-  const save = async () => {
+  const saveSteps = async () => {
     setTouched(true)
     if (hasErrors || !periodPreview || !room) {
       toast.error('Lengkapi data yang ditandai merah.')
@@ -392,6 +393,9 @@ export function NewLeasePage() {
       setSaving(false)
     }
   }
+
+  // tenant, lease, add-ons, invoice and payments are one tap: one offline action, so a discard takes them together
+  const save = () => runAsOfflineAction('Sewa baru', saveSteps)
 
   if (data.isPending) return <LoadingState />
   if (data.error) return <ErrorState error={data.error} />

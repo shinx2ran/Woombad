@@ -144,6 +144,24 @@ describe('recordRentPayment offline', () => {
     expect(await server.get('invoices', 'I1')).toMatchObject({ status: 'paid' })
   })
 
+  it('the rent and its excess are ONE action: discarding the held rent payment takes the excess row with it, other records stay', async () => {
+    const { actions, read, outbox } = await setup()
+    setOnline(false)
+    const before = await read()
+    await actions.recordRentPayment({
+      invoice: before.invoice, lease: before.lease, payments: before.payments, amount: 1_200_000, method: 'cash', paidAt: '2026-12-19', notes: null, excessAsOther: true,
+    })
+    await actions.recordDeposit(before.lease, 100_000, 'cash', '2026-12-19', null)
+    const queued = await outbox.entries()
+    expect(queued.map((e) => e.actionLabel)).toEqual(['Pembayaran sewa', 'Pembayaran sewa', 'Uang jaminan'])
+    expect(queued[0].actionId).toBe(queued[1].actionId)
+    expect(queued[2].actionId).not.toBe(queued[0].actionId)
+    const gone = await outbox.discard(queued[0].id)
+    expect(gone.map((e) => e.id)).toEqual([queued[0].id, queued[1].id])
+    expect((await outbox.entries()).map((e) => e.actionLabel)).toEqual(['Uang jaminan'])
+    expect((await read()).invoice.status).toBe('unpaid')
+  })
+
   it('pays from the deposit held, counting a deposit that is still queued, and refuses more than is held', async () => {
     const { actions, read, server, sync, outbox } = await setup()
     setOnline(false)

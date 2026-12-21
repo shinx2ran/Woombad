@@ -8,6 +8,7 @@ import { deriveInvoiceStatus, paidAmountFor } from '../../domain/billing'
 import { emptyLocalDb, LocalRepo, type LocalDb } from '../repo/localRepo'
 import { OfflineRepo } from '../repo/offlineRepo'
 import type { Repo } from '../repo/types'
+import type { LockRunner, OutboxSignal } from './crossTab'
 import { MemoryKvStore } from './kvStore'
 import { Mirror } from './mirror'
 import { Outbox } from './outbox'
@@ -166,13 +167,45 @@ export function fakeLocks(): LockManagerLike {
   }
 }
 
+/** The store lock of several tabs in one process: one holder at a time, in the order asked (what navigator.locks gives). */
+export function fakeStoreLock(): LockRunner {
+  let tail: Promise<unknown> = Promise.resolve()
+  return (work) => {
+    const run = tail.then(work, work)
+    tail = run.catch(() => undefined)
+    return run
+  }
+}
+
+/** BroadcastChannel of one process: every signal made here hears the others (not itself). */
+export function fakeSignalHub(): () => OutboxSignal {
+  const members = new Set<{ listener: (() => void) | null }>()
+  return () => {
+    const me: { listener: (() => void) | null } = { listener: null }
+    members.add(me)
+    return {
+      notify: () => {
+        for (const other of members) if (other !== me) other.listener?.()
+      },
+      subscribe: (listener) => {
+        me.listener = listener
+        return () => {
+          me.listener = null
+        }
+      },
+    }
+  }
+}
+
 /** A device: its copy (mirror + outbox), the app's repo on top of a fake server, and the sender. */
-export async function makeDevice(options: { server?: FakeServer; mirror?: Mirror; store?: MemoryKvStore; locks?: LockManagerLike | null } = {}) {
+export async function makeDevice(
+  options: { server?: FakeServer; mirror?: Mirror; store?: MemoryKvStore; locks?: LockManagerLike | null; storeLock?: LockRunner; signal?: OutboxSignal } = {},
+) {
   const server = options.server ?? new FakeServer(seedDb())
   const { remote, ctl } = flaky(server)
   const store = options.store ?? new MemoryKvStore()
-  const mirror = options.mirror ?? new Mirror(store, () => new Date(NOW))
-  const outbox = new Outbox(mirror)
+  const mirror = options.mirror ?? new Mirror(store, () => new Date(NOW), options.storeLock)
+  const outbox = new Outbox(mirror, { signal: options.signal ?? null })
   const repo = new OfflineRepo(remote, mirror, outbox)
   const sync = new OutboxSync({ remote, mirror, outbox, orgId: ORG, locks: options.locks === undefined ? null : options.locks })
   await mirror.refreshAll(ORG, remote)

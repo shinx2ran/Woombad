@@ -12,12 +12,14 @@
  * defaults of Mode Demo apply (double booking, invoice shape, lease checks, column defaults, updated_at). A guard
  * error is thrown to the caller and nothing is queued. The entry and the resulting row are stored in ONE step of the
  * mirror's queue (Outbox.mutate). A payment insert also works out the invoice's status in the copy only: the database
- * trigger does it on the server, so no entry is queued for it.
+ * trigger does it on the server, so no entry is queued for it. Every entry carries the action it was queued in
+ * (actionGroup.ts); an update carries only the fields that really change the row, and the row as it was before.
  */
 import type { Insert, Row, TableName, Update } from '../../types/db'
 import { TABLE_NAMES } from '../../types/db'
 import { deriveInvoiceStatus } from '../../domain/billing'
 import { newId } from '../ids'
+import { currentAction } from './actionGroup'
 import { emptyLocalDb, LocalRepo, tableHasUpdatedAt, type LocalDb } from '../repo/localRepo'
 import { UPDATE_DENIED_MESSAGE } from '../repo/types'
 import { type Outbox, type OutboxEntry, reapplyTable } from './outbox'
@@ -83,6 +85,8 @@ async function loadDb(step: MirrorStep): Promise<LocalDb> {
   return db
 }
 
+const sameValue = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+
 function asMap(rows: readonly Record<string, unknown>[]): Record<string, Record<string, unknown>> {
   return Object.fromEntries(rows.map((r) => [String(r.id), r]))
 }
@@ -119,6 +123,7 @@ export async function queueInsert<T extends TableName>(outbox: Outbox, table: T,
     const local = new LocalRepo(db, { persist: false })
     const made = (await local.insertMany(table, sent as unknown as Insert<T>[])).map((r) => asServerRow(table, rec(r)))
     const now = new Date().toISOString()
+    const action = currentAction()
     for (const row of made) {
       const entry: OutboxEntry = {
         id: newId(),
@@ -133,6 +138,8 @@ export async function queueInsert<T extends TableName>(outbox: Outbox, table: T,
         shown: row,
         patch: null,
         baseUpdatedAt: null,
+        actionId: action?.id ?? null,
+        actionLabel: action?.label ?? null,
         state: 'pending',
         holdReason: null,
         attempts: 0,
@@ -154,11 +161,13 @@ export const DEVICE_CLEARED_MESSAGE = 'Data di perangkat ini baru saja dikosongk
 
 /**
  * Applies one update to the device's copy and queues it, with the row's updated_at as its base (see OutboxEntry).
- * A patch that only repeats a derived invoice status goes to the copy alone. Throws what LocalRepo throws.
+ * A patch that only repeats a derived invoice status goes to the copy alone; a patch that changes nothing queues nothing
+ * and returns the current row. Throws what LocalRepo throws.
  */
 export async function queueUpdate<T extends TableName>(outbox: Outbox, table: T, id: string, patch: Update<T>, orgId: string | undefined, generation: number): Promise<Row<T>> {
   const clean = definedPatch(rec(patch))
   const mirrorOnly = isDerivedStatusPatch(table, clean)
+  let unchanged = false
   const updated = await outbox.mutate(async ({ state, step, save }) => {
     const db = await loadDb(step)
     const before = (db[table] as unknown as Record<string, unknown>[]).find((r) => r.id === id && (!orgId || r.org_id === orgId))
@@ -170,12 +179,19 @@ export async function queueUpdate<T extends TableName>(outbox: Outbox, table: T,
       await reapplyTable(table, step, state.entries)
       return next
     }
+    // queue the minimal patch: a field the user left as it was is no change (and no reason for a conflict later)
+    const changed = Object.fromEntries(Object.entries(clean).filter(([key, value]) => !sameValue(before[key], value)))
+    if (Object.keys(changed).length === 0) {
+      unchanged = true
+      return before
+    }
     const local = new LocalRepo(db, { persist: false })
-    const next = rec(await local.update(table, id, clean as Update<T>, orgId))
+    const next = rec(await local.update(table, id, changed as Update<T>, orgId))
     // what the server's version was when this was queued: the last queued entry of the row knows it (the copy's
     // updated_at is then a local stamp); a row made by a pending insert has none
     const last = [...state.entries].reverse().find((e) => e.table === table && e.rowId === id)
     const base = !tableHasUpdatedAt(table) ? null : last ? (last.kind === 'insert' ? null : last.baseUpdatedAt) : typeof before.updated_at === 'string' ? before.updated_at : null
+    const action = currentAction()
     state.entries.push({
       id: newId(),
       seq: state.nextSeq++,
@@ -187,8 +203,11 @@ export async function queueUpdate<T extends TableName>(outbox: Outbox, table: T,
       orgId: orgId ?? (typeof before.org_id === 'string' ? before.org_id : null),
       row: null,
       shown: null,
-      patch: clean,
+      patch: changed,
+      before,
       baseUpdatedAt: base,
+      actionId: action?.id ?? null,
+      actionLabel: action?.label ?? null,
       state: 'pending',
       holdReason: null,
       attempts: 0,
@@ -199,6 +218,6 @@ export async function queueUpdate<T extends TableName>(outbox: Outbox, table: T,
     return next
   }, generation)
   if (!updated) throw new Error(DEVICE_CLEARED_MESSAGE)
-  if (!mirrorOnly) outbox.notify('queued')
+  if (!mirrorOnly && !unchanged) outbox.notify('queued')
   return updated as unknown as Row<T>
 }

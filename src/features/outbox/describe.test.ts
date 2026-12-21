@@ -38,7 +38,18 @@ describe('describeOutboxEntry', () => {
     expect(describeOutboxEntry(entry({ table: 'leases', shown: { tenant_id: 'T1', room_id: 'R1', start_date: '2026-12-20' } }), names)).toEqual({ title: 'Sewa baru', details: ['Budi', 'Kamar A1', 'mulai 20 Des 2026'] })
     const ext = describeOutboxEntry(entry({ kind: 'update', table: 'leases', rowId: 'L1', patch: { end_date: '2027-01-30', deposit_amount: 500_000 } }), names)
     expect(ext.title).toBe('Ubah sewa')
-    expect(ext.details).toEqual(['Budi', 'Kamar A1', 'Mengubah tanggal akhir sampai 31 Jan 2027, uang jaminan Rp 500.000'])
+    expect(ext.details).toEqual(['Budi', 'Kamar A1', 'Mengubah tanggal selesai sampai 31 Jan 2027, deposit Rp 500.000'])
+  })
+
+  it('an update is described with Indonesian field names, and columns it has no word for are only counted', () => {
+    const text = (table: OutboxEntry['table'], patch: Record<string, unknown>) => describeOutboxEntry(entry({ kind: 'update', table, rowId: 'x', patch })).details.at(-1) ?? ''
+    expect(text('tenants', { full_name: 'Sari', phone: '0812', notes: 'baik' })).toBe('Mengubah nama, No. HP, catatan')
+    expect(text('expenses', { amount: 45_000, expense_date: '2026-12-01', description: 'Sapu' })).toBe('Mengubah jumlah Rp 45.000, tanggal, keterangan')
+    expect(text('tenants', { full_name: 'Sari', religion: 'x', marital_status: 'y', occupation_code: 'z' })).toBe('Mengubah nama, 3 kolom lain')
+    const only = text('tenants', { religion: 'x', marital_status: 'y' })
+    expect(only).toBe('Mengubah 2 kolom lain')
+    // never a raw column name
+    expect(text('leases', { end_date: '2027-01-30', some_new_column: 1 })).not.toMatch(/some_new_column|religion|marital_status/)
   })
 
   it('a charge is not an ordinary invoice, and an invoice shows its number', () => {

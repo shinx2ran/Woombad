@@ -10,10 +10,10 @@
  *                                        total }`, replaced (new object) only when something changed
  *   outbox.load()                       read the queue from the device once (call it when the app starts)
  *   outbox.retry(id)                    a held entry goes back to pending; the sender then tries it again
- *   outbox.previewDiscard(id)           dry run: the entries a discard would remove (the entry itself and everything
- *                                        that depends on it), for the confirm dialog
- *   outbox.discard(id)                  removes them, and removes the rows they created from the device copy;
- *                                        returns what was removed
+ *   outbox.previewDiscard(id)           dry run: the entries a discard would remove (the entry itself, the other entries
+ *                                        of its action and everything that depends on any of them), for the confirm dialog
+ *   outbox.discard(id)                  removes them, takes the rows they created out of the device copy and puts the
+ *                                        rows they changed back as they were; returns what was removed
  *   describeEntry(entry)                short Indonesian label, e.g. "Pembayaran Rp 500.000" (screen text)
  *   OfflineRefusedError, OFFLINE_REFUSED_MESSAGE, OUTBOX_BUSY_MESSAGE
  *                                       thrown by OfflineRepo for an action that cannot be queued (see below)
@@ -25,6 +25,7 @@ import { deriveInvoiceStatus, paidAmountFor } from '../../domain/billing'
 import { formatRupiah } from '../format'
 import { applyListOptions } from '../repo/listOptions'
 import type { ListOptions } from '../repo/types'
+import { broadcastSignal, type OutboxSignal } from './crossTab'
 import { getMirror, type Mirror, type MirrorStep } from './mirror'
 
 export const OUTBOX_KEY = 'outbox:v1'
@@ -68,8 +69,13 @@ export interface OutboxEntry {
   row: Record<string, unknown> | null
   /** insert: the complete row as shown on the device (defaults, timestamps; created_by null) */
   shown: Record<string, unknown> | null
-  /** update: the patch as sent */
+  /** update: the patch as sent (only the fields that really change the row) */
   patch: Record<string, unknown> | null
+  /** update: the whole row as the device showed it just before the patch, to put it back when the entry is discarded */
+  before?: Record<string, unknown> | null
+  /** the action (one tap of the user) that queued it, and its Indonesian label (see actionGroup.ts); null = alone */
+  actionId?: string | null
+  actionLabel?: string | null
   /**
    * update: the row's updated_at as last known from the server when this was queued (null: the row was created by a
    * pending entry, or the table has no updated_at). The sender compares it with the server's before sending.
@@ -98,6 +104,11 @@ const EMPTY_SNAPSHOT: OutboxSnapshot = { entries: [], pending: 0, held: 0, total
 
 export type OutboxEvent = 'queued' | 'retried' | 'discarded'
 
+export interface OutboxOptions {
+  /** tells the other tabs of this browser that the queue changed (default: none; the device's outbox uses BroadcastChannel) */
+  signal?: OutboxSignal | null
+}
+
 /** What a change of the queue may touch: the queue itself and, in the same step, the device's copy of the tables. */
 export interface OutboxContext {
   state: StoredOutbox
@@ -121,10 +132,14 @@ export class Outbox {
   /** bumped by every clear, so a read that started before it cannot bring the old queue back */
   private epoch = 0
   private readonly listeners = new Set<() => void>()
-  private readonly eventListeners = new Set<(event: OutboxEvent) => void>()
+  private readonly eventListeners = new Set<(event: OutboxEvent, discarded?: readonly OutboxEntry[]) => void>()
+  private readonly signal: OutboxSignal | null
 
-  constructor(mirror: Mirror = getMirror()) {
+  constructor(mirror: Mirror = getMirror(), options: OutboxOptions = {}) {
     this.mirror = mirror
+    this.signal = options.signal ?? null
+    // another tab queued, sent or discarded something: read the queue again so the counts here are right
+    this.signal?.subscribe(() => void this.reload().catch(() => undefined))
     // refreshes of the copy put the pending rows back on top (see reapplyTable)
     mirror.setReapplyHook((table, step) => reapplyTable(table, step))
     mirror.onClear(() => {
@@ -178,15 +193,15 @@ export class Outbox {
   }
 
   /** Called when something was queued, retried or discarded; the sender wakes up on it. */
-  onEvent(listener: (event: OutboxEvent) => void): () => void {
+  onEvent(listener: (event: OutboxEvent, discarded?: readonly OutboxEntry[]) => void): () => void {
     this.eventListeners.add(listener)
     return () => this.eventListeners.delete(listener)
   }
 
-  notify(event: OutboxEvent): void {
+  notify(event: OutboxEvent, discarded?: readonly OutboxEntry[]): void {
     for (const listener of [...this.eventListeners]) {
       try {
-        listener(event)
+        listener(event, discarded)
       } catch {
         /* a listener must not break the write */
       }
@@ -203,8 +218,10 @@ export class Outbox {
   // ----- changes (one step each) -----
 
   /**
-   * Internal. Runs `fn` as one step of the mirror's queue with the stored queue in hand and saves it afterwards. With
-   * `generation`, a step that finds the device cleared since returns undefined without running.
+   * Internal. Runs `fn` as one step of the mirror's queue with the stored queue in hand and saves it afterwards. The
+   * step holds the cross-tab lock (Mirror.enqueue) and reads the queue from the store INSIDE it, so another tab's
+   * entries are never overwritten and the next seq number comes from the queue as it is now. With `generation`, a step
+   * that finds the device cleared since returns undefined without running.
    */
   async mutate<T>(fn: (ctx: OutboxContext) => Promise<T>, generation?: number): Promise<T | undefined> {
     let committed: OutboxEntry[] | null = null
@@ -216,7 +233,10 @@ export class Outbox {
       committed = state.entries
       return value
     }, generation)
-    if (committed) this.setEntries(committed)
+    if (committed) {
+      this.setEntries(committed)
+      this.signal?.notify()
+    }
     return result
   }
 
@@ -233,15 +253,16 @@ export class Outbox {
     return found === true
   }
 
-  /** Dry run of discard: the entry and every later entry that depends on it, in sending order. */
+  /** Dry run of discard: the entry, the rest of its action and every later entry that depends on them, in sending order. */
   async previewDiscard(id: string): Promise<OutboxEntry[]> {
     return discardCascade(await this.entries(), id)
   }
 
   /**
-   * Removes the entry and what depends on it (discardCascade). The rows those inserts created leave the device copy
-   * at once and the invoice status is worked out again from the payments that remain; a discarded update leaves its
-   * values in the copy until the next refresh from the server (which the sender runs when the queue is empty).
+   * Removes the entry and what goes with it (discardCascade). The rows those inserts created leave the device copy at
+   * once and the invoice status is worked out again from the payments that remain; a row a discarded update changed is
+   * put back as it was before (the entry keeps that row), with the updates that stay applied on top again. The event
+   * carries the removed entries, so the sender can read the changed rows from the server again.
    */
   async discard(id: string): Promise<OutboxEntry[]> {
     const gone = await this.mutate(async ({ state, step, save }) => {
@@ -262,10 +283,23 @@ export class Outbox {
         const invoiceId = entry.table === 'payments' ? entry.shown?.invoice_id : null
         if (typeof invoiceId === 'string') invoiceIds.add(invoiceId)
       }
+      // the earliest discarded update of a row holds the row as it was before any of the discarded values
+      const restore = new Map<string, OutboxEntry>()
+      for (const entry of cascade) {
+        if (entry.kind === 'update' && entry.before && !restore.has(`${entry.table}:${entry.rowId}`)) restore.set(`${entry.table}:${entry.rowId}`, entry)
+      }
+      for (const entry of restore.values()) {
+        const rows = await step.rows(entry.table)
+        if (!rows[entry.rowId]) continue
+        rows[entry.rowId] = { ...entry.before }
+        await step.put(entry.table, rows)
+        touched.add(entry.table)
+      }
+      for (const table of touched) await reapplyTable(table, step, state.entries)
       await recalcInvoiceStatuses(step, state.entries, invoiceIds)
       return cascade
     })
-    if (gone && gone.length > 0) this.notify('discarded')
+    if (gone && gone.length > 0) this.notify('discarded', gone)
     return gone ?? []
   }
 
@@ -297,6 +331,29 @@ export class Outbox {
     return done === true
   }
 
+  /**
+   * The server's row of a table, read right after the sender delivered something that moved it (a payment makes the
+   * database trigger touch its invoice, so the invoice's updated_at is new): it replaces the local row (the pending
+   * patches go back on top) and its updated_at becomes the base of the later queued updates of that row, which would
+   * otherwise be held as a change from another device.
+   */
+  async adoptServerRow(table: TableName, serverRow: Record<string, unknown>, generation: number): Promise<void> {
+    const rowId = String(serverRow.id)
+    const base = typeof serverRow.updated_at === 'string' ? serverRow.updated_at : null
+    await this.mutate(async ({ state, step, save }) => {
+      if (base) {
+        for (const later of state.entries) {
+          if (later.kind === 'update' && later.table === table && later.rowId === rowId && later.baseUpdatedAt !== null) later.baseUpdatedAt = base
+        }
+      }
+      await save()
+      const rows = await step.rows(table)
+      rows[rowId] = serverRow
+      await step.put(table, rows, { confirmed: true })
+      await reapplyTable(table, step, state.entries)
+    }, generation)
+  }
+
   /** The server refused the entry: it stays queued, marked held with the reason, and blocks the ones after it. */
   async hold(entryId: string, reason: string, generation: number): Promise<void> {
     await this.mutate(async ({ state }) => {
@@ -308,23 +365,65 @@ export class Outbox {
     }, generation)
   }
 
-  /** An invoice number was taken: the entry, its local row and the copy get the new number. Returns the entry. */
+  /**
+   * An invoice number was taken: the entry, its local row and the copy get the new number, and so do the later queued
+   * entries (and their rows) that quote the old one in a text field, e.g. the "Kelebihan pembayaran INV-..." note of an
+   * excess payment. Returns the entry.
+   */
   async renumber(entryId: string, invoiceNumber: string, generation: number): Promise<OutboxEntry | null> {
     const updated = await this.mutate(async ({ state, step, save }) => {
       const entry = state.entries.find((e) => e.id === entryId)
       if (!entry || entry.table !== 'invoices' || !entry.row) return null
+      const old = typeof entry.row.invoice_number === 'string' ? entry.row.invoice_number : ''
       entry.row = { ...entry.row, invoice_number: invoiceNumber }
       if (entry.shown) entry.shown = { ...entry.shown, invoice_number: invoiceNumber }
+      const later = old && old !== invoiceNumber ? state.entries.filter((e) => e.seq > entry.seq) : []
+      for (const e of later) {
+        e.row = replaceInStrings(e.row, old, invoiceNumber)
+        e.shown = replaceInStrings(e.shown, old, invoiceNumber)
+        e.patch = replaceInStrings(e.patch, old, invoiceNumber)
+        if (e.before) e.before = replaceInStrings(e.before, old, invoiceNumber)
+      }
       await save()
       const rows = await step.rows('invoices')
       if (rows[entry.rowId]) {
         rows[entry.rowId] = { ...rows[entry.rowId], invoice_number: invoiceNumber }
         await step.put('invoices', rows)
       }
+      // the copy's rows of the later entries: only the fields the entry itself carries (text the server wrote stays)
+      const tables = new Set(later.map((e) => e.table))
+      for (const table of tables) {
+        const tableRows = await step.rows(table)
+        let changed = false
+        for (const e of later) {
+          const row = tableRows[e.rowId]
+          if (e.table !== table || !row) continue
+          const next = { ...row }
+          let hit = false
+          for (const key of Object.keys((e.kind === 'insert' ? e.shown : e.patch) ?? {})) {
+            const value = next[key]
+            if (typeof value === 'string' && value.includes(old)) {
+              next[key] = value.split(old).join(invoiceNumber)
+              hit = true
+            }
+          }
+          if (hit) {
+            tableRows[e.rowId] = next
+            changed = true
+          }
+        }
+        if (changed) await step.put(table, tableRows)
+      }
       return structuredClone(entry)
     }, generation)
     return updated ?? null
   }
+}
+
+/** The top-level text values of `source` with `from` replaced by `to` (null stays null). */
+function replaceInStrings(source: Record<string, unknown> | null, from: string, to: string): Record<string, unknown> | null {
+  if (!source) return source
+  return Object.fromEntries(Object.entries(source).map(([key, value]) => [key, typeof value === 'string' && value.includes(from) ? value.split(from).join(to) : value]))
 }
 
 async function readStored(step: MirrorStep): Promise<StoredOutbox | undefined> {
@@ -344,27 +443,43 @@ function referencedValues(entry: OutboxEntry): string[] {
     .map(([, value]) => value as string)
 }
 
+/** Whether `later` needs `gone` to exist: same row, the id of a discarded insert as a foreign key, or its invoice number quoted in a text. */
+function dependsOn(later: OutboxEntry, gone: OutboxEntry): boolean {
+  if (later.rowId === gone.rowId) return true
+  if (gone.kind !== 'insert') return false
+  const values = referencedValues(later)
+  if (values.includes(gone.rowId)) return true
+  // the excess payment of a paid invoice only quotes its number ("Kelebihan pembayaran INV-...")
+  const number = gone.table === 'invoices' ? (gone.row ?? gone.shown)?.invoice_number : null
+  return typeof number === 'string' && number !== '' && values.some((v) => v.includes(number))
+}
+
 /**
- * What discarding `id` takes with it: the entry itself and every LATER entry that refers to the same row, and, when an
- * entry removed this way is an insert, every later entry whose row or patch holds that new id as a value (a foreign
- * key: the payment of a discarded invoice, the invoice of a discarded lease, ...), repeated down the chain.
+ * What discarding `id` takes with it, in sending order: the entry itself; every other entry of the same ACTION (one tap
+ * of the user, see actionGroup.ts), earlier ones too; and every LATER entry that depends on anything already taken
+ * (dependsOn): an update of the same row, an entry that holds a taken insert's id as a foreign key (the payment of a
+ * discarded invoice, the invoice of a discarded lease) or, for a taken invoice insert, quotes its number in a text.
+ * Repeated until nothing more joins, so the whole action of a dependant goes too.
  */
 export function discardCascade(entries: readonly OutboxEntry[], id: string): OutboxEntry[] {
   const ordered = [...entries].sort(bySeq)
   const first = ordered.find((e) => e.id === id)
   if (!first) return []
-  const rowIds = new Set<string>([first.rowId])
-  const keyIds = new Set<string>(first.kind === 'insert' ? [first.rowId] : [])
-  const out: OutboxEntry[] = [first]
-  for (const entry of ordered) {
-    if (entry.seq <= first.seq) continue
-    const dependent = rowIds.has(entry.rowId) || referencedValues(entry).some((v) => keyIds.has(v))
-    if (!dependent) continue
-    out.push(entry)
-    rowIds.add(entry.rowId)
-    if (entry.kind === 'insert') keyIds.add(entry.rowId)
+  const taken = new Set<OutboxEntry>([first])
+  const todo: OutboxEntry[] = [first]
+  const take = (entry: OutboxEntry) => {
+    if (taken.has(entry)) return
+    taken.add(entry)
+    todo.push(entry)
   }
-  return out
+  while (todo.length > 0) {
+    const gone = todo.shift() as OutboxEntry
+    for (const entry of ordered) {
+      if (taken.has(entry)) continue
+      if ((gone.actionId && entry.actionId === gone.actionId) || (entry.seq > gone.seq && dependsOn(entry, gone))) take(entry)
+    }
+  }
+  return ordered.filter((e) => taken.has(e))
 }
 
 // ---------- applying the queue to rows ----------
@@ -517,7 +632,7 @@ let shared: Outbox | null = null
 export function getOutbox(): Outbox {
   const mirror = getMirror()
   if (!shared || shared.mirror !== mirror) {
-    shared = new Outbox(mirror)
+    shared = new Outbox(mirror, { signal: broadcastSignal() })
     void shared.load().catch(() => undefined)
   }
   return shared

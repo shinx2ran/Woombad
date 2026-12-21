@@ -26,25 +26,41 @@ export interface EntryText {
 
 const PAYMENT_NOUN: Record<PaymentKind, string> = { rent: 'Pembayaran sewa', deposit: 'Uang jaminan', other: 'Pemasukan lain' }
 
-/** Columns a queued update may carry, in words (the ones the queue accepts; anything else is shown by its column name). */
+/**
+ * Columns a queued update may carry, in the owner's words. A column that is not listed is never shown by its name: it
+ * is counted ("2 kolom lain").
+ */
 const COLUMN_LABEL: Record<string, string> = {
-  end_date: 'tanggal akhir',
-  deposit_amount: 'uang jaminan',
+  full_name: 'nama',
+  name: 'nama',
+  phone: 'No. HP',
   notes: 'catatan',
+  amount: 'jumlah',
+  expense_date: 'tanggal',
+  description: 'keterangan',
+  end_date: 'tanggal selesai',
+  deposit_amount: 'deposit',
   vehicle_plate: 'no. kendaraan',
   planned_checkout_date: 'rencana keluar',
   status: 'status',
-  amount: 'jumlah',
-  full_name: 'nama',
-  phone: 'telepon',
   total_amount: 'total',
   discount_amount: 'diskon',
   extra_amount: 'biaya lain',
-  expense_date: 'tanggal',
-  description: 'keterangan',
   category: 'kategori',
   vendor: 'penjual',
+  address: 'alamat',
+  occupation: 'pekerjaan',
+  gender: 'jenis kelamin',
+  birth_date: 'tanggal lahir',
+  birth_place: 'tempat lahir',
+  nik: 'NIK',
+  id_number: 'no. identitas',
+  emergency_contact_name: 'kontak darurat',
+  emergency_contact_phone: 'no. HP kontak darurat',
 }
+
+/** Columns whose number is a sum of money. */
+const MONEY_COLUMN: ReadonlySet<string> = new Set(['amount', 'deposit_amount', 'total_amount', 'discount_amount', 'extra_amount'])
 
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value : null)
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : Number(value ?? 0) || 0)
@@ -58,17 +74,22 @@ function leaseParty(leaseId: string | null, names: OutboxNames): string[] {
   return [tenant?.full_name, room ? `Kamar ${room.name}` : null].filter((x): x is string => Boolean(x))
 }
 
-/** "tanggal akhir sampai 31 Des 2026, uang jaminan Rp 500.000": what an update changes. */
+/** "tanggal selesai sampai 31 Des 2026, deposit Rp 500.000, 2 kolom lain": what an update changes. */
 function patchSummary(patch: Record<string, unknown>): string {
-  const parts = Object.entries(patch)
-    .filter(([key]) => key !== 'updated_at')
-    .map(([key, value]) => {
-      const label = COLUMN_LABEL[key] ?? key
-      if (key === 'end_date') return `${label} sampai ${formatCheckout(str(value))}`
-      if (key === 'status') return `${label} ${String(value)}`
-      if (typeof value === 'number') return `${label} ${formatRupiah(value)}`
-      return label
-    })
+  const parts: string[] = []
+  let others = 0
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'updated_at') continue
+    const label = COLUMN_LABEL[key]
+    if (!label) {
+      others++
+      continue
+    }
+    if (key === 'end_date') parts.push(`${label} sampai ${formatCheckout(str(value))}`)
+    else if (MONEY_COLUMN.has(key) && typeof value === 'number') parts.push(`${label} ${formatRupiah(value)}`)
+    else parts.push(label)
+  }
+  if (others > 0) parts.push(`${others} kolom lain`)
   return parts.length > 0 ? `Mengubah ${parts.join(', ')}` : ''
 }
 

@@ -189,7 +189,8 @@ function OutboxList() {
                             {index + 1}. {text.title}
                           </p>
                           {text.details.length > 0 && <p className="text-xs text-slate-600">{text.details.join(' · ')}</p>}
-                          <p className="text-xs text-slate-400">Dicatat {formatDateTime(entry.createdAt)}</p>
+                          <p className="text-xs text-slate-400">Dicatat {formatDateTime(entry.createdAt)}
+                            {entry.actionLabel ? ` · ${entry.actionLabel}` : ''}</p>
                         </div>
                         <Badge tone={held ? 'warning' : 'info'}>{held ? 'Ditahan' : 'Menunggu'}</Badge>
                       </div>

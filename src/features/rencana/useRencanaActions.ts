@@ -10,6 +10,7 @@ import { useMemo } from 'react'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
 import { todayISO } from '../../lib/format'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { requireOnline } from '../../lib/offline/requireOnline'
 import { LEASE_OVERLAP_MESSAGE } from '../../lib/repo/types'
 import type { Invoice, Lease, Payment, PaymentMethod, PeriodType, Room, Tenant, WaitlistEntry } from '../../types/db'
@@ -52,6 +53,8 @@ export interface BookStayInput {
   deposit?: { amount: number; paidNow: boolean } | null
   /** the values read from the tenant's document (SPEC 7.19), for the tenant that is created */
   tenantPrefill?: ScanPrefill | null
+  /** the name of the offline action in the Belum terkirim list (default "Check-in cepat") */
+  actionLabel?: string
 }
 
 export interface BookStayResult {
@@ -85,7 +88,12 @@ export function useRencanaActions() {
       return stayConflict(room, leases, stay, today, names)!.message
     }
 
-    async function bookStay(input: BookStayInput): Promise<BookStayResult> {
+    /** One booking = one offline action: tenant, lease, invoice, payments and the waitlist link go or stay together. */
+    function bookStay(input: BookStayInput): Promise<BookStayResult> {
+      return runAsOfflineAction(input.actionLabel ?? 'Check-in cepat', () => bookStaySteps(input))
+    }
+
+    async function bookStaySteps(input: BookStayInput): Promise<BookStayResult> {
       const today = input.today ?? todayISO()
       // the room is held for the paid and the bonus periods
       const periods = input.quantity + (input.bonusQuantity ?? 0)
@@ -149,7 +157,11 @@ export function useRencanaActions() {
       }
     }
 
-    async function addEntry(form: WaitlistForm): Promise<WaitlistEntry> {
+    function addEntry(form: WaitlistForm): Promise<WaitlistEntry> {
+      return runAsOfflineAction('Daftar tunggu', () => addEntrySteps(form))
+    }
+
+    async function addEntrySteps(form: WaitlistForm): Promise<WaitlistEntry> {
       try {
         return await repo.insert('waitlist', formToWaitlistInsert(form))
       } finally {
@@ -157,7 +169,11 @@ export function useRencanaActions() {
       }
     }
 
-    async function updateEntry(entry: WaitlistEntry, form: WaitlistForm): Promise<WaitlistEntry> {
+    function updateEntry(entry: WaitlistEntry, form: WaitlistForm): Promise<WaitlistEntry> {
+      return runAsOfflineAction('Daftar tunggu', () => updateEntrySteps(entry, form))
+    }
+
+    async function updateEntrySteps(entry: WaitlistEntry, form: WaitlistForm): Promise<WaitlistEntry> {
       try {
         return await repo.update('waitlist', entry.id, formToWaitlistPatch(form))
       } finally {
@@ -169,7 +185,11 @@ export function useRencanaActions() {
      * 'Batal' (no longer wanted) or back to 'Menunggu'. Read fresh first: an entry another phone booked meanwhile keeps
      * its booking and lease link (a stale card must not turn it into Batal or Menunggu while the lease stays active).
      */
-    async function setEntryStatus(entry: WaitlistEntry, status: 'waiting' | 'cancelled'): Promise<void> {
+    function setEntryStatus(entry: WaitlistEntry, status: 'waiting' | 'cancelled'): Promise<void> {
+      return runAsOfflineAction('Daftar tunggu', () => setEntryStatusSteps(entry, status))
+    }
+
+    async function setEntryStatusSteps(entry: WaitlistEntry, status: 'waiting' | 'cancelled'): Promise<void> {
       try {
         const fresh = await repo.get('waitlist', entry.id)
         if (!fresh || fresh.status === 'booked') throw new Error(WAITLIST_CHANGED_MESSAGE)

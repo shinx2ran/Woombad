@@ -3,6 +3,7 @@ import { TABLE_NAMES } from '../../types/db'
 import { isNetworkError } from '../networkError'
 import { applyListOptions } from '../repo/listOptions'
 import type { ListOptions, Repo } from '../repo/types'
+import { crossTabLock, type LockRunner } from './crossTab'
 import { getKvStore, type KvStore } from './kvStore'
 
 /** One table as held on the device: the rows by id, and when they were last confirmed by the server. */
@@ -95,8 +96,9 @@ function listScope(opts: ListOptions<never> | undefined): { full: boolean; orgId
 /**
  * The device's copy of the data the member last read (SPEC 7.35): per table the rows by id plus a synced-at time,
  * kept in a KvStore. Rows carry their own org_id, so a list scoped to an organisation replaces that organisation's
- * rows only. Every call runs one after the other (read-modify-write on a table must not interleave), and a failing
- * store rejects here: callers on an online read path catch and carry on.
+ * rows only. Every call runs one after the other (read-modify-write on a table must not interleave), in this tab and,
+ * through the cross-tab lock, across the tabs of the browser; a failing store rejects here: callers on an online read
+ * path catch and carry on.
  */
 export class Mirror {
   private queue: Promise<unknown> = Promise.resolve()
@@ -105,13 +107,15 @@ export class Mirror {
 
   private readonly fixedStore: KvStore | undefined
   private readonly now: () => Date
+  private readonly lock: LockRunner
   private reapplyHook: ReapplyHook | null = null
   private readonly clearListeners = new Set<() => void>()
 
   /** Without a store the device's shared one is used, looked up at each call (so tests can swap it). */
-  constructor(store?: KvStore, now: () => Date = () => new Date()) {
+  constructor(store?: KvStore, now: () => Date = () => new Date(), lock: LockRunner = crossTabLock) {
     this.fixedStore = store
     this.now = now
+    this.lock = lock
   }
 
   private get store(): KvStore {
@@ -196,8 +200,14 @@ export class Mirror {
     }
   }
 
+  /**
+   * Every step runs after the steps queued before it in this tab AND while holding the cross-tab lock, so that a step
+   * of another tab cannot read the same queue meanwhile and write it back over this step's change (SPEC 7.35.4). A
+   * step reads what it needs from the store inside the lock, never from a copy the tab kept earlier.
+   */
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn)
+    const locked = () => this.lock(fn)
+    const run = this.queue.then(locked, locked)
     this.queue = run.catch(() => undefined)
     return run
   }

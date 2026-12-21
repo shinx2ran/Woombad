@@ -21,6 +21,10 @@
  *     the server already (a lost response): it is read back and counted as delivered. "Nomor tagihan sudah dipakai":
  *     the next free number of that invoice's month is worked out from the server's invoices and the insert is tried
  *     again (at most 3 times); the change is recorded.
+ *   - a rent payment is first checked against the server: its invoice must still exist (not void) and the rent payments
+ *     the server already holds for it (made from another device meanwhile) plus this one must not exceed the total,
+ *     otherwise the entry is held ("hold and ask", the owner's rule) and nothing is sent. After a payment was delivered
+ *     the invoice is read back (the database trigger moved its updated_at) and becomes the base of later updates of it.
  *   - update: with a base updated_at the server's row is read first: gone -> held; changed since (updated_at differs)
  *     and a patched field differs -> held; all patched fields already equal -> delivered. After a success the new
  *     updated_at becomes the base of the later updates of the same row.
@@ -28,8 +32,9 @@
  *     error and ends the run, so later entries stay pending and the order is kept.
  *   - when the queue is empty the whole copy is refreshed from the server, then the onSynced listeners are called.
  */
-import { invoiceNumber, nextInvoiceSequence } from '../../domain/billing'
-import type { Invoice, Row, TableName } from '../../types/db'
+import { invoiceNumber, nextInvoiceSequence, outstandingFor } from '../../domain/billing'
+import type { Invoice, Payment, Row, TableName } from '../../types/db'
+import { formatRupiah } from '../format'
 import { isFetchFailure } from '../networkError'
 import type { Repo } from '../repo/types'
 import type { Mirror } from './mirror'
@@ -42,6 +47,8 @@ const MAX_RENUMBERS = 3
 export const HOLD_MISSING_MESSAGE = 'Data ini sudah tidak ada di server.'
 export const HOLD_CHANGED_MESSAGE = 'Data ini sudah diubah dari perangkat lain.'
 export const HOLD_HIDDEN_MESSAGE = 'Data ini sudah ada di server tetapi tidak bisa dibaca. Periksa izin akun ini.'
+export const HOLD_INVOICE_GONE_MESSAGE = 'Tagihan ini sudah tidak ada atau dibatalkan di server.'
+export const holdOverpaidMessage = (left: number) => `Tagihan ini sudah dibayar dari perangkat lain. Sisa di server: ${formatRupiah(left)}.`
 const NUMBER_TAKEN_RE = /Nomor tagihan sudah dipakai/i
 
 export interface RenumberedInvoice {
@@ -184,8 +191,11 @@ export class OutboxSync {
     this.stopped = false
     const onOnline = () => void this.run()
     globalThis.addEventListener?.('online', onOnline)
-    const offEvents = this.outbox.onEvent((event) => {
-      if (event === 'discarded') this.needsRefresh = true
+    const offEvents = this.outbox.onEvent((event, discarded) => {
+      if (event === 'discarded') {
+        this.needsRefresh = true
+        void this.rereadDiscarded(discarded ?? [])
+      }
       void this.run()
     })
     const timer = setInterval(() => void this.tick(), this.intervalMs)
@@ -208,6 +218,28 @@ export class OutboxSync {
       return
     }
     if (this.outbox.getSnapshot().pending > 0) await this.run()
+  }
+
+  /**
+   * Right after a discard (online): the rows the discarded updates had changed are read from the server again, so the
+   * screen shows what the server has even while other records still wait. The full refresh after an empty queue
+   * does the same for everything else. A failed read is left to that refresh.
+   */
+  private async rereadDiscarded(entries: readonly OutboxEntry[]): Promise<void> {
+    if (!this.isOnline()) return
+    const seen = new Set<string>()
+    for (const entry of entries) {
+      const key = `${entry.table}:${entry.rowId}`
+      if (entry.kind !== 'update' || seen.has(key)) continue
+      seen.add(key)
+      try {
+        const token = this.mirror.begin(entry.table)
+        const row = await this.remote.get(entry.table, entry.rowId)
+        await this.mirror.applyGet(entry.table, entry.rowId, row, token)
+      } catch {
+        /* offline or refused: the refresh once the queue is empty reads it */
+      }
+    }
   }
 
   // ----- the run -----
@@ -307,6 +339,45 @@ export class OutboxSync {
   }
 
   private async sendInsert(entry: OutboxEntry, generation: number): Promise<Step> {
+    const invoiceId = entry.table === 'payments' ? entry.row?.invoice_id : null
+    if (typeof invoiceId === 'string' && entry.row?.kind === 'rent') {
+      try {
+        const reason = await this.overpaidReason(entry, invoiceId)
+        if (reason) return await this.hold(entry, reason, generation)
+      } catch (err) {
+        if (isFetchFailure(err)) return { kind: 'network' }
+        return this.hold(entry, messageOf(err), generation)
+      }
+    }
+    const step = await this.deliverInsert(entry, generation)
+    if (step.kind === 'sent' && typeof invoiceId === 'string') await this.adoptInvoice(invoiceId, generation)
+    return step
+  }
+
+  /**
+   * "Hold and ask": a rent payment queued here must not land on top of payments made from another device when that
+   * would pay the invoice twice. The server's invoice (total_amount already has the discount in it) and its rent
+   * payments, this entry's own row left out (a repeat of a send whose answer was lost), decide. null = it fits.
+   */
+  private async overpaidReason(entry: OutboxEntry, invoiceId: string): Promise<string | null> {
+    const invoice = (await this.remote.get('invoices', invoiceId)) as Invoice | null
+    if (!invoice || invoice.status === 'void') return HOLD_INVOICE_GONE_MESSAGE
+    const payments = ((await this.remote.list('payments', { where: { invoice_id: invoiceId } as never })) as Payment[]).filter((p) => p.id !== entry.rowId)
+    const left = outstandingFor(invoice, payments)
+    return Number(entry.row?.amount ?? 0) > left ? holdOverpaidMessage(left) : null
+  }
+
+  /** A payment was delivered: the trigger moved its invoice's updated_at. Read the invoice back so later updates are not held falsely. */
+  private async adoptInvoice(invoiceId: string, generation: number): Promise<void> {
+    try {
+      const invoice = await this.remote.get('invoices', invoiceId)
+      if (invoice) await this.outbox.adoptServerRow('invoices', invoice as unknown as Record<string, unknown>, generation)
+    } catch {
+      /* the payment is delivered either way; the refresh after the queue is empty brings the invoice */
+    }
+  }
+
+  private async deliverInsert(entry: OutboxEntry, generation: number): Promise<Step> {
     const sendRow = () => this.remote.insert(entry.table, entry.row as never)
     try {
       return await this.finish(entry, await sendRow(), generation)

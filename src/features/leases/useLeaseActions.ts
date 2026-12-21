@@ -53,6 +53,7 @@ import {
 import { validatePaymentEdit, type PaymentEditContext, type PaymentEditPatch } from './paymentEdit'
 import { REDATE_INACTIVE_MESSAGE, REDATE_STAFF_MESSAGE, planLeaseRedate, redateDataChanged, redateNoteLine, type LeaseRedatePlan } from './redate'
 import { CHARGE_SHAPE_MESSAGE, StaleWriteError } from '../../lib/repo/types'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { requireOnline } from '../../lib/offline/requireOnline'
 
 export type { PartialDecision } from './leaseUtils'
@@ -315,7 +316,12 @@ export function useLeaseActions() {
       }
     }
 
-    async function issueInvoice(input: IssueInvoiceInput): Promise<Invoice> {
+    /** One tap = one offline action: the invoice, the lease end date and the deposit it queues go or stay together (SPEC 7.35.4). */
+    function issueInvoice(input: IssueInvoiceInput): Promise<Invoice> {
+      return runAsOfflineAction('Tagihan berikutnya', () => issueInvoiceSteps(input))
+    }
+
+    async function issueInvoiceSteps(input: IssueInvoiceInput): Promise<Invoice> {
       // A type or price switch made permanent writes lease terms, which stay online-only: the whole action waits for the
       // connection, so no invoice is queued without the lease change that goes with it. A plain extension may be queued.
       if (input.makePermanent && ((input.periodType ?? input.lease.period_type) !== input.lease.period_type || (input.pricePerPeriod ?? input.lease.price_per_period) !== input.lease.price_per_period)) {
@@ -393,7 +399,11 @@ export function useLeaseActions() {
      * failing status sync is ignored and the tables are always invalidated. A failing excess insert is returned as
      * `excessWarning` (success with a text), not thrown.
      */
-    async function recordRentPayment(input: RentPaymentInput): Promise<RentPaymentResult> {
+    function recordRentPayment(input: RentPaymentInput): Promise<RentPaymentResult> {
+      return runAsOfflineAction('Pembayaran sewa', () => recordRentPaymentSteps(input))
+    }
+
+    async function recordRentPaymentSteps(input: RentPaymentInput): Promise<RentPaymentResult> {
       const { invoice, lease } = input
       if (invoice.status === 'void') throw new Error('Tagihan sudah dibatalkan.')
       if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error('Jumlah pembayaran harus lebih dari 0.')
@@ -487,7 +497,11 @@ export function useLeaseActions() {
      * after "potong jaminan" is not a new agreement. The lease is written first, so that a failure there records no
      * money and a second try cannot record the deposit twice.
      */
-    async function recordDeposit(lease: Lease, amount: number, method: PaymentMethod, paidAt: string, notes: string | null, agreedAfter?: number): Promise<Payment> {
+    function recordDeposit(lease: Lease, amount: number, method: PaymentMethod, paidAt: string, notes: string | null, agreedAfter?: number): Promise<Payment> {
+      return runAsOfflineAction('Uang jaminan', () => recordDepositSteps(lease, amount, method, paidAt, notes, agreedAfter))
+    }
+
+    async function recordDepositSteps(lease: Lease, amount: number, method: PaymentMethod, paidAt: string, notes: string | null, agreedAfter?: number): Promise<Payment> {
       if (!Number.isInteger(amount) || amount <= 0) throw new Error('Jumlah harus lebih dari 0.')
       try {
         if (canEditLeaseTerms && agreedAfter !== undefined && Number.isInteger(agreedAfter) && agreedAfter > 0) {
@@ -534,7 +548,11 @@ export function useLeaseActions() {
      * the amount. Then the charge invoice, its payment (dated today) and the invoice status, in that order. Once the
      * invoice is saved any failure is a ChargeSavedError, so the dialog never saves the same charge twice.
      */
-    async function addCharge(lease: Lease, input: ChargeInput, orgInvoices: Invoice[], payWith: ChargePayWith): Promise<ChargeResult> {
+    function addCharge(lease: Lease, input: ChargeInput, orgInvoices: Invoice[], payWith: ChargePayWith): Promise<ChargeResult> {
+      return runAsOfflineAction('Biaya tambahan', () => addChargeSteps(lease, input, orgInvoices, payWith))
+    }
+
+    async function addChargeSteps(lease: Lease, input: ChargeInput, orgInvoices: Invoice[], payWith: ChargePayWith): Promise<ChargeResult> {
       try {
         const fresh = await repo.get('leases', lease.id)
         if (!fresh) throw new Error('Sewa tidak ditemukan.')

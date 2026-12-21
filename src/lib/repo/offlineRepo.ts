@@ -99,7 +99,11 @@ export class OfflineRepo implements Repo {
     try {
       if (!(await this.outbox.isEmpty())) return 'outbox'
     } catch {
-      /* an unreadable queue is no reason to hold the write back */
+      // An unreadable store (blocked IndexedDB, a private window) is treated as "queue empty" on purpose, and it is the
+      // safe side: refusing here would shut every online write for a user whose storage merely does not work. A write
+      // sent straight to the server cannot corrupt anything: if it depended on a record still waiting in the unreadable
+      // queue (a payment of an invoice not sent yet) the server refuses it and the user sees the error, nothing is lost.
+      // Offline the same unreadable store fails the queueing itself with an error, so nothing is silently dropped.
     }
     return null
   }
