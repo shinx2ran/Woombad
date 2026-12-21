@@ -5,6 +5,7 @@
  * the refusal comes at once or not at all. Needs no providers; Mode Demo (LocalRepo) and any repo without an offline
  * copy pass straight through.
  */
+import { runOnlineOnly } from './actionGroup'
 import { OfflineRefusedError } from './outbox'
 
 /** What OfflineRepo offers: throws OfflineRefusedError when the action cannot go to the server right now. */
@@ -22,6 +23,16 @@ export async function requireOnline(repo: object | null | undefined): Promise<vo
   if (!repo) return
   const base = 'raw' in repo ? (repo as { raw: unknown }).raw : repo
   if (hasGate(base)) await base.assertOnline()
+}
+
+/**
+ * `requireOnline` plus a scope in which nothing is queued: for a multi-step action that must be sent to the server
+ * as a whole. When the connection drops after its first write, the next write throws the network error instead of
+ * joining the outbox, so the action is never half-queued (SPEC 7.35.4).
+ */
+export async function onlineOnly<T>(repo: object | null | undefined, fn: () => Promise<T>): Promise<T> {
+  await requireOnline(repo)
+  return runOnlineOnly(fn)
 }
 
 export function isOfflineRefusal(err: unknown): err is OfflineRefusedError {

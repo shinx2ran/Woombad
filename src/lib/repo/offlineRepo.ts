@@ -3,6 +3,7 @@ import type { MemberRole } from '../../types/db'
 import { newId } from '../ids'
 import { isFetchFailure } from '../networkError'
 import { getServerStatus } from '../supabase'
+import { queueingAllowed } from '../offline/actionGroup'
 import { getMirror, type Mirror, type RefreshResult } from '../offline/mirror'
 import { droppedScanUsage, insertPolicy, queueInsert, queueUpdate, updatePolicy } from '../offline/offlineWrite'
 import { getOutbox, Outbox, OfflineRefusedError, overlayRow, overlayRows, type OutboxEntry } from '../offline/outbox'
@@ -30,8 +31,9 @@ function quietly(work: Promise<unknown>): void {
  * from the mirror, with the list rules of Mode Demo. Only a network failure falls back: a refused read (permission,
  * validation) is thrown as is. A write that succeeded also updates the mirror.
  *
- * Phase 2, writes: a write is queued in the outbox (and applied to the mirror at once) when the outbox is not empty
- * (order must be kept), the browser is offline, or the server write failed with a failed fetch. Only the routine
+ * Phase 2, writes: inside an offline action (actionGroup.ts) a write is queued in the outbox (and applied to the mirror at
+ * once) when the outbox is not empty (order must be kept), the browser is offline, or the server write failed with a failed
+ * fetch; outside one (default deny) it is refused in those cases or the network error is thrown. Only the routine
  * records may be queued (see offlineWrite.ts); anything else that would have to be queued throws OfflineRefusedError
  * before anything is stored. Every list/get shows the pending entries on top of the answer. The sender (sync.ts,
  * `startSync`) delivers the queue in order.
@@ -110,21 +112,27 @@ export class OfflineRepo implements Repo {
 
   /**
    * The one place that decides between sending and queueing. `how` = what the table/columns allow: 'queue', 'drop'
-   * (scan_usage: nothing is stored) or 'refuse'. A failed fetch AFTER sending a queueable write queues it: the server
-   * may have applied it already, and the sender recognises that by the row's id (insert) or its updated_at (update).
-   * A refused or otherwise failed send is thrown as it is; so is a failed fetch of something that cannot be queued.
+   * (scan_usage: nothing is stored) or 'refuse'. Queueing is DEFAULT-DENY: a write is queued only while an offline
+   * action is running and no online-only scope is open (actionGroup.ts). Anywhere else it is refused when there is no
+   * connection or records wait (OfflineRefusedError), and a failed fetch is thrown as it is, nothing queued: exactly
+   * what happened before phase 2. Inside an action a failed fetch AFTER sending queues the write: the server may have
+   * applied it already, and the sender recognises that by the row's id (insert) or its updated_at (update).
    */
   private async write<R>(how: 'queue' | 'drop' | 'refuse', queue: () => Promise<R>, drop: () => R, send: () => Promise<R>): Promise<R> {
+    const mayQueue = how === 'queue' && queueingAllowed()
     const reason = await this.queueReason()
     if (reason) {
-      if (how === 'refuse') throw new OfflineRefusedError(reason)
-      return how === 'drop' ? drop() : queue()
+      if (how === 'drop') return drop()
+      if (!mayQueue) throw new OfflineRefusedError(reason)
+      return queue()
     }
     try {
       return await send()
     } catch (err) {
-      if (!isFetchFailure(err) || how === 'refuse') throw err
-      return how === 'drop' ? drop() : queue()
+      if (!isFetchFailure(err)) throw err
+      if (how === 'drop') return drop()
+      if (!mayQueue) throw err
+      return queue()
     }
   }
 
@@ -137,6 +145,11 @@ export class OfflineRepo implements Repo {
     const reason = await this.queueReason()
     if (reason) throw new OfflineRefusedError(reason)
     if (getServerStatus() !== 'ok') throw new OfflineRefusedError('offline')
+  }
+
+  /** The server's own row, without the pending records on top (for the "Tetap kirim perubahan saya" confirmation). */
+  serverRow<T extends TableName>(table: T, id: string): Promise<Row<T> | null> {
+    return this.remote.get(table, id)
   }
 
   /** Online-only actions (delete, RPCs, files): refused offline and while earlier records wait. */

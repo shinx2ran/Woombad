@@ -53,8 +53,8 @@ import {
 import { validatePaymentEdit, type PaymentEditContext, type PaymentEditPatch } from './paymentEdit'
 import { REDATE_INACTIVE_MESSAGE, REDATE_STAFF_MESSAGE, planLeaseRedate, redateDataChanged, redateNoteLine, type LeaseRedatePlan } from './redate'
 import { CHARGE_SHAPE_MESSAGE, StaleWriteError } from '../../lib/repo/types'
-import { runAsOfflineAction } from '../../lib/offline/actionGroup'
-import { requireOnline } from '../../lib/offline/requireOnline'
+import { runAsOfflineAction, runOnlineOnly } from '../../lib/offline/actionGroup'
+import { onlineOnly, requireOnline } from '../../lib/offline/requireOnline'
 
 export type { PartialDecision } from './leaseUtils'
 
@@ -206,6 +206,16 @@ export function useLeaseActions() {
     const STAFF_TERMS_ERROR = 'Hanya pemilik/admin yang dapat mengubah harga atau jenis sewa.'
     const STAFF_DEPOSIT_ERROR = 'Hanya pemilik/admin yang dapat mengubah deposit yang disepakati.'
 
+    /**
+     * An action that needs the server (SPEC 7.35.4): refused at once, before any read or write, when there is no
+     * connection or records wait (requireOnline), and run with queueing switched off. When the connection drops after
+     * its first write, the next write throws the network error instead of joining the outbox, so it is never half-queued.
+     */
+    const gated =
+      <A extends unknown[], R>(fn: (...args: A) => Promise<R>) =>
+      (...args: A): Promise<R> =>
+        onlineOnly(repo, () => fn(...args))
+
     async function syncInvoiceStatus(invoiceId: string): Promise<void> {
       const inv = await repo.get('invoices', invoiceId)
       if (!inv) return
@@ -316,17 +326,19 @@ export function useLeaseActions() {
       }
     }
 
-    /** One tap = one offline action: the invoice, the lease end date and the deposit it queues go or stay together (SPEC 7.35.4). */
+    /**
+     * One tap = one offline action: the invoice, the lease end date and the deposit it queues go or stay together
+     * (SPEC 7.35.4). A type or price switch made permanent writes lease terms, which stay online-only: that whole action
+     * waits for the connection and runs with queueing off, so no invoice is queued without the lease change that goes
+     * with it (also not when the connection drops half-way). A plain extension may be queued.
+     */
     function issueInvoice(input: IssueInvoiceInput): Promise<Invoice> {
+      const switchesTerms = (input.periodType ?? input.lease.period_type) !== input.lease.period_type || (input.pricePerPeriod ?? input.lease.price_per_period) !== input.lease.price_per_period
+      if (input.makePermanent && switchesTerms) return onlineOnly(repo, () => issueInvoiceSteps(input))
       return runAsOfflineAction('Tagihan berikutnya', () => issueInvoiceSteps(input))
     }
 
     async function issueInvoiceSteps(input: IssueInvoiceInput): Promise<Invoice> {
-      // A type or price switch made permanent writes lease terms, which stay online-only: the whole action waits for the
-      // connection, so no invoice is queued without the lease change that goes with it. A plain extension may be queued.
-      if (input.makePermanent && ((input.periodType ?? input.lease.period_type) !== input.lease.period_type || (input.pricePerPeriod ?? input.lease.price_per_period) !== input.lease.price_per_period)) {
-        await requireOnline(repo)
-      }
       if (input.makePermanent && !canEditLeaseTerms) {
         const type = input.periodType ?? input.lease.period_type
         const price = input.pricePerPeriod ?? input.lease.price_per_period
@@ -415,79 +427,84 @@ export function useLeaseActions() {
       const settling = input.amount < outstanding && !!input.settleWithDiscount
       if (settling && !canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       // A discount changes the invoice's total (a price change): online only, so it is never queued ahead of its payment.
+      // Everything below then runs with queueing off: when the connection drops after the discount, the payment is not
+      // queued behind it.
       if (settling) await requireOnline(repo)
-      if (!settling && input.amount > outstanding && !input.excessAsOther) throw new Error(`Jumlah melebihi sisa tagihan (${formatRupiah(outstanding)}).`)
+      const write = async (): Promise<RentPaymentResult> => {
+        if (!settling && input.amount > outstanding && !input.excessAsOther) throw new Error(`Jumlah melebihi sisa tagihan (${formatRupiah(outstanding)}).`)
 
-      // fresh rows, before any write (the discount below included)
-      await assertInvoiceUnchanged(invoice, input.payments, settling)
-      if (input.method === 'deposit') {
-        const leasePayments = await repo.list('payments', { where: { lease_id: lease.id } })
-        const leaseExpenses = await repo.list('expenses', { where: { lease_id: lease.id } })
-        const held = depositBalance(lease, leasePayments, leaseExpenses).held
-        if (input.amount > held) {
-          await invalidate('payments', 'expenses')
-          throw new Error(`Jaminan yang dipegang hanya ${formatRupiah(held)}.`)
+        // fresh rows, before any write (the discount below included)
+        await assertInvoiceUnchanged(invoice, input.payments, settling)
+        if (input.method === 'deposit') {
+          const leasePayments = await repo.list('payments', { where: { lease_id: lease.id } })
+          const leaseExpenses = await repo.list('expenses', { where: { lease_id: lease.id } })
+          const held = depositBalance(lease, leasePayments, leaseExpenses).held
+          if (input.amount > held) {
+            await invalidate('payments', 'expenses')
+            throw new Error(`Jaminan yang dipegang hanya ${formatRupiah(held)}.`)
+          }
         }
-      }
 
-      let rentAmount = input.amount
-      let excess = 0
-      if (settling) {
-        const diff = outstanding - input.amount
-        total = total - diff
-        await repo.update('invoices', invoice.id, {
-          discount_amount: invoice.discount_amount + diff,
-          total_amount: total,
-        })
-        outstanding = input.amount
-      } else if (input.amount > outstanding) {
-        excess = input.amount - outstanding
-        rentAmount = outstanding
-      }
-
-      const payment = await repo.insert('payments', {
-        property_id: invoice.property_id,
-        invoice_id: invoice.id,
-        lease_id: lease.id,
-        amount: rentAmount,
-        paid_at: input.paidAt,
-        method: input.method,
-        kind: 'rent',
-        notes: input.notes,
-      })
-      // From here on the money is recorded: nothing below may make the dialog say it failed (a second tap would pay again).
-      let excessError: unknown = null
-      if (excess > 0) {
-        try {
-          await repo.insert('payments', {
-            property_id: invoice.property_id,
-            invoice_id: null,
-            lease_id: lease.id,
-            amount: excess,
-            paid_at: input.paidAt,
-            method: input.method,
-            kind: 'other',
-            notes: `Kelebihan pembayaran ${invoice.invoice_number}${input.notes ? ` – ${input.notes}` : ''}`,
+        let rentAmount = input.amount
+        let excess = 0
+        if (settling) {
+          const diff = outstanding - input.amount
+          total = total - diff
+          await repo.update('invoices', invoice.id, {
+            discount_amount: invoice.discount_amount + diff,
+            total_amount: total,
           })
-        } catch (err) {
-          excessError = err
+          outstanding = input.amount
+        } else if (input.amount > outstanding) {
+          excess = input.amount - outstanding
+          rentAmount = outstanding
         }
-      }
-      try {
-        await syncInvoiceStatus(invoice.id)
-      } catch {
-        // the database trigger recalculates invoices.status itself
-      }
-      await invalidate('payments', 'invoices')
-      if (excessError) {
-        return {
-          payment,
-          remaining: Math.max(0, outstanding - rentAmount),
-          excessRecorded: 0,
-          excessWarning: `Pembayaran sewa ${formatRupiah(rentAmount)} sudah dicatat, tetapi kelebihan ${formatRupiah(excess)} mungkin gagal dicatat sebagai Pemasukan Lain (${errorDetail(excessError)}). Periksa dulu di Pemasukan Lain; bila belum ada, catat kelebihannya sendiri.`,
+
+        const payment = await repo.insert('payments', {
+          property_id: invoice.property_id,
+          invoice_id: invoice.id,
+          lease_id: lease.id,
+          amount: rentAmount,
+          paid_at: input.paidAt,
+          method: input.method,
+          kind: 'rent',
+          notes: input.notes,
+        })
+        // From here on the money is recorded: nothing below may make the dialog say it failed (a second tap would pay again).
+        let excessError: unknown = null
+        if (excess > 0) {
+          try {
+            await repo.insert('payments', {
+              property_id: invoice.property_id,
+              invoice_id: null,
+              lease_id: lease.id,
+              amount: excess,
+              paid_at: input.paidAt,
+              method: input.method,
+              kind: 'other',
+              notes: `Kelebihan pembayaran ${invoice.invoice_number}${input.notes ? ` – ${input.notes}` : ''}`,
+            })
+          } catch (err) {
+            excessError = err
+          }
         }
+        try {
+          await syncInvoiceStatus(invoice.id)
+        } catch {
+          // the database trigger recalculates invoices.status itself
+        }
+        await invalidate('payments', 'invoices')
+        if (excessError) {
+          return {
+            payment,
+            remaining: Math.max(0, outstanding - rentAmount),
+            excessRecorded: 0,
+            excessWarning: `Pembayaran sewa ${formatRupiah(rentAmount)} sudah dicatat, tetapi kelebihan ${formatRupiah(excess)} mungkin gagal dicatat sebagai Pemasukan Lain (${errorDetail(excessError)}). Periksa dulu di Pemasukan Lain; bila belum ada, catat kelebihannya sendiri.`,
+          }
+        }
+        return { payment, remaining: Math.max(0, outstanding - rentAmount), excessRecorded: excess }
       }
-      return { payment, remaining: Math.max(0, outstanding - rentAmount), excessRecorded: excess }
+      return settling ? runOnlineOnly(write) : write()
     }
 
     /**
@@ -601,7 +618,6 @@ export function useLeaseActions() {
       payments: Payment[],
       patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number },
     ): Promise<void> {
-      await requireOnline(repo)
       if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       const base = patch.base_amount ?? invoice.base_amount
       if (patch.extra_amount < 0 || patch.discount_amount < 0 || base < 0) throw new Error('Nilai tidak boleh negatif.')
@@ -641,7 +657,6 @@ export function useLeaseActions() {
     }
 
     async function voidInvoice(invoice: Invoice, lease: Lease, leaseInvoices: Invoice[], payments: Payment[]): Promise<void> {
-      await requireOnline(repo)
       if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       if (paidAmountFor(invoice.id, payments) > 0) throw new Error('Tagihan sudah memiliki pembayaran. Hapus pembayaran dulu atau kecilkan total lewat diskon.')
       await repo.update('invoices', invoice.id, { status: 'void' })
@@ -651,7 +666,6 @@ export function useLeaseActions() {
     }
 
     async function deleteInvoice(invoice: Invoice, lease: Lease, leaseInvoices: Invoice[], payments: Payment[]): Promise<void> {
-      await requireOnline(repo)
       if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       if (paidAmountFor(invoice.id, payments) > 0) throw new Error('Tagihan sudah memiliki pembayaran dan tidak dapat dihapus.')
       await removeRow('invoices', invoice.id)
@@ -661,7 +675,6 @@ export function useLeaseActions() {
 
     /** SPEC 7.5: correct a payment's amount, date, method or note (owner/admin); the invoice status follows. */
     async function updatePayment(payment: Payment, patch: PaymentEditPatch, ctx: PaymentEditContext): Promise<void> {
-      await requireOnline(repo)
       if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat mengubah pembayaran.')
       const error = validatePaymentEdit(payment, patch, ctx)
       if (error) throw new Error(error)
@@ -671,7 +684,6 @@ export function useLeaseActions() {
     }
 
     async function deletePayment(payment: Payment): Promise<void> {
-      await requireOnline(repo)
       if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat menghapus pembayaran.')
       await removeRow('payments', payment.id)
       if (payment.invoice_id) await syncInvoiceStatus(payment.invoice_id)
@@ -773,7 +785,6 @@ export function useLeaseActions() {
      * screens show an ended lease's checkout_date itself.
      */
     async function checkout(input: CheckoutInput): Promise<void> {
-      await requireOnline(repo)
       const { lease, checkoutDate, invoices, payments, settlement, partialDecisions } = input
       if (!checkoutDate) throw new Error('Tanggal checkout wajib diisi.')
       if (checkoutDate < lease.start_date) throw new Error('Tanggal checkout tidak boleh sebelum tanggal mulai sewa.')
@@ -803,7 +814,6 @@ export function useLeaseActions() {
 
     /** SPEC 2b.4: void unpaid invoices, close partial ones per decision, settle the deposit, status cancelled. */
     async function cancelLease(input: CancelInput): Promise<void> {
-      await requireOnline(repo)
       const { lease, invoices, payments, partialDecisions, settlement, dateISO } = input
       if (!dateISO) throw new Error('Tanggal pembatalan wajib diisi.')
       const live = invoices.filter((inv) => inv.lease_id === lease.id && inv.status !== 'void')
@@ -842,7 +852,6 @@ export function useLeaseActions() {
       dateISO: string,
       opts: { checkoutFollows?: boolean } = {},
     ): Promise<void> {
-      await requireOnline(repo)
       const priceChanged = newPrice !== null && newPrice !== lease.price_per_period
       if (priceChanged && !canEditLeaseTerms) throw new Error(STAFF_TERMS_ERROR)
       // the dialog's check (moveRoomAvailability) again on fresh rows: another phone may have booked or filled the room
@@ -877,20 +886,17 @@ export function useLeaseActions() {
     }
 
     async function addAddon(lease: Lease, name: string, amount: number, billing: AddonBilling): Promise<void> {
-      await requireOnline(repo)
       if (!name.trim()) throw new Error('Nama add-on wajib diisi.')
       await repo.insert('lease_addons', { lease_id: lease.id, name: name.trim(), amount, billing })
       await invalidate('lease_addons')
     }
 
     async function removeAddon(addon: LeaseAddon): Promise<void> {
-      await requireOnline(repo)
       await removeRow('lease_addons', addon.id)
       await invalidate('lease_addons')
     }
 
     async function updateLeaseNotes(lease: Lease, notes: string | null): Promise<void> {
-      await requireOnline(repo)
       await repo.update('leases', lease.id, { notes })
       await invalidate('leases')
     }
@@ -901,7 +907,6 @@ export function useLeaseActions() {
      * lease is read fresh first: one checked out or cancelled on another device meanwhile keeps its plate as history.
      */
     async function setVehiclePlate(lease: Lease, plate: string | null): Promise<Lease> {
-      await requireOnline(repo)
       try {
         const fresh = await repo.get('leases', lease.id)
         if (!fresh) throw new Error('Sewa tidak ditemukan.')
@@ -923,7 +928,6 @@ export function useLeaseActions() {
      * neither LocalRepo nor the database guard watch this column.
      */
     async function setPlannedCheckout(lease: Lease, checkoutDay: string | null): Promise<Lease> {
-      await requireOnline(repo)
       try {
         const fresh = await repo.get('leases', lease.id)
         if (!fresh) throw new Error('Sewa tidak ditemukan.')
@@ -958,7 +962,6 @@ export function useLeaseActions() {
      * changed in between. Payments, amounts, numbers and statuses are never touched.
      */
     async function redateLease(input: RedateLeaseActionInput): Promise<LeaseRedatePlan> {
-      await requireOnline(repo)
       if (!canEditLeaseTerms) throw new Error(REDATE_STAFF_MESSAGE)
       if (input.lease.status !== 'active') throw new Error(REDATE_INACTIVE_MESSAGE)
       try {
@@ -997,20 +1000,20 @@ export function useLeaseActions() {
       recordRentPayment,
       recordDeposit,
       addCharge,
-      updateInvoice,
-      voidInvoice,
-      deleteInvoice,
-      updatePayment,
-      deletePayment,
-      checkout,
-      cancelLease,
-      moveRoom,
-      addAddon,
-      removeAddon,
-      updateLeaseNotes,
-      setVehiclePlate,
-      setPlannedCheckout,
-      redateLease,
+      updateInvoice: gated(updateInvoice),
+      voidInvoice: gated(voidInvoice),
+      deleteInvoice: gated(deleteInvoice),
+      updatePayment: gated(updatePayment),
+      deletePayment: gated(deletePayment),
+      checkout: gated(checkout),
+      cancelLease: gated(cancelLease),
+      moveRoom: gated(moveRoom),
+      addAddon: gated(addAddon),
+      removeAddon: gated(removeAddon),
+      updateLeaseNotes: gated(updateLeaseNotes),
+      setVehiclePlate: gated(setVehiclePlate),
+      setPlannedCheckout: gated(setPlannedCheckout),
+      redateLease: gated(redateLease),
     }
   }, [repo, role, invalidate])
 }

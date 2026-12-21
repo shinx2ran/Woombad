@@ -1776,8 +1776,17 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   `useLeaseActions`, `useRencanaActions`, kartu Pengaturan, `useInsert/useUpdate/useRemove` untuk tabel di luar
   daftar), jadi tindakan bertahap tidak pernah berhenti separuh jalan. Penolakan juga berlaku bila permintaan terakhir ke
   server tidak dijawab (`serverStatus`), karena tulisan pertama yang gagal diambil akan masuk antrean sedangkan langkah
-  berikutnya yang ditolak tidak. Selain itu `OfflineRepo` sendiri menolak tulisan yang tidak boleh diantrekan
-  (`OfflineRefusedError`, `reason` 'offline' atau 'outbox').
+  berikutnya yang ditolak tidak. **Antre = tolak secara bawaan** (19 Des 2026, temuan peninjauan): `OfflineRepo` hanya
+  mengantrekan tulisan selama **tindakan offline** berjalan (`runAsOfflineAction`) **dan** tidak ada **lingkup
+  online-saja** (`runOnlineOnly`, `onlineOnly(repo, fn)` di `requireOnline.ts`) yang terbuka. Semua tindakan bertahap yang
+  butuh server (`checkout`, `cancelLease`, `moveRoom`, void, ubah angka tagihan, dan seterusnya, lewat `gated(...)` di
+  `useLeaseActions`) berjalan di lingkup itu sesudah `requireOnline`, begitu juga cabang dalam tindakan yang diizinkan:
+  "Jadikan jenis/harga tetap" pada `issueInvoice` dan bayar dengan diskon pada `recordRentPayment`. Bila koneksi putus
+  sesudah tulisan pertama, tulisan berikutnya **tidak** masuk antrean: galat jaringan aslinya dilempar ke pemanggil
+  (persis perilaku sebelum tahap 2), jadi tindakan itu tidak pernah berhenti separuh di antrean. Di luar tindakan
+  offline: bila peramban offline atau antrean berisi, tulisan ditolak (`OfflineRefusedError`, `reason` 'offline' atau
+  'outbox'); gagal ambil di tengah jalan = galat aslinya, tidak ada yang diantrekan. Tulisan `scan_usage` (jalan sendiri,
+  tidak disimpan) tetap dibuang diam-diam saat offline.
 - **Antrean (outbox)**: disimpan di IndexedDB (kunci `outbox:v1` di salinan), satu langkah dengan baris hasilnya.
   `insert`/`insertMany`/`update` yang diizinkan dicatat berurutan lalu diterapkan ke salinan dengan aturan Mode Demo
   (`LocalRepo`: bentrok kamar, bentuk tagihan); id baris dibuat di perangkat sebelum kirim pertama, jadi kiriman yang
@@ -1797,7 +1806,7 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   "Daftar tunggu"), dan label itu tampil di daftar. Dibungkus: `recordRentPayment`, `recordDeposit`, `issueInvoice`
   (dan Bayar & perpanjang di `InvoiceFormModal`, satu kelompok dengan pembayaran dan depositnya), `addCharge`, `bookStay`
   (Check-in cepat dan Rencana), wizard Sewa baru, `saveExpense` / `saveScannedExpenses`, tambah/ubah penghuni
-  (`useInsert`/`useUpdate`), tambah/ubah/Batal daftar tunggu. Untuk tulisan yang langsung ke server tidak berpengaruh.
+  (`useInsert`/`useUpdate`), tambah/ubah/Batal daftar tunggu. Untuk tulisan yang langsung ke server tidak berpengaruh. Tanpa tindakan (atau di lingkup online-saja) tidak ada yang diantrekan.
   Batas: peramban tidak punya konteks async, jadi "tindakan saat ini" adalah yang sedang berjalan; tindakan yang dimulai
   saat tindakan lain masih berjalan **bergabung** dengannya (itulah cara Bayar & perpanjang menjadi satu kelompok), dan
   dua ketukan tak berhubungan yang tumpang tindih dalam hitungan milidetik akan tergabung. Dialog konfirmasi Buang
@@ -1818,7 +1827,24 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   ditahan ("Tagihan ini sudah tidak ada atau dibatalkan di server."); bila jumlah pembayaran sewa di server (tanpa catatan
   ini sendiri) ditambah jumlah ini melebihi `total_amount` (sudah dikurangi diskon; fungsi `outstandingFor` yang sama dengan
   layar), ditahan ("Tagihan ini sudah dibayar dari perangkat lain. Sisa di server: Rp X."), tidak ada yang dikirim dan
-  catatan sesudahnya menunggu. Gagal ambil saat pemeriksaan = berhenti diam-diam seperti biasa. Setelah pembayaran
+  catatan sesudahnya menunggu. Gagal ambil saat pemeriksaan = berhenti diam-diam seperti biasa. **Pembayaran dari uang jaminan**
+  (`method` 'deposit': Potong jaminan, biaya yang dibayar dari jaminan) diperiksa dengan `depositBalance` yang sama dengan
+  layar, dari pembayaran dan pengeluaran sewa itu **di server** (barisnya sendiri dikecualikan, pembayaran jaminan dari
+  tindakan yang sama yang dikirim sebelumnya ikut dihitung); bila jumlahnya melebihi, ditahan ("Deposit di server tidak
+  cukup. Tersisa: Rp X."). **Pemeriksaan awal per tindakan** (preflight): sebelum catatan pertama yang masih antre dari
+  satu tindakan dikirim, semua catatan tindakan itu yang bisa diperiksa tanpa menulis diperiksa dulu, sekali per tindakan
+  per putaran: baris yang akan diubah masih ada dan tidak berubah dari perangkat lain (aturan yang sama dengan saat kirim);
+  perpanjangan tanggal akhir sewa dan sewa baru tidak bentrok dengan sewa lain non-batal di kamar yang sama di server
+  (`guardedNights` + `overlappingLease`, aturan penjaga database yang sama dengan `assertExtensionFree`); pembayaran sewa
+  tidak melebihi tagihan, termasuk tagihan yang dimasukkan tindakan yang sama; pembayaran jaminan. Bila salah satu gagal,
+  **tidak ada satu pun** catatan tindakan itu yang dikirim: catatan pertamanya ditahan dengan alasannya (untuk kamar:
+  "Kamar ini sudah dipesan dari perangkat lain untuk tanggal tersebut."), sisanya menunggu; kalau masalahnya ada di catatan
+  lain, `holdEntryId` menyebutnya dan layar menulis "Menyangkut: ...". Gagal ambil = berhenti diam-diam. Catatan tindakan
+  yang sudah terkirim di putaran sebelumnya sudah hilang dari antrean, jadi kirim ulang tetap idempoten. Tiap catatan
+  ditahan membawa **kode** alasan (`holdCode`: 'changed', 'missing', 'room', 'overpaid', 'deposit', 'gone', 'hidden',
+  'other') di samping teksnya. Preflight tidak bisa menutup semua kemungkinan (perangkat lain bisa bertindak di sela
+  pemeriksaan dan kiriman), maka catatan sisa sebuah tindakan juga menyimpan **bagian yang sudah terkirim** (deskripsi
+  singkat tiap catatan yang sudah diterima server, `deliveredParts`). Setelah pembayaran
   (dengan tagihan) terkirim, pemicu server menggeser `updated_at` tagihan: tagihan dibaca ulang, masuk salinan (ubahan
   yang menunggu tetap di atasnya) dan `updated_at`-nya menjadi dasar catatan berikutnya atas tagihan itu, supaya tidak
   ditahan palsu. Gangguan jaringan = berhenti diam-diam dan dicoba lagi. Penolakan lain (izin,
@@ -1831,11 +1857,21 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   baris peringatan "N catatan ditahan: perlu keputusan Anda". Layar **Belum terkirim** (`/belum-terkirim`; menu samping dan
   ikon di bilah atas hanya muncul bila ada catatan; di Pengaturan selalu ada kartunya) mendaftar tiap catatan berurutan:
   kata benda tabel, jumlah (Rp), tanggal, dan nama penyewa / kamar / nomor tagihan dari salinan; status Menunggu atau
-  Ditahan + alasan. Untuk catatan ditahan: **Kirim ulang** (kembali Menunggu) dan **Buang**; Buang selalu minta konfirmasi
+  Ditahan + alasan. Untuk catatan ditahan: **Kirim ulang** (kembali Menunggu; pemeriksaan awal dan pra-periksa jalan lagi) dan **Buang**.
+  Untuk catatan yang ditahan karena "Data ini sudah diubah dari perangkat lain." (`holdCode` 'changed') tombolnya
+  **Tetap kirim perubahan saya**, karena kirim ulang apa adanya tidak akan pernah berhasil (dasar `updated_at` lama tetap
+  dibawa): lebih dulu muncul konfirmasi yang mendaftar, per kolom yang Anda ubah, nilai di server sekarang dan nilai Anda
+  (nama kolom dari `features/outbox/describe.ts`; server dibaca lewat `OfflineRepo.serverRow`, tanpa catatan antrean di
+  atasnya); bila disetujui, dasar `updated_at` semua ubahan baris itu dibuang dan hanya kolom yang Anda ubah (ubahan sudah
+  minimal) ditulis menimpa baris server saat ini. Buang selalu minta konfirmasi
   yang menyebut **semua** yang ikut terbuang: catatan itu, catatan lain dari tindakan yang sama (satu ketukan), dan setiap
   catatan SESUDAHNYA yang bergantung pada salah satunya (baris yang sama, id-nya sebagai kunci asing, atau untuk tagihan
   yang dibuang: nomornya tertulis di kolom teks, mis. kelebihan bayar), berantai dengan seluruh tindakan para
-  penggantungnya (tagihan yang dibuang membuang pembayarannya, kelebihannya dan tanggal akhir sewa yang digesernya).
+  penggantungnya (tagihan yang dibuang membuang pembayarannya, kelebihannya dan tanggal akhir sewa yang digesernya). Nomor tagihan di teks
+  dicocokkan sebagai nomor utuh: INV-202701-1000 tidak cocok dengan INV-202701-10000 (nomor yang diikuti angka lain
+  dilewati; aturan yang sama dipakai saat nomor diganti). Bila ada catatan dalam daftar itu yang tindakannya sudah
+  sebagian terkirim, dialog menambah: "Bagian yang sudah terkirim tetap ada di server: ..." beserta deskripsinya, supaya
+  pengguna tahu apa yang perlu dibetulkan sendiri.
   Lalu baris yang dibuat hilang dari salinan **seketika**, baris yang diubah dikembalikan seperti sebelum ubahan (ubahan
   lain yang tetap menunggu dipasang lagi di atasnya, `updated_at` kembali milik server sehingga ubahan berikutnya tidak
   ditahan palsu), status tagihan dihitung ulang dari pembayaran yang tersisa, dan saat online baris yang diubah dibaca
@@ -1850,14 +1886,17 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 - **Batas yang diketahui**: waktu catat di server (`created_at`, riwayat perubahan) adalah waktu kirim, bukan waktu
   ketuk (tanggal bayar tetap yang diisi). Dasar `updated_at` tagihan diperbarui dari bacaan ulang tepat sesudah pembayaran
   terkirim, jadi perubahan tagihan oleh perangkat lain yang terjadi tepat di sela itu tidak terdeteksi sebagai bentrok.
-  Pemeriksaan kelebihan bayar hanya menghitung pembayaran sewa di server; pembayaran antrean lain atas tagihan yang
-  sama dikirim berurutan dan diperiksa satu per satu. Tulisan yang berjalan saat Keluar dijawab "Data di perangkat ini
+  Pemeriksaan kelebihan bayar hanya menghitung pembayaran sewa di server (di preflight ditambah tagihan dan pembayaran dari
+  tindakan yang sama); pembayaran antrean lain atas tagihan yang sama dikirim berurutan dan diperiksa satu per satu.
+  Preflight membaca server sebelum menulis, jadi perangkat lain yang bertindak persis di sela pemeriksaan dan kiriman
+  tidak terlihat; itulah sebabnya bagian yang sudah terkirim dicatat dan disebut saat Buang. Tulisan yang berjalan saat Keluar dijawab "Data di perangkat ini
   baru saja dikosongkan". Sesi yang kedaluwarsa tidak diperiksa sebelum kirim: catatan yang ditolak karena itu ditahan
   dengan pesan izin dan bisa Kirim ulang setelah masuk lagi. Tab lain diberi tahu lewat BroadcastChannel (cadangan: baca ulang tiap 30 detik). Satu orang di dua
   perangkat: catatan perangkat lain baru terlihat setelah dikirim.
 - Uji: `offline/crossTab.test.ts` (dua tab, kunci, sinyal), `offline/actionGroup.test.ts` (kelompok tindakan, aturan Buang,
   pengembalian baris, penggantian nomor), `offline/syncGuards.test.ts` (ubahan minimal, dasar tagihan, tahan kelebihan
-  bayar), `offline/outbox.test.ts`, `offline/offlineWrite.test.ts`, `offline/sync.test.ts`, `offline/syncSession.test.ts`,
+  bayar), `offline/queueScope.test.ts` (antre = tolak secara bawaan, lingkup online-saja), `offline/preflight.test.ts`
+  (pemeriksaan awal per tindakan, jaminan di server, Tetap kirim perubahan saya), `offline/outbox.test.ts`, `offline/offlineWrite.test.ts`, `offline/sync.test.ts`, `offline/syncSession.test.ts`,
   `offline/requireOnline.test.ts`, `repo/offlineRepo.test.ts`, `features/leases/offlineActions.test.tsx` (pembayaran penuh /
   sebagian / jaminan / kelebihan, jawaban hilang, dan tindakan yang ditolak tanpa mengantre apa pun),
   `features/outbox/OutboxPage.test.tsx`, `features/outbox/describe.test.ts`, `app/OfflineBanner.test.tsx`,

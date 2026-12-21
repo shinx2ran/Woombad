@@ -7,11 +7,13 @@ import { useOnline } from '../../hooks/useOnline'
 import { useSyncState } from '../../hooks/useOfflineQueue'
 import { useOrg } from '../../hooks/useOrg'
 import { formatDateTime } from '../../lib/format'
-import { getOutbox, type OutboxEntry } from '../../lib/offline/outbox'
+import { deliveredPartsOf, getOutbox, type OutboxEntry } from '../../lib/offline/outbox'
+import { readServerRow } from '../../lib/offline/serverRow'
 import { dismissRenumbered, syncNow } from '../../lib/offline/sync'
 import type { Invoice, Lease, Room, Tenant } from '../../types/db'
-import { describeOutboxEntry, EMPTY_NAMES, referencedIds, type OutboxNames } from './describe'
+import { columnLabel, describeFieldValue, describeOutboxEntry, EMPTY_NAMES, referencedIds, type OutboxNames } from './describe'
 
+export const KEEP_MINE_LABEL = 'Tetap kirim perubahan saya'
 export const OFFLINE_SYNC_NOTE = 'Sedang offline. Tombol ini aktif lagi saat internet tersambung; catatan terkirim otomatis begitu online.'
 
 /** "Belum terkirim": every record made without a connection that the server has not taken yet, in the order it is sent. */
@@ -69,6 +71,7 @@ function useNames(entries: readonly OutboxEntry[]) {
 }
 
 function OutboxList() {
+  const { repo } = useOrg()
   const toast = useToast()
   const qc = useQueryClient()
   const online = useOnline()
@@ -82,6 +85,9 @@ function OutboxList() {
   // the entry whose discard is being confirmed, and everything that goes with it
   const [discarding, setDiscarding] = useState<{ entry: OutboxEntry; cascade: OutboxEntry[] } | null>(null)
   const [discardBusy, setDiscardBusy] = useState(false)
+  // a "changed elsewhere" hold whose overwrite is being confirmed: what the server holds now against what the user changed
+  const [overwriting, setOverwriting] = useState<{ entry: OutboxEntry; fields: { key: string; server: string | null; mine: string }[] } | null>(null)
+  const [overwriteBusy, setOverwriteBusy] = useState(false)
 
   const textOf = (entry: OutboxEntry) => describeOutboxEntry(entry, names.data ?? EMPTY_NAMES)
   const oneLine = (entry: OutboxEntry) => {
@@ -105,6 +111,39 @@ function OutboxList() {
       toast.error(err instanceof Error ? err.message : 'Gagal mengirim ulang.')
     } finally {
       setBusyId(null)
+    }
+  }
+
+  /** "Tetap kirim perubahan saya": shows, per changed field, the value on the server now and the user's own, then asks. */
+  const askOverwrite = async (entry: OutboxEntry) => {
+    setBusyId(entry.id)
+    try {
+      // the hold may be about a later entry of the same action
+      const target = snapshot.entries.find((e) => e.id === (entry.holdEntryId ?? entry.id)) ?? entry
+      const server = await readServerRow(repo, target.table, target.rowId)
+      const fields = Object.entries(target.patch ?? {}).map(([key, value]) => ({
+        key,
+        server: server ? describeFieldValue(key, server[key]) : null,
+        mine: describeFieldValue(key, value),
+      }))
+      setOverwriting({ entry, fields })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memeriksa catatan.')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  const confirmOverwrite = async () => {
+    if (!overwriting) return
+    setOverwriteBusy(true)
+    try {
+      await outbox.retry(overwriting.entry.id, { overwrite: true })
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal mengirim ulang.')
+    } finally {
+      setOverwriteBusy(false)
+      setOverwriting(null)
     }
   }
 
@@ -196,11 +235,22 @@ function OutboxList() {
                       </div>
                       {held && (
                         <>
-                          <p className="rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-900">{entry.holdReason ?? 'Ditolak server.'}</p>
+                          <p className="rounded-lg bg-orange-50 px-3 py-2 text-sm text-orange-900">
+                            {entry.holdReason ?? 'Ditolak server.'}
+                            {entry.holdEntryId && snapshot.entries.some((e) => e.id === entry.holdEntryId) && (
+                              <span className="mt-1 block text-xs">Menyangkut: {oneLine(snapshot.entries.find((e) => e.id === entry.holdEntryId) as OutboxEntry)}</span>
+                            )}
+                          </p>
                           <div className="flex flex-wrap gap-2">
-                            <Button size="sm" variant="secondary" icon={<RotateCcw className="h-4 w-4" />} onClick={() => void retry(entry)} loading={busyId === entry.id}>
-                              Kirim ulang
-                            </Button>
+                            {entry.holdCode === 'changed' ? (
+                              <Button size="sm" variant="secondary" icon={<RotateCcw className="h-4 w-4" />} onClick={() => void askOverwrite(entry)} loading={busyId === entry.id}>
+                                {KEEP_MINE_LABEL}
+                              </Button>
+                            ) : (
+                              <Button size="sm" variant="secondary" icon={<RotateCcw className="h-4 w-4" />} onClick={() => void retry(entry)} loading={busyId === entry.id}>
+                                Kirim ulang
+                              </Button>
+                            )}
                             <Button size="sm" variant="outline" icon={<Trash2 className="h-4 w-4" />} onClick={() => void askDiscard(entry)} disabled={busyId === entry.id}>
                               Buang
                             </Button>
@@ -215,6 +265,30 @@ function OutboxList() {
           </ol>
         </div>
       )}
+
+      <ConfirmDialog
+        open={overwriting !== null}
+        onClose={() => (overwriteBusy ? undefined : setOverwriting(null))}
+        onConfirm={() => void confirmOverwrite()}
+        loading={overwriteBusy}
+        title="Tetap kirim perubahan Anda?"
+        confirmLabel="Kirim perubahan saya"
+        cancelLabel="Batal"
+        message={
+          overwriting && (
+            <div className="space-y-2">
+              <p>Data ini sudah diubah dari perangkat lain. Bila dikirim, hanya kolom di bawah yang ditimpa dengan perubahan Anda; kolom lain di server tidak disentuh.</p>
+              <ul className="list-disc space-y-1 pl-5">
+                {overwriting.fields.map((f) => (
+                  <li key={f.key}>
+                    <strong>{columnLabel(f.key)}</strong>: di server sekarang {f.server === null ? '(tidak bisa dibaca sekarang)' : f.server}, perubahan Anda {f.mine}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
+        }
+      />
 
       <ConfirmDialog
         open={discarding !== null}
@@ -240,6 +314,9 @@ function OutboxList() {
                     ))}
                   </ul>
                 </>
+              )}
+              {deliveredPartsOf(discarding.cascade).length > 0 && (
+                <p className="font-medium text-orange-800">Bagian yang sudah terkirim tetap ada di server: {deliveredPartsOf(discarding.cascade).join('; ')}. Perbaiki sendiri bila perlu.</p>
               )}
             </div>
           )

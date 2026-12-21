@@ -6,7 +6,8 @@ import { MemoryRouter } from 'react-router'
 import { ToastProvider } from '../../components/ui'
 import { setMirrorForTests } from '../../lib/offline/mirror'
 import { setOutboxForTests } from '../../lib/offline/outbox'
-import { ORG, expense, makeDevice, payment, setOnline } from '../../lib/offline/outbox.testkit'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
+import { ORG, advance, expense, makeDevice, payment, setOnline } from '../../lib/offline/outbox.testkit'
 import { bindOrg } from '../../lib/repo/types'
 
 const ctx: { isLocalMode: boolean; repo: ReturnType<typeof bindOrg> | null } = { isLocalMode: false, repo: null }
@@ -174,6 +175,95 @@ describe('Belum terkirim', () => {
     expect((await server.list('expenses')).map((e) => e.amount).sort((a, b) => a - b)).toEqual([7_000, 25_000])
     expect(await server.list('payments')).toHaveLength(0)
     expect((await server.list('invoices')).some((i) => i.id === invoice.id)).toBe(false)
+    stop()
+  })
+
+  it('a record held as "changed elsewhere" offers "Tetap kirim perubahan saya": it lists the server value and the user value, and only then writes over it', async () => {
+    const { repo, server, outbox, ctl, stop } = await setup()
+    setOnline(false)
+    await repo.update('expenses', 'E1', { description: 'Lampu LED', amount: 30_000 })
+    advance()
+    await server.update('expenses', 'E1', { description: 'Lampu halogen', vendor: 'Toko B' })
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = row(/^1\. Ubah pengeluaran Rp 30\.000/)
+      expect(within(li).getByText('Ditahan')).toBeTruthy()
+      return li
+    })
+    expect(within(item).getByText('Data ini sudah diubah dari perangkat lain.')).toBeTruthy()
+    // the button says what it does; a plain "Kirim ulang" could never succeed
+    expect(within(item).queryByRole('button', { name: 'Kirim ulang' })).toBeNull()
+
+    fireEvent.click(within(item).getByRole('button', { name: 'Tetap kirim perubahan saya' }))
+    const dialog = await screen.findByRole('dialog')
+    const lines = within(dialog).getAllByRole('listitem').map((li) => li.textContent ?? '')
+    expect(lines).toHaveLength(2)
+    expect(lines.find((l) => l.includes('keterangan'))).toContain('di server sekarang Lampu halogen, perubahan Anda Lampu LED')
+    expect(lines.find((l) => l.includes('jumlah'))).toMatch(/di server sekarang Rp\s?25\.000, perubahan Anda Rp\s?30\.000/)
+    // Batal keeps it held, untouched
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Batal' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdCode: 'changed' })
+    expect(await server.get('expenses', 'E1')).toMatchObject({ description: 'Lampu halogen', amount: 25_000 })
+
+    ctl.log.length = 0
+    fireEvent.click(within(row(/^1\. Ubah pengeluaran/)).getByRole('button', { name: 'Tetap kirim perubahan saya' }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Kirim perubahan saya' }))
+    await screen.findByText('Tidak ada catatan yang belum terkirim')
+    // the user's fields are written; what the user did not change stays as the server has it
+    expect(await server.get('expenses', 'E1')).toMatchObject({ description: 'Lampu LED', amount: 30_000, vendor: 'Toko B' })
+    stop()
+  })
+
+  it('"Buang" of a group that was delivered in part says which parts stay on the server', async () => {
+    const { repo, ctl, outbox, server, stop } = await setup()
+    setOnline(false)
+    await runAsOfflineAction('Tagihan berikutnya', async () => {
+      const invoice = await repo.insert('invoices', {
+        org_id: ORG, property_id: 'P1', lease_id: 'L1', invoice_number: 'INV-202701-0001', period_type: 'monthly', period_start: '2027-01-01', period_end: '2027-01-31',
+        quantity: 1, base_amount: 300_000, addons_amount: 0, extra_amount: 0, discount_amount: 0, total_amount: 300_000, due_date: '2027-01-01', status: 'unpaid', notes: null,
+      } as never)
+      await repo.insert('payments', payment(invoice.id, 300_000))
+      await repo.update('leases', 'L1', { end_date: '2027-01-31' })
+    })
+    // the invoice and its payment arrive; the lease update is refused by the server
+    ctl.errors.push({ key: 'update:leases', error: new Error('Ditolak server.') })
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = row(/^1\. Ubah sewa/)
+      expect(within(li).getByText('Ditahan')).toBeTruthy()
+      return li
+    })
+    expect(await server.list('payments')).toHaveLength(1)
+
+    fireEvent.click(within(item).getByRole('button', { name: 'Buang' }))
+    const dialog = await screen.findByRole('dialog')
+    const note = within(dialog).getByText(/Bagian yang sudah terkirim tetap ada di server:/)
+    expect(note.textContent).toContain('Tambah tagihan INV-202701-0001')
+    expect(note.textContent).toContain('Tambah pembayaran')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Batal' }))
+    expect(await outbox.entries()).toHaveLength(1)
+
+    stop()
+  })
+
+  it('"Buang" of an entry whose action delivered nothing does not mention delivered parts', async () => {
+    const { repo, ctl, stop } = await setup()
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 300_000))
+    ctl.errors.push({ key: 'insert:payments', error: new Error('Ditolak server.') })
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = row('1. Pembayaran sewa Rp 300.000')
+      expect(within(li).getByText('Ditahan')).toBeTruthy()
+      return li
+    })
+    fireEvent.click(within(item).getByRole('button', { name: 'Buang' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByText(/sudah terkirim tetap ada di server/)).toBeNull()
     stop()
   })
 

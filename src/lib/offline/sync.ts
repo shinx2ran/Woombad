@@ -28,17 +28,24 @@
  *   - update: with a base updated_at the server's row is read first: gone -> held; changed since (updated_at differs)
  *     and a patched field differs -> held; all patched fields already equal -> delivered. After a success the new
  *     updated_at becomes the base of the later updates of the same row.
+ *   - a queued PAYMENT paid from the deposit (method 'deposit') is checked the same way against the deposit the server
+ *     holds for the lease (depositBalance of the server's payments and expenses, this entry's own row left out).
+ *   - ACTION PREFLIGHT: before the first still-queued entry of an action (actionGroup.ts) is sent, every entry of that
+ *     action that can be checked without writing is checked (rows still there and unchanged, no booking of the room by
+ *     another device, rent payments within the invoice, deposit payments within the deposit), once per run. If any
+ *     check fails nothing of the action is sent: the action's first entry is held with the reason and the rest wait.
  *   - a failed fetch ends the run quietly (nothing is held); any other error holds THAT entry with the text of the
  *     error and ends the run, so later entries stay pending and the order is kept.
  *   - when the queue is empty the whole copy is refreshed from the server, then the onSynced listeners are called.
  */
-import { invoiceNumber, nextInvoiceSequence, outstandingFor } from '../../domain/billing'
-import type { Invoice, Payment, Row, TableName } from '../../types/db'
-import { formatRupiah } from '../format'
+import { depositBalance, invoiceNumber, nextInvoiceSequence, outstandingFor } from '../../domain/billing'
+import { guardedNights, overlappingLease } from '../../domain/occupancy'
+import type { Expense, Invoice, Lease, Payment, Row, TableName } from '../../types/db'
+import { formatRupiah, todayISO } from '../format'
 import { isFetchFailure } from '../networkError'
 import type { Repo } from '../repo/types'
 import type { Mirror } from './mirror'
-import { getOutbox, type Outbox, type OutboxEntry, type OutboxSnapshot } from './outbox'
+import { getOutbox, type HoldCode, type Outbox, type OutboxEntry, type OutboxSnapshot } from './outbox'
 
 export const SYNC_EVERY_MS = 30_000
 const LOCK_NAME = 'woombad-outbox-sync'
@@ -49,6 +56,8 @@ export const HOLD_CHANGED_MESSAGE = 'Data ini sudah diubah dari perangkat lain.'
 export const HOLD_HIDDEN_MESSAGE = 'Data ini sudah ada di server tetapi tidak bisa dibaca. Periksa izin akun ini.'
 export const HOLD_INVOICE_GONE_MESSAGE = 'Tagihan ini sudah tidak ada atau dibatalkan di server.'
 export const holdOverpaidMessage = (left: number) => `Tagihan ini sudah dibayar dari perangkat lain. Sisa di server: ${formatRupiah(left)}.`
+export const HOLD_ROOM_MESSAGE = 'Kamar ini sudah dipesan dari perangkat lain untuk tanggal tersebut.'
+export const holdDepositMessage = (left: number) => `Deposit di server tidak cukup. Tersisa: ${formatRupiah(left)}.`
 const NUMBER_TAKEN_RE = /Nomor tagihan sudah dipakai/i
 
 export interface RenumberedInvoice {
@@ -118,6 +127,11 @@ function sameValue(a: unknown, b: unknown): boolean {
   if (a === b) return true
   if (a === undefined || b === undefined) return (a ?? null) === (b ?? null)
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+/** Every field of the patch already has the patched value in the server's row (this very patch, whose answer was lost). */
+function alreadyApplied(patch: Record<string, unknown>, server: Record<string, unknown>): boolean {
+  return Object.entries(patch).every(([key, value]) => value === undefined || sameValue(server[key], value))
 }
 
 /** A step of a run: delivered (the entry is gone), or the run must end. */
@@ -281,13 +295,16 @@ export class OutboxSync {
     this.setInfo({ running: true, ...(first.length > 0 ? { renumbered: [] } : {}) })
     let sent = 0
     let result: SyncResult | null = null
+    // the actions whose preflight passed in this run (once per action and run)
+    const checked = new Set<string>()
     try {
       while (!result) {
         if (this.stopped) {
           result = this.result('stopped', sent)
           break
         }
-        const [entry] = await this.outbox.entries()
+        const queue = await this.outbox.entries()
+        const [entry] = queue
         if (!entry) break
         if (this.mirror.generation !== generation) {
           result = this.result('stopped', sent)
@@ -296,6 +313,16 @@ export class OutboxSync {
         if (entry.state === 'held') {
           result = this.result('held', sent, { entry, reason: entry.holdReason ?? '' })
           break
+        }
+        if (entry.actionId && !checked.has(entry.actionId)) {
+          const refused = await this.preflight(entry, queue, generation)
+          if (refused) {
+            if (refused.kind === 'network') result = this.result('offline', sent)
+            else if (refused.kind === 'held') result = this.result('held', sent, refused)
+            else result = this.result('stopped', sent)
+            break
+          }
+          checked.add(entry.actionId)
         }
         const step = await this.sendEntry(entry, generation)
         if (step.kind === 'sent') sent++
@@ -324,8 +351,8 @@ export class OutboxSync {
 
   // ----- one entry -----
 
-  private async hold(entry: OutboxEntry, reason: string, generation: number): Promise<Step> {
-    await this.outbox.hold(entry.id, reason, generation)
+  private async hold(entry: OutboxEntry, reason: string, generation: number, why: { code?: HoldCode; entryId?: string } = {}): Promise<Step> {
+    await this.outbox.hold(entry.id, reason, generation, why)
     return { kind: 'held', entry, reason }
   }
 
@@ -340,10 +367,10 @@ export class OutboxSync {
 
   private async sendInsert(entry: OutboxEntry, generation: number): Promise<Step> {
     const invoiceId = entry.table === 'payments' ? entry.row?.invoice_id : null
-    if (typeof invoiceId === 'string' && entry.row?.kind === 'rent') {
+    if (entry.table === 'payments') {
       try {
-        const reason = await this.overpaidReason(entry, invoiceId)
-        if (reason) return await this.hold(entry, reason, generation)
+        const refusal = await this.paymentRefusal(entry, [])
+        if (refusal) return await this.hold(entry, refusal.reason, generation, { code: refusal.code })
       } catch (err) {
         if (isFetchFailure(err)) return { kind: 'network' }
         return this.hold(entry, messageOf(err), generation)
@@ -355,16 +382,129 @@ export class OutboxSync {
   }
 
   /**
-   * "Hold and ask": a rent payment queued here must not land on top of payments made from another device when that
-   * would pay the invoice twice. The server's invoice (total_amount already has the discount in it) and its rent
-   * payments, this entry's own row left out (a repeat of a send whose answer was lost), decide. null = it fits.
+   * "Hold and ask": a queued payment must not land on top of what other devices did meanwhile (null = it fits).
+   *  - a rent payment: the server's invoice (total_amount already has the discount in it) and its rent payments, this
+   *    entry's own row left out (a repeat of a send whose answer was lost), decide. An invoice that is not on the server
+   *    yet but is inserted earlier by the same action (`earlier`, the preflight) counts with the payments queued before.
+   *  - a payment from the deposit (method 'deposit'): the deposit the server holds for the lease, from the server's
+   *    payments and expenses (same function as the screen: depositBalance), this entry's own row left out, plus the
+   *    payments and refunds the same action queues before it (`earlier`).
+   * `earlier` = the entries of the same action queued before this one that are not on the server yet (none at send time:
+   * they were delivered, so the server's lists have them).
    */
-  private async overpaidReason(entry: OutboxEntry, invoiceId: string): Promise<string | null> {
-    const invoice = (await this.remote.get('invoices', invoiceId)) as Invoice | null
-    if (!invoice || invoice.status === 'void') return HOLD_INVOICE_GONE_MESSAGE
-    const payments = ((await this.remote.list('payments', { where: { invoice_id: invoiceId } as never })) as Payment[]).filter((p) => p.id !== entry.rowId)
-    const left = outstandingFor(invoice, payments)
-    return Number(entry.row?.amount ?? 0) > left ? holdOverpaidMessage(left) : null
+  private async paymentRefusal(entry: OutboxEntry, earlier: readonly OutboxEntry[]): Promise<{ reason: string; code: HoldCode } | null> {
+    const row = entry.row ?? {}
+    const queuedRow = (e: OutboxEntry) => (e.shown ?? e.row ?? {}) as Record<string, unknown>
+    const queuedInserts = (table: TableName) => earlier.filter((e) => e.kind === 'insert' && e.table === table)
+    const merge = <T extends { id: string }>(onServer: T[], queued: T[]): T[] => [...new Map([...onServer, ...queued].map((r) => [r.id, r])).values()].filter((r) => r.id !== entry.rowId)
+
+    const invoiceId = row.invoice_id
+    if (typeof invoiceId === 'string' && row.kind === 'rent') {
+      const remoteInvoice = (await this.remote.get('invoices', invoiceId)) as Invoice | null
+      const queuedInvoice = queuedInserts('invoices').find((e) => e.rowId === invoiceId)
+      const invoice = remoteInvoice ?? (queuedInvoice ? (queuedRow(queuedInvoice) as unknown as Invoice) : null)
+      if (!invoice || invoice.status === 'void') return { reason: HOLD_INVOICE_GONE_MESSAGE, code: 'gone' }
+      const onServer = remoteInvoice ? ((await this.remote.list('payments', { where: { invoice_id: invoiceId } as never })) as Payment[]) : []
+      const queued = queuedInserts('payments').map((e) => queuedRow(e) as unknown as Payment).filter((p) => p.invoice_id === invoiceId)
+      const left = outstandingFor(invoice, merge(onServer, queued))
+      if (Number(row.amount ?? 0) > left) return { reason: holdOverpaidMessage(left), code: 'overpaid' }
+    }
+
+    const leaseId = row.lease_id
+    if (row.method === 'deposit' && row.kind !== 'deposit' && typeof leaseId === 'string') {
+      const queuedLease = queuedInserts('leases').find((e) => e.rowId === leaseId)
+      const lease = ((await this.remote.get('leases', leaseId)) as Lease | null) ?? (queuedLease ? (queuedRow(queuedLease) as unknown as Lease) : null)
+      // no lease anywhere: the server refuses the row itself
+      if (!lease) return null
+      const onServer = (await this.remote.list('payments', { where: { lease_id: leaseId } as never })) as Payment[]
+      const expensesOnServer = (await this.remote.list('expenses', { where: { lease_id: leaseId } as never })) as Expense[]
+      const queued = queuedInserts('payments').map((e) => queuedRow(e) as unknown as Payment).filter((p) => p.lease_id === leaseId)
+      const queuedExpenses = queuedInserts('expenses').map((e) => queuedRow(e) as unknown as Expense).filter((x) => x.lease_id === leaseId)
+      const held = depositBalance(lease, merge(onServer, queued), merge(expensesOnServer, queuedExpenses)).held
+      if (Number(row.amount ?? 0) > held) return { reason: holdDepositMessage(Math.max(0, held)), code: 'deposit' }
+    }
+    return null
+  }
+
+  // ----- the preflight of an action -----
+
+  /**
+   * Before the first still-queued entry of an action is sent: everything of the action that can be checked without
+   * writing is checked, so a later entry that would be refused cannot leave the earlier ones on the server alone (an
+   * extension invoice without the extension, a tenant without the lease). Returns null when all is fine; otherwise the
+   * action's first entry is held with the reason (and the entry the reason is about, when it is another one) and
+   * nothing of the action is sent. A failed fetch ends the run quietly.
+   */
+  private async preflight(first: OutboxEntry, queue: readonly OutboxEntry[], generation: number): Promise<Step | null> {
+    const group = queue.filter((e) => e.actionId === first.actionId)
+    // an action of one entry that is not a lease has nothing to check ahead: its own send-time checks cover it
+    if (group.length === 1 && first.table !== 'leases') return null
+    try {
+      const refusal = await this.preflightGroup(group)
+      if (refusal) return await this.hold(first, refusal.reason, generation, { code: refusal.code, entryId: refusal.entry.id })
+    } catch (err) {
+      if (isFetchFailure(err)) return { kind: 'network' }
+      return this.hold(first, messageOf(err), generation)
+    }
+    return null
+  }
+
+  private async preflightGroup(group: readonly OutboxEntry[]): Promise<{ reason: string; code: HoldCode; entry: OutboxEntry } | null> {
+    const serverRows = new Map<string, Record<string, unknown> | null>()
+    const serverRow = async (table: TableName, id: string) => {
+      const key = `${table}:${id}`
+      if (!serverRows.has(key)) serverRows.set(key, (await this.remote.get(table, id)) as Record<string, unknown> | null)
+      return serverRows.get(key) ?? null
+    }
+    const roomLeases = new Map<string, Lease[]>()
+    // each lease as the action leaves it after every entry so far (an action may change one lease twice)
+    const leaseNow = new Map<string, Lease>()
+    const today = todayISO()
+
+    /** The booking rule of the database (leases_overlap_guard) on the server's current leases of the room. */
+    const roomRefusal = async (before: Lease | null, after: Lease, entry: OutboxEntry) => {
+      const nights = guardedNights(before, after, today)
+      if (!nights) return null
+      if (!roomLeases.has(after.room_id)) roomLeases.set(after.room_id, (await this.remote.list('leases', { where: { room_id: after.room_id } as never })) as Lease[])
+      const other = overlappingLease(roomLeases.get(after.room_id) ?? [], after.room_id, nights.from, nights.to, after.id)
+      return other ? { reason: HOLD_ROOM_MESSAGE, code: 'room' as const, entry } : null
+    }
+
+    for (const [index, entry] of group.entries()) {
+      const earlier = group.slice(0, index)
+      if (entry.kind === 'insert') {
+        if (entry.table === 'leases') {
+          const lease = (entry.shown ?? entry.row) as unknown as Lease
+          leaseNow.set(entry.rowId, lease)
+          const refusal = await roomRefusal(null, lease, entry)
+          if (refusal) return refusal
+        } else if (entry.table === 'payments') {
+          const refusal = await this.paymentRefusal(entry, earlier)
+          if (refusal) return { ...refusal, entry }
+        }
+        continue
+      }
+      const patch = entry.patch ?? {}
+      let server: Record<string, unknown> | null = null
+      if (entry.baseUpdatedAt !== null) {
+        server = await serverRow(entry.table, entry.rowId)
+        if (!server) return { reason: HOLD_MISSING_MESSAGE, code: 'missing', entry }
+        // an invoice's updated_at moves when this action's own payment is delivered; the sender adopts the new one then
+        const movedByOwnPayment = entry.table === 'invoices' && earlier.some((e) => e.kind === 'insert' && e.table === 'payments' && e.row?.invoice_id === entry.rowId)
+        if (server.updated_at !== entry.baseUpdatedAt && !movedByOwnPayment && !alreadyApplied(patch, server)) return { reason: HOLD_CHANGED_MESSAGE, code: 'changed', entry }
+      }
+      if (entry.table === 'leases') {
+        const queuedLease = earlier.find((e) => e.kind === 'insert' && e.table === 'leases' && e.rowId === entry.rowId)
+        const before = leaseNow.get(entry.rowId) ?? ((server ?? (await serverRow('leases', entry.rowId))) as unknown as Lease | null) ?? (queuedLease ? ((queuedLease.shown ?? queuedLease.row) as unknown as Lease) : null)
+        if (before) {
+          const after = { ...before, ...patch } as Lease
+          leaseNow.set(entry.rowId, after)
+          const refusal = await roomRefusal(before, after, entry)
+          if (refusal) return refusal
+        }
+      }
+    }
+    return null
   }
 
   /** A payment was delivered: the trigger moved its invoice's updated_at. Read the invoice back so later updates are not held falsely. */
@@ -398,7 +538,7 @@ export class OutboxSync {
   /** The insert was refused as a repeat: the row is the one this entry sent (a response was lost). Read it back. */
   private async alreadyThere(entry: OutboxEntry, generation: number): Promise<Step> {
     const row = await this.remote.get(entry.table, entry.rowId)
-    if (!row) return this.hold(entry, HOLD_HIDDEN_MESSAGE, generation)
+    if (!row) return this.hold(entry, HOLD_HIDDEN_MESSAGE, generation, { code: 'hidden' })
     return this.finish(entry, row, generation)
   }
 
@@ -446,11 +586,10 @@ export class OutboxSync {
     try {
       if (entry.baseUpdatedAt !== null) {
         const server = (await this.remote.get(entry.table, entry.rowId)) as Record<string, unknown> | null
-        if (!server) return this.hold(entry, HOLD_MISSING_MESSAGE, generation)
+        if (!server) return this.hold(entry, HOLD_MISSING_MESSAGE, generation, { code: 'missing' })
         if (server.updated_at !== entry.baseUpdatedAt) {
-          const applied = Object.entries(patch).every(([key, value]) => value === undefined || sameValue(server[key], value))
           // another device changed the row: only a patch that is already in it (this one, whose answer was lost) is delivered
-          if (!applied) return this.hold(entry, HOLD_CHANGED_MESSAGE, generation)
+          if (!alreadyApplied(patch, server)) return this.hold(entry, HOLD_CHANGED_MESSAGE, generation, { code: 'changed' })
           return await this.finish(entry, server as unknown as Row<TableName>, generation)
         }
       }

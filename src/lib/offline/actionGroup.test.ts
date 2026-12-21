@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { currentAction, runAsOfflineAction } from './actionGroup'
-import { discardCascade, type OutboxEntry } from './outbox'
+import { discardCascade, OfflineRefusedError, type OutboxEntry } from './outbox'
 import { ORG, expense, makeDevice, payment, setOnline } from './outbox.testkit'
 
 beforeEach(() => {
@@ -26,20 +26,21 @@ const entry = (seq: number, over: Partial<OutboxEntry>): OutboxEntry => ({
 })
 
 describe('runAsOfflineAction', () => {
-  it('marks every entry queued inside it with one id and the label; an entry outside it stands alone', async () => {
-    const { repo, outbox } = await makeDevice()
+  it('marks every entry queued inside it with one id and the label; a write outside any action is refused, nothing is queued', async () => {
+    const { repo, rawRepo, outbox } = await makeDevice()
     setOnline(false)
     expect(currentAction()).toBeNull()
     await runAsOfflineAction('Pengeluaran', async () => {
       await repo.insert('expenses', expense(1))
       await repo.insert('expenses', expense(2))
     })
-    await repo.insert('expenses', expense(3))
-    const [a, b, c] = await outbox.entries()
+    // default deny (SPEC 7.35.4): without an action the write is not queued
+    await expect(rawRepo.insert('expenses', expense(3))).rejects.toBeInstanceOf(OfflineRefusedError)
+    const [a, b, ...rest] = await outbox.entries()
+    expect(rest).toEqual([])
     expect(a.actionId).toBeTruthy()
     expect(a.actionId).toBe(b.actionId)
     expect(a.actionLabel).toBe('Pengeluaran')
-    expect(c.actionId).toBeNull()
     expect(currentAction()).toBeNull()
   })
 
@@ -241,3 +242,33 @@ async function deviceWithTakenNumber() {
   await repo.update('invoices', invoice.id, { notes: 'lihat INV-202701-0001' })
   return { ...device, generationOf: () => device.mirror.generation }
 }
+
+describe('an invoice number inside a text matches whole numbers only (finding E)', () => {
+  it('discardCascade: INV-202701-1000 does not take what quotes INV-202701-10000, but takes what quotes it followed by a non-digit', () => {
+    const entries = [
+      entry(1, { table: 'invoices', rowId: 'i1', row: { id: 'i1', invoice_number: 'INV-202701-1000' } }),
+      entry(2, { table: 'payments', rowId: 'p2', row: { id: 'p2', notes: 'Kelebihan pembayaran INV-202701-10000' } }),
+      entry(3, { table: 'payments', rowId: 'p3', row: { id: 'p3', notes: 'Kelebihan pembayaran INV-202701-1000 – DP' } }),
+      entry(4, { table: 'payments', rowId: 'p4', row: { id: 'p4', notes: 'lihat INV-202701-1000.' } }),
+      entry(5, { table: 'payments', rowId: 'p5', row: { id: 'p5', notes: 'INV-202701-1000' } }),
+    ]
+    expect(discardCascade(entries, 'e1').map((e) => e.id)).toEqual(['e1', 'e3', 'e4', 'e5'])
+  })
+
+  it('renumber replaces INV-202701-1000 but leaves INV-202701-10000 alone, in the entries and in the copy', async () => {
+    const { repo, outbox, mirror } = await makeDevice()
+    setOnline(false)
+    const invoice = await runAsOfflineAction('Tagihan berikutnya', () => repo.insert('invoices', invoiceRow('INV-202701-1000')))
+    const other = await runAsOfflineAction('Pembayaran sewa', () =>
+      repo.insert('payments', payment('', 50_000, { invoice_id: null, kind: 'other', notes: 'Kelebihan pembayaran INV-202701-10000 dan INV-202701-1000' })),
+    )
+    const [inv] = await outbox.entries()
+    await outbox.renumber(inv.id, 'INV-202701-1001', mirror.generation)
+    const later = (await outbox.entries())[1]
+    const text = 'Kelebihan pembayaran INV-202701-10000 dan INV-202701-1001'
+    expect(later.row).toMatchObject({ notes: text })
+    expect(later.shown).toMatchObject({ notes: text })
+    expect((await mirror.read('payments'))!.rows.find((p) => p.id === other.id)!.notes).toBe(text)
+    expect((await repo.get('invoices', invoice.id))!.invoice_number).toBe('INV-202701-1001')
+  })
+})

@@ -62,6 +62,20 @@ const COLUMN_LABEL: Record<string, string> = {
 /** Columns whose number is a sum of money. */
 const MONEY_COLUMN: ReadonlySet<string> = new Set(['amount', 'deposit_amount', 'total_amount', 'discount_amount', 'extra_amount'])
 
+/** A column in the owner's words ("tanggal selesai"); an unlisted column is shown by its own name, underscores as spaces. */
+export function columnLabel(key: string): string {
+  return COLUMN_LABEL[key] ?? key.replace(/_/g, ' ')
+}
+
+/** A column's value as a person reads it: money in Rupiah, a date as a date, nothing as "(kosong)". */
+export function describeFieldValue(key: string, value: unknown): string {
+  if (value === null || value === undefined || value === '') return '(kosong)'
+  if (MONEY_COLUMN.has(key) && (typeof value === 'number' || typeof value === 'string')) return formatRupiah(Number(value))
+  if (/_date$/.test(key) && typeof value === 'string') return formatDate(value)
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
 const str = (value: unknown): string | null => (typeof value === 'string' && value.trim() !== '' ? value : null)
 const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : Number(value ?? 0) || 0)
 

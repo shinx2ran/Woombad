@@ -7,6 +7,7 @@ import type { Insert, Invoice, Row, TableName, Update } from '../../types/db'
 import { deriveInvoiceStatus, paidAmountFor } from '../../domain/billing'
 import { emptyLocalDb, LocalRepo, type LocalDb } from '../repo/localRepo'
 import { OfflineRepo } from '../repo/offlineRepo'
+import { runAsOfflineAction } from './actionGroup'
 import type { Repo } from '../repo/types'
 import type { LockRunner, OutboxSignal } from './crossTab'
 import { MemoryKvStore } from './kvStore'
@@ -197,6 +198,23 @@ export function fakeSignalHub(): () => OutboxSignal {
   }
 }
 
+/**
+ * The app's repo as the screens use it: every write is made inside an offline action (queueing is default-deny, see
+ * actionGroup.ts), one action per call unless the test opens its own (a call inside it joins it). `device.rawRepo` is the
+ * OfflineRepo itself, for a test of what happens to a write outside any action.
+ */
+export function inActions(repo: OfflineRepo): OfflineRepo {
+  return new Proxy(repo, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+      if (typeof value !== 'function') return value
+      const bound = (value as (...args: unknown[]) => unknown).bind(target)
+      if (prop === 'insert' || prop === 'insertMany' || prop === 'update') return (...args: unknown[]) => runAsOfflineAction('Tes', async () => bound(...args))
+      return bound
+    },
+  })
+}
+
 /** A device: its copy (mirror + outbox), the app's repo on top of a fake server, and the sender. */
 export async function makeDevice(
   options: { server?: FakeServer; mirror?: Mirror; store?: MemoryKvStore; locks?: LockManagerLike | null; storeLock?: LockRunner; signal?: OutboxSignal } = {},
@@ -206,11 +224,12 @@ export async function makeDevice(
   const store = options.store ?? new MemoryKvStore()
   const mirror = options.mirror ?? new Mirror(store, () => new Date(NOW), options.storeLock)
   const outbox = new Outbox(mirror, { signal: options.signal ?? null })
-  const repo = new OfflineRepo(remote, mirror, outbox)
+  const rawRepo = new OfflineRepo(remote, mirror, outbox)
+  const repo = inActions(rawRepo)
   const sync = new OutboxSync({ remote, mirror, outbox, orgId: ORG, locks: options.locks === undefined ? null : options.locks })
   await mirror.refreshAll(ORG, remote)
   ctl.log.length = 0
-  return { server, remote, ctl, store, mirror, outbox, repo, sync }
+  return { server, remote, ctl, store, mirror, outbox, repo, rawRepo, sync }
 }
 
 export const sent = (ctl: Control, prefix: string) => ctl.log.filter((l) => l.startsWith(prefix))

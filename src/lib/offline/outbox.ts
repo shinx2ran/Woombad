@@ -9,7 +9,9 @@
  *   outbox.subscribe(cb) / getSnapshot()  for React `useSyncExternalStore`; the snapshot is `{ entries, pending, held,
  *                                        total }`, replaced (new object) only when something changed
  *   outbox.load()                       read the queue from the device once (call it when the app starts)
- *   outbox.retry(id)                    a held entry goes back to pending; the sender then tries it again
+ *   outbox.retry(id, {overwrite?})      a held entry goes back to pending; the sender then tries it again. `overwrite` (a
+ *                                        hold because the row changed elsewhere) drops the base updated_at of the row's
+ *                                        queued updates, so the user's fields are written over the server's row
  *   outbox.previewDiscard(id)           dry run: the entries a discard would remove (the entry itself, the other entries
  *                                        of its action and everything that depends on any of them), for the confirm dialog
  *   outbox.discard(id)                  removes them, takes the rows they created out of the device copy and puts the
@@ -50,6 +52,13 @@ export class OfflineRefusedError extends Error {
 }
 
 export type OutboxKind = 'insert' | 'update'
+/**
+ * Why an entry is held, for the screen (machine-readable next to the text): 'changed' = the row was changed from another
+ * device (the user may choose to write over it), 'missing' = the row is gone, 'room' = the room was booked elsewhere,
+ * 'overpaid' / 'deposit' = the server's payments or deposit no longer cover it, 'gone' = its invoice is gone or void,
+ * 'hidden' = it is on the server but cannot be read, 'other' = the server refused it (the text is the server's).
+ */
+export type HoldCode = 'changed' | 'missing' | 'room' | 'overpaid' | 'deposit' | 'gone' | 'hidden' | 'other'
 /** pending = waits for its turn; held = the server refused it (or the row changed elsewhere): needs a decision */
 export type OutboxState = 'pending' | 'held'
 
@@ -84,6 +93,18 @@ export interface OutboxEntry {
   state: OutboxState
   /** Indonesian text of why the entry is held; null while pending */
   holdReason: string | null
+  /** machine-readable form of `holdReason` (absent in entries stored before it existed: treated as 'other') */
+  holdCode?: HoldCode | null
+  /**
+   * The entry the hold is about when that is not this one: the sender checks a whole action before it sends its first
+   * entry and holds that first entry for a problem of a later one. null/absent = this entry.
+   */
+  holdEntryId?: string | null
+  /**
+   * Short Indonesian descriptions of the entries of the same action that the server already took (delivered in an
+   * earlier run). They stay on the server whatever happens to this entry, so the discard dialog names them.
+   */
+  deliveredParts?: string[]
   /** how many times the server refused it */
   attempts: number
 }
@@ -240,13 +261,25 @@ export class Outbox {
     return result
   }
 
-  /** A held entry goes back to pending. Returns false when there is no such entry. */
-  async retry(id: string): Promise<boolean> {
+  /**
+   * A held entry goes back to pending. Returns false when there is no such entry. With `overwrite` (a hold because the
+   * row was changed from another device, and the user chose to keep their own change) the base updated_at of every
+   * queued update of that row is dropped, so the sender writes the changed fields over the server's current row.
+   */
+  async retry(id: string, options: { overwrite?: boolean } = {}): Promise<boolean> {
     const found = await this.mutate(async ({ state }) => {
       const entry = state.entries.find((e) => e.id === id)
       if (!entry) return false
+      if (options.overwrite) {
+        const target = state.entries.find((e) => e.id === (entry.holdEntryId ?? entry.id)) ?? entry
+        for (const e of state.entries) {
+          if (e.kind === 'update' && e.table === target.table && e.rowId === target.rowId) e.baseUpdatedAt = null
+        }
+      }
       entry.state = 'pending'
       entry.holdReason = null
+      entry.holdCode = null
+      entry.holdEntryId = null
       return true
     })
     if (found) this.notify('retried')
@@ -313,6 +346,11 @@ export class Outbox {
       const index = state.entries.findIndex((e) => e.id === entryId)
       if (index < 0) return false
       const [entry] = state.entries.splice(index, 1)
+      // the rest of its action must know this part is on the server now (the discard dialog says so)
+      if (entry.actionId) {
+        const part = describeEntry(entry)
+        for (const later of state.entries) if (later.actionId === entry.actionId) later.deliveredParts = [...(later.deliveredParts ?? []), part]
+      }
       const newBase = entry.kind === 'update' && serverRow && typeof serverRow.updated_at === 'string' ? serverRow.updated_at : null
       if (newBase) {
         for (const later of state.entries) {
@@ -355,12 +393,14 @@ export class Outbox {
   }
 
   /** The server refused the entry: it stays queued, marked held with the reason, and blocks the ones after it. */
-  async hold(entryId: string, reason: string, generation: number): Promise<void> {
+  async hold(entryId: string, reason: string, generation: number, why: { code?: HoldCode; entryId?: string } = {}): Promise<void> {
     await this.mutate(async ({ state }) => {
       const entry = state.entries.find((e) => e.id === entryId)
       if (!entry) return
       entry.state = 'held'
       entry.holdReason = reason
+      entry.holdCode = why.code ?? 'other'
+      entry.holdEntryId = why.entryId && why.entryId !== entryId ? why.entryId : null
       entry.attempts += 1
     }, generation)
   }
@@ -402,8 +442,8 @@ export class Outbox {
           let hit = false
           for (const key of Object.keys((e.kind === 'insert' ? e.shown : e.patch) ?? {})) {
             const value = next[key]
-            if (typeof value === 'string' && value.includes(old)) {
-              next[key] = value.split(old).join(invoiceNumber)
+            if (typeof value === 'string' && mentionsNumber(value, old)) {
+              next[key] = replaceNumber(value, old, invoiceNumber)
               hit = true
             }
           }
@@ -420,10 +460,27 @@ export class Outbox {
   }
 }
 
-/** The top-level text values of `source` with `from` replaced by `to` (null stays null). */
+/**
+ * Whether `text` quotes the invoice number `number`. A number followed by another digit is a different number
+ * (INV-202701-1000 is not in "INV-202701-10000"), so only a match not followed by a digit counts.
+ */
+export function mentionsNumber(text: string, number: string): boolean {
+  return numberPattern(number).test(text)
+}
+
+function numberPattern(number: string): RegExp {
+  return new RegExp(`${number.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d)`, 'g')
+}
+
+/** `text` with every whole occurrence of the invoice number `from` replaced by `to` (same rule as mentionsNumber). */
+function replaceNumber(text: string, from: string, to: string): string {
+  return text.replace(numberPattern(from), () => to)
+}
+
+/** The top-level text values of `source` with the invoice number `from` replaced by `to` (null stays null). */
 function replaceInStrings(source: Record<string, unknown> | null, from: string, to: string): Record<string, unknown> | null {
   if (!source) return source
-  return Object.fromEntries(Object.entries(source).map(([key, value]) => [key, typeof value === 'string' && value.includes(from) ? value.split(from).join(to) : value]))
+  return Object.fromEntries(Object.entries(source).map(([key, value]) => [key, typeof value === 'string' && mentionsNumber(value, from) ? replaceNumber(value, from, to) : value]))
 }
 
 async function readStored(step: MirrorStep): Promise<StoredOutbox | undefined> {
@@ -451,7 +508,7 @@ function dependsOn(later: OutboxEntry, gone: OutboxEntry): boolean {
   if (values.includes(gone.rowId)) return true
   // the excess payment of a paid invoice only quotes its number ("Kelebihan pembayaran INV-...")
   const number = gone.table === 'invoices' ? (gone.row ?? gone.shown)?.invoice_number : null
-  return typeof number === 'string' && number !== '' && values.some((v) => v.includes(number))
+  return typeof number === 'string' && number !== '' && values.some((v) => mentionsNumber(v, number))
 }
 
 /**
@@ -480,6 +537,11 @@ export function discardCascade(entries: readonly OutboxEntry[], id: string): Out
     }
   }
   return ordered.filter((e) => taken.has(e))
+}
+
+/** The parts of the entries' actions that are already on the server (deduplicated, in the order they were delivered). */
+export function deliveredPartsOf(entries: readonly OutboxEntry[]): string[] {
+  return [...new Set(entries.flatMap((e) => e.deliveredParts ?? []))]
 }
 
 // ---------- applying the queue to rows ----------

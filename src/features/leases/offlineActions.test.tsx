@@ -316,6 +316,56 @@ describe('actions that are not on the routine list queue nothing', () => {
     }
   })
 
+  // finding A (SPEC 7.35.4): the gate passed while online, then the connection drops half-way through the action
+  describe('a gated action whose connection drops after its first write is never half-queued', () => {
+    const drop = (ctl: { errors: { key: string; error: Error; once?: boolean }[] }, key: string) => ctl.errors.push({ key, error: new TypeError('Failed to fetch'), once: true })
+
+    it('check-out: the refund expense that fails its fetch is not queued; the network error comes back', async () => {
+      const dev = await setup()
+      const { lease, invoice } = await dev.read()
+      const future = (await dev.server.get('invoices', 'I2')) as Invoice
+      // the future invoice is voided first (reaches the server), then the refund is the next queueable write
+      drop(dev.ctl, 'insert:expenses')
+      await expect(
+        dev.actions.checkout({ lease, checkoutDate: '2026-12-20', invoices: [invoice, future], payments: [], settlement: { refund: 100_000, rent: 0, damage: 0, damageNotes: '' } as never, partialDecisions: {} }),
+      ).rejects.toThrow('Failed to fetch')
+      expect(sent(dev.ctl, 'update:invoices:I2')).toHaveLength(1)
+      expect(await dev.outbox.entries()).toEqual([])
+      expect((await dev.server.get('leases', 'L1'))!.status).toBe('active')
+    })
+
+    it('Bayar & perpanjang with a permanent type switch: the invoice that fails its fetch is not queued', async () => {
+      const dev = await setup()
+      const { lease, invoice } = await dev.read()
+      const future = (await dev.server.get('invoices', 'I2')) as Invoice
+      drop(dev.ctl, 'insert:invoices')
+      await expect(
+        dev.actions.issueInvoice({ lease, addons: [], quantity: 1, periodType: 'weekly', pricePerPeriod: 300_000, makePermanent: true, notes: null, existingInvoices: [invoice, future], orgInvoices: [invoice, future] }),
+      ).rejects.toThrow('Failed to fetch')
+      expect(await dev.outbox.entries()).toEqual([])
+      expect(await dev.server.list('invoices')).toHaveLength(2)
+    })
+
+    it('paying with a discount: the payment that fails its fetch is not queued behind the discount', async () => {
+      const dev = await setup()
+      const { lease, invoice } = await dev.read()
+      drop(dev.ctl, 'insert:payments')
+      await expect(
+        dev.actions.recordRentPayment({ invoice, lease, payments: [], amount: 800_000, method: 'cash', paidAt: '2026-12-19', notes: null, settleWithDiscount: true }),
+      ).rejects.toThrow('Failed to fetch')
+      expect(await dev.outbox.entries()).toEqual([])
+      expect(await dev.server.list('payments')).toHaveLength(0)
+    })
+
+    it('a routine action still queues the same failure (the payment is queued, once)', async () => {
+      const dev = await setup()
+      const { lease, invoice } = await dev.read()
+      drop(dev.ctl, 'insert:payments')
+      await dev.actions.recordRentPayment({ invoice, lease, payments: [], amount: 400_000, method: 'cash', paidAt: '2026-12-19', notes: null })
+      expect((await dev.outbox.entries()).map((e) => e.table)).toEqual(['payments'])
+    })
+  })
+
   it('a routine action stays allowed: check-in style writes (tenant, lease, expense) queue offline', async () => {
     const dev = await setup()
     setOnline(false)
