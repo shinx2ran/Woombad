@@ -34,10 +34,36 @@ Permintaan pemilik (19 Des 2026): PWA tetap bisa dipakai saat offline, lalu meny
 | Tahap | Isi | Selesai bila |
 |---|---|---|
 | 1. Lihat saat offline | Cermin data, baca dari cermin, buka aplikasi offline, pita "Offline, data per jam ..". Simpan masih ditolak dengan pesan jelas. | Enam pemeriksaan lulus; uji unit `OfflineRepo`; uji Playwright atau uji komponen untuk pita offline. |
-| 2. Catat saat offline | Outbox, operasi rutin yang diizinkan, sinkron otomatis, layar "Belum terkirim", aturan bentrok. | Uji sinkron dengan server tiruan (idempoten, urutan, penolakan, nomor tagihan kembar, `updated_at` basi); `breaker` pada logika uang dan sinkron. |
+| 2. Catat saat offline | Outbox, operasi rutin yang diizinkan, sinkron otomatis, layar "Belum terkirim", aturan bentrok. **Sudah dibangun (19 Des 2026, SPEC 7.35.4)**: mesin antrean + sinkron, penolakan di awal untuk semua tindakan di luar daftar izin, pita, layar Belum terkirim, konfirmasi Keluar. `breaker` sudah meninjau; temuannya (dua tab, kelompok tindakan, pengembalian baris saat buang, ubahan minimal, nomor tagihan di teks, dasar `updated_at` sesudah pembayaran, tahan kelebihan bayar) sudah diperbaiki. Dua peninjauan berikutnya (19 Des 2026) menemukan lima hal yang sudah diperbaiki: antre = tolak secara bawaan (lingkup online-saja), pemeriksaan awal per tindakan di pengirim dan daftar bagian yang sudah terkirim, tombol Tetap kirim perubahan saya untuk bentrok "diubah dari perangkat lain", cek jaminan di server, nomor tagihan utuh pada Buang. Tinggal: PR. | Uji sinkron dengan server tiruan (idempoten, urutan, penolakan, nomor tagihan kembar, `updated_at` basi); `breaker` pada logika uang dan sinkron. |
 | 3. Pengerasan | Foto (KTP, nota) yang diambil offline, batas umur cermin, pesan di Pengaturan. | Diputuskan setelah tahap 2 dipakai pemilik. |
 
 Setiap tahap: PR sendiri ke `master`, digabung setelah CI hijau.
+
+## Tahap 2: aturan rinci (diputuskan 19 Des 2026)
+
+Tahap 1 sudah live (PR #61).
+
+**Yang boleh saat offline** (daftar izin per tindakan; tindakan lain ditolak di awal dengan "butuh koneksi internet", sebelum ada yang tersimpan):
+catat pembayaran sewa dan deposit, buat tagihan berikutnya / perpanjang, biaya tambahan, check-in cepat, sewa baru, tambah/ubah penghuni, tambah/ubah pengeluaran (termasuk hasil pindai di perangkat), tambah/ubah daftar tunggu.
+
+**Tetap butuh online:** semua hapus, batalkan tagihan (void), ubah/hapus pembayaran, check-out dan batal sewa, pindah kamar, ubah tanggal mulai, ubah harga, kos dan kamar, anggota dan undangan, data historis, unggah foto.
+
+**Antrean (outbox):**
+- Operasi `insert` / `insertMany` / `update` dicatat berurutan di IndexedDB bersama baris hasilnya, lalu diterapkan ke cermin dengan aturan `LocalRepo` (bentrok kamar, bentuk tagihan). Status tagihan setelah pembayaran dihitung di cermin saja; di server pemicu database yang menghitungnya.
+- Selama antrean belum kosong, semua tulisan yang diizinkan masuk antrean (urutan dijaga), tulisan lain ditolak, dan setiap baca (online maupun offline) menampilkan catatan yang belum terkirim di atas data server.
+- Kirim: berurutan, satu per satu. Insert yang idnya sudah ada di server = sudah terkirim. Nomor tagihan yang sudah dipakai = diberi nomor berikutnya otomatis. Update membawa `updated_at` asal: bila baris di server sudah berubah dan isinya berbeda, ditahan. Gangguan jaringan = coba lagi nanti. Penolakan lain = antrean berhenti pada operasi itu.
+- Operasi yang ditahan tampil di layar "Belum terkirim" dengan alasan dari server; pilihan: kirim ulang atau buang. Membuang juga membuang, setelah konfirmasi yang mendaftar semuanya: semua operasi dari **tindakan** yang sama (satu ketukan = satu kelompok, `runAsOfflineAction`) dan operasi sesudahnya yang bergantung padanya (baris yang sama, id sebagai kunci asing, nomor tagihan tertulis di teks), berantai. Baris yang diubah dikembalikan seperti semula; online dibaca ulang dari server.
+- **Ubahan minimal**: yang diantrekan untuk update hanya kolom yang nilainya benar-benar berbeda dari baris saat ini; tanpa selisih, tidak ada yang diantrekan.
+- **Tahan kelebihan bayar** (aturan pemilik "tahan dan tanya"): pembayaran sewa antrean tidak dikirim bila tagihannya sudah hilang/void di server, atau bila pembayaran sewa yang sudah ada di server ditambah pembayaran ini melebihi total tagihan (dibayar dari perangkat lain). Ditahan dengan sisa di server; tidak ada yang dikirim.
+- **Antre = tolak secara bawaan**: tulisan hanya diantrekan di dalam tindakan offline (`runAsOfflineAction`) dan di luar lingkup online-saja (`runOnlineOnly`). Tindakan yang butuh server (check-out, batal sewa, ..., cabang "Jadikan tetap" dan bayar dengan diskon) berjalan di lingkup itu: bila koneksi putus di tengah, galat jaringan dilempar dan tidak ada yang diantrekan.
+- **Pemeriksaan awal per tindakan** (preflight di pengirim): sebelum catatan pertama sebuah tindakan dikirim, semua catatannya yang bisa diperiksa tanpa menulis diperiksa (baris masih ada dan tidak berubah, kamar tidak dipesan perangkat lain, pembayaran sewa tidak melebihi tagihan termasuk yang dimasukkan tindakan yang sama, pembayaran jaminan tidak melebihi jaminan di server). Satu saja gagal = tidak ada yang dikirim; catatan pertama ditahan dengan alasannya. Catatan sisa menyimpan bagian yang sudah terkirim; Buang menyebutnya ("Bagian yang sudah terkirim tetap ada di server: ...").
+- **Ditahan karena diubah dari perangkat lain**: tombolnya "Tetap kirim perubahan saya" (konfirmasi per kolom: nilai server sekarang dan nilai Anda); menyetujui membuang dasar `updated_at` supaya hanya kolom Anda yang menimpa baris server. Alasan ditahan punya kode (`holdCode`) di samping teks.
+- **Nomor tagihan di teks** dicocokkan utuh (INV-202701-1000 bukan INV-202701-10000), baik saat Buang maupun saat nomor diganti.
+- **Dua tab**: antrean dan salinan diubah di bawah kunci antar tab (`navigator.locks`) dan dibaca dari penyimpanan di dalam kunci; perubahan diumumkan lewat `BroadcastChannel`.
+- Setelah antrean kosong, cermin disegarkan penuh dari server.
+- Keluar dengan antrean berisi: peringatan dulu. Sesi yang berakhir sendiri (token ditolak server) tidak menghapus antrean; antrean dilanjutkan saat akun yang sama masuk lagi.
+
+**Batas yang diketahui tahap 2:** waktu catat di server (`created_at`, log audit) adalah waktu kirim, bukan waktu ketuk; tanggal bayar tetap yang diisi. Foto tidak ikut antrean.
 
 ## Batas yang diketahui
 

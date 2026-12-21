@@ -31,6 +31,8 @@ import { PlateInput } from './PlateInput'
 import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
 import { PAY_MODE_LABEL, scannedExtraFields, validatePayment, type PayMode } from './newLeaseUtils'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
+import { photoFailureDetail } from '../../lib/offline/requireOnline'
 
 interface DraftAddon {
   key: string
@@ -290,7 +292,7 @@ export function NewLeasePage() {
   }
 
   // ---------- save ----------
-  const save = async () => {
+  const saveSteps = async () => {
     setTouched(true)
     if (hasErrors || !periodPreview || !room) {
       toast.error('Lengkapi data yang ditandai merah.')
@@ -312,7 +314,7 @@ export function NewLeasePage() {
             const path = await repo.uploadFile('ktp', `${createdTenant.id}.jpg`, scanImage, 'image/jpeg')
             if (path) await repo.update('tenants', createdTenant.id, { ktp_image_path: path })
           } catch (err) {
-            toast.error(`Foto dokumen gagal diunggah: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Sewa tetap disimpan.`)
+            toast.error(`Foto dokumen gagal diunggah: ${photoFailureDetail(err)}. Sewa tetap disimpan.`)
           }
         }
       }
@@ -391,6 +393,9 @@ export function NewLeasePage() {
       setSaving(false)
     }
   }
+
+  // tenant, lease, add-ons, invoice and payments are one tap: one offline action, so a discard takes them together
+  const save = () => runAsOfflineAction('Sewa baru', saveSteps)
 
   if (data.isPending) return <LoadingState />
   if (data.error) return <ErrorState error={data.error} />

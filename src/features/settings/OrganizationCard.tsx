@@ -4,6 +4,7 @@ import { Building2 } from 'lucide-react'
 import { Badge, Button, Card, CardBody, CardHeader, Input, useToast } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
 import { MEMBER_ROLE_LABEL, type MemberRole } from '../../types/db'
+import { requireOnline } from '../../lib/offline/requireOnline'
 
 // ---------------------------------------------------------------- Organisation
 
@@ -22,6 +23,7 @@ export function OrganizationCard({ orgId, orgName, role, isAdmin, isLocalMode }:
     if (!trimmed) return toast.error('Nama organisasi tidak boleh kosong.')
     setSaving(true)
     try {
+      await requireOnline(repo)
       await repo.raw.update('organizations', orgId, { name: trimmed })
       await qc.invalidateQueries({ queryKey: ['membership'] })
       toast.success('Nama organisasi disimpan.')

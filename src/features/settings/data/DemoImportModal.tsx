@@ -28,6 +28,7 @@ import {
 } from './demoImport'
 import { fetchExistingOnline } from './orgData'
 import { importedCount, runImportPlan, type ImportProgress, type ImportResult } from './runImport'
+import { requireOnline } from '../../../lib/offline/requireOnline'
 
 const noop = () => {}
 
@@ -124,6 +125,7 @@ export function DemoImportModal({ onClose }: { onClose: () => void }) {
     setStep({ kind: 'running', progress: null })
     let result: ImportResult
     try {
+      await requireOnline(repo)
       result = await runImportPlan(plan, (table, rows) => repo.insertMany(table, rows as never), {
         onProgress: (progress) => setStep({ kind: 'running', progress }),
       })

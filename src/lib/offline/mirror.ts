@@ -3,6 +3,7 @@ import { TABLE_NAMES } from '../../types/db'
 import { isNetworkError } from '../networkError'
 import { applyListOptions } from '../repo/listOptions'
 import type { ListOptions, Repo } from '../repo/types'
+import { crossTabLock, type LockRunner } from './crossTab'
 import { getKvStore, type KvStore } from './kvStore'
 
 /** One table as held on the device: the rows by id, and when they were last confirmed by the server. */
@@ -21,7 +22,7 @@ interface FullSyncRecord {
   at: string
 }
 
-const tableKey = (table: TableName) => `rows:${table}`
+export const tableKey = (table: TableName) => `rows:${table}`
 const FULL_SYNC_KEY = 'meta:fullSync'
 
 /** Large, growing and not needed offline (SPEC 7.35.1): never copied, never answered from the device. */
@@ -33,6 +34,34 @@ export function isMirrored(table: TableName): boolean {
 
 /** Tables a member lists in full on a refresh: every mirrored table of the organisation (not `organizations`). */
 export const ORG_TABLES: OrgTableName[] = TABLE_NAMES.filter((t): t is OrgTableName => t !== 'organizations' && isMirrored(t))
+
+/** The rows of one table by id, as held on the device. */
+export type RowMap = Record<string, Record<string, unknown>>
+
+/**
+ * What one uninterrupted step of the mirror can do (Mirror.exclusive): raw access to the table copies and to the
+ * small values kept next to them. Used by the offline outbox (SPEC 7.35 phase 2), whose writes must change the
+ * queue and the rows together, with no window where only one of them exists.
+ */
+export interface MirrorStep {
+  /** the device generation this step runs in */
+  generation: number
+  /** a copy of the rows held for `table` ({} when none) */
+  rows(table: TableName): Promise<RowMap>
+  /**
+   * Replaces the rows held for `table`. `confirmed` marks them as just read from the server (updates the table's
+   * synced-at time); the listed flag is never changed here.
+   */
+  put(table: TableName, rows: RowMap, options?: { confirmed?: boolean }): Promise<void>
+  getKey<T>(key: string): Promise<T | undefined>
+  setKey(key: string, value: unknown): Promise<void>
+}
+
+/**
+ * Run inside the same step right after a server answer was written to `table` (list, get, refresh): lets the outbox
+ * put its pending rows back on top, so a refresh never erases what has not been sent yet.
+ */
+export type ReapplyHook = (table: TableName, step: MirrorStep) => Promise<void>
 
 /**
  * Taken when a request STARTS: the device generation (bumped by every clear) and the table's local-write count. A
@@ -67,8 +96,9 @@ function listScope(opts: ListOptions<never> | undefined): { full: boolean; orgId
 /**
  * The device's copy of the data the member last read (SPEC 7.35): per table the rows by id plus a synced-at time,
  * kept in a KvStore. Rows carry their own org_id, so a list scoped to an organisation replaces that organisation's
- * rows only. Every call runs one after the other (read-modify-write on a table must not interleave), and a failing
- * store rejects here: callers on an online read path catch and carry on.
+ * rows only. Every call runs one after the other (read-modify-write on a table must not interleave), in this tab and,
+ * through the cross-tab lock, across the tabs of the browser; a failing store rejects here: callers on an online read
+ * path catch and carry on.
  */
 export class Mirror {
   private queue: Promise<unknown> = Promise.resolve()
@@ -77,11 +107,15 @@ export class Mirror {
 
   private readonly fixedStore: KvStore | undefined
   private readonly now: () => Date
+  private readonly lock: LockRunner
+  private reapplyHook: ReapplyHook | null = null
+  private readonly clearListeners = new Set<() => void>()
 
   /** Without a store the device's shared one is used, looked up at each call (so tests can swap it). */
-  constructor(store?: KvStore, now: () => Date = () => new Date()) {
+  constructor(store?: KvStore, now: () => Date = () => new Date(), lock: LockRunner = crossTabLock) {
     this.fixedStore = store
     this.now = now
+    this.lock = lock
   }
 
   private get store(): KvStore {
@@ -103,8 +137,77 @@ export class Mirror {
     return token.generation !== this.generationCount || token.writes !== (this.writeCounts.get(table) ?? 0)
   }
 
+  /** The outbox registers itself here (OfflineRepo does it at construction). */
+  setReapplyHook(hook: ReapplyHook | null): void {
+    this.reapplyHook = hook
+  }
+
+  /** Called at once whenever the device is cleared (sign-out, another user). Returns the function that stops it. */
+  onClear(listener: () => void): () => void {
+    this.clearListeners.add(listener)
+    return () => this.clearListeners.delete(listener)
+  }
+
+  private bumpGeneration(): void {
+    this.generationCount++
+    for (const listener of [...this.clearListeners]) {
+      try {
+        listener()
+      } catch {
+        /* a listener must not block the clear */
+      }
+    }
+  }
+
+  private makeStep(bump: boolean): MirrorStep {
+    return {
+      generation: this.generationCount,
+      rows: async (table) => {
+        if (!isMirrored(table)) return {}
+        return { ...((await this.load(table))?.rows ?? {}) }
+      },
+      put: async (table, rows, options) => {
+        if (!isMirrored(table)) return
+        if (bump) this.writeCounts.set(table, (this.writeCounts.get(table) ?? 0) + 1)
+        const current = await this.load(table)
+        const syncedAt = options?.confirmed || !current ? this.now().toISOString() : current.syncedAt
+        await this.store.set(tableKey(table), { rows, syncedAt, listed: current?.listed ?? false } satisfies TableCopy)
+      },
+      getKey: <T>(key: string) => this.store.get<T>(key),
+      setKey: (key, value) => this.store.set(key, value),
+    }
+  }
+
+  /**
+   * Runs `fn` as ONE step of the serial queue, after everything queued before it and before anything queued after.
+   * With `generation` (captured when the request started), a step that finds the device cleared since does not run
+   * and the result is undefined. Local writes through the step count as local writes of the table (see upsert).
+   */
+  exclusive<T>(fn: (step: MirrorStep) => Promise<T>, generation?: number): Promise<T | undefined> {
+    return this.enqueue(async () => {
+      if (generation !== undefined && generation !== this.generationCount) return undefined
+      return fn(this.makeStep(true))
+    })
+  }
+
+  /** After a server answer was written: the outbox puts its pending rows back on top (never fails the answer). */
+  private async afterServerWrite(table: TableName): Promise<void> {
+    if (!this.reapplyHook) return
+    try {
+      await this.reapplyHook(table, this.makeStep(false))
+    } catch {
+      /* the pending rows come back with the next read */
+    }
+  }
+
+  /**
+   * Every step runs after the steps queued before it in this tab AND while holding the cross-tab lock, so that a step
+   * of another tab cannot read the same queue meanwhile and write it back over this step's change (SPEC 7.35.4). A
+   * step reads what it needs from the store inside the lock, never from a copy the tab kept earlier.
+   */
   private enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn)
+    const locked = () => this.lock(fn)
+    const run = this.queue.then(locked, locked)
     this.queue = run.catch(() => undefined)
     return run
   }
@@ -141,6 +244,7 @@ export class Mirror {
     }
     for (const row of rows as Record<string, unknown>[]) kept[String(row.id)] = row
     await this.store.set(tableKey(table), { rows: kept, syncedAt: this.now().toISOString(), listed: true } satisfies TableCopy)
+    await this.afterServerWrite(table)
   }
 
   /**
@@ -162,6 +266,7 @@ export class Mirror {
     const next: TableCopy = { rows: { ...(current?.rows ?? {}) }, syncedAt: this.now().toISOString(), listed: current?.listed ?? false }
     for (const row of rows as Record<string, unknown>[]) next.rows[String(row.id)] = row
     await this.store.set(tableKey(table), next)
+    await this.afterServerWrite(table)
   }
 
   /** A successful get: the row is stored, or removed when the server says it does not exist (null). */
@@ -190,6 +295,7 @@ export class Mirror {
     const rows = { ...current.rows }
     delete rows[id]
     await this.store.set(tableKey(table), { rows, syncedAt: this.now().toISOString(), listed: current.listed } satisfies TableCopy)
+    await this.afterServerWrite(table)
   }
 
   /** The held rows of a table, or null when the device never held that table. */
@@ -298,17 +404,30 @@ export class Mirror {
       const previous = await this.store.get<string>(key)
       if (previous === userId) return
       if (previous !== undefined) {
-        this.generationCount++
+        this.bumpGeneration()
         await this.store.clear()
       }
       await this.store.set(key, userId)
     })
   }
 
+  /**
+   * Clears the device like clear(), but only when `canClear` (asked inside the same step) says so. The step that
+   * decides is the step that clears, so nothing can be queued between the check and the clear.
+   */
+  clearIf(canClear: (step: MirrorStep) => Promise<boolean>): Promise<boolean> {
+    return this.enqueue(async () => {
+      if (!(await canClear(this.makeStep(false)))) return false
+      this.bumpGeneration()
+      await this.store.clear()
+      return true
+    })
+  }
+
   /** Sign-out or another user: nothing of the previous member's data stays on the device. */
   clear(): Promise<void> {
     // bumped at once: every request started before this call has an out-of-date token from here on
-    this.generationCount++
+    this.bumpGeneration()
     return this.enqueue(() => this.store.clear())
   }
 }

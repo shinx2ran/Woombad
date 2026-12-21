@@ -103,22 +103,34 @@ const rec = (r: unknown) => r as Record<string, unknown>
 export interface LocalRepoOptions {
   /** the device's today ('YYYY-MM-DD') for the double-booking guard; tests pin it */
   today?: () => string
+  /**
+   * false = work purely in memory: no write touches localStorage. The offline write queue (SPEC 7.35 phase 2) runs
+   * the same guards and defaults on a throwaway copy of the mirror this way. Default true (Mode Demo unchanged).
+   */
+  persist?: boolean
 }
 
 export class LocalRepo implements Repo {
   readonly mode = 'local' as const
   private db: Db
   private readonly today: () => string
+  private readonly persist: boolean
 
   constructor(initial?: Db, options: LocalRepoOptions = {}) {
     this.db = initial ?? loadDb()
     this.today = options.today ?? (() => todayISO())
+    this.persist = options.persist ?? true
+  }
+
+  /** The one place a write reaches localStorage; a no-op for an in-memory instance. */
+  private save(): void {
+    if (this.persist) saveDb(this.db)
   }
 
   /** Replace everything (used by demo seeding / reset). */
   replaceAll(db: Db) {
     this.db = db
-    saveDb(this.db)
+    this.save()
   }
 
   snapshot(): Db {
@@ -171,7 +183,7 @@ export class LocalRepo implements Repo {
     if (table === 'scan_usage') for (const row of created) assertScanUsageRow(rec(row))
     if (table === 'invoices') for (const row of created) assertInvoiceRow(rec(row))
     ;(this.db[table] as Row<T>[]).push(...created)
-    saveDb(this.db)
+    this.save()
     return created.map((r) => ({ ...r }))
   }
 
@@ -203,7 +215,7 @@ export class LocalRepo implements Repo {
     }
     if (hasUpdatedAt(table)) next.updated_at = new Date().toISOString()
     rows[idx] = next as unknown as Row<T>
-    saveDb(this.db)
+    this.save()
     return { ...rows[idx] }
   }
 
@@ -225,7 +237,7 @@ export class LocalRepo implements Repo {
       const column = table === 'properties' ? 'property_id' : 'lease_id'
       this.db.waitlist = this.db.waitlist.map((w) => (w[column] === id ? { ...w, [column]: null } : w))
     }
-    saveDb(this.db)
+    this.save()
   }
 
   /**
@@ -318,14 +330,14 @@ export class LocalRepo implements Repo {
       throw new Error('Tidak dapat mengubah peran pemilik terakhir.')
     }
     target.role = role
-    saveDb(this.db)
+    this.save()
   }
 
   async removeMember(orgId: string, userId: string): Promise<void> {
     this.db.organization_members = this.db.organization_members.filter(
       (m) => !(m.org_id === orgId && m.user_id === userId),
     )
-    saveDb(this.db)
+    this.save()
   }
 
   /**
@@ -382,7 +394,7 @@ export class LocalRepo implements Repo {
         : l,
     )
     try {
-      saveDb(this.db)
+      this.save()
     } catch (err) {
       this.db.invoices = prevInvoices
       this.db.leases = prevLeases
@@ -496,6 +508,9 @@ const TABLES_WITH_UPDATED_AT: ReadonlySet<TableName> = new Set<TableName>([
 function hasUpdatedAt(table: TableName): boolean {
   return TABLES_WITH_UPDATED_AT.has(table)
 }
+
+/** Whether the table has an updated_at column (the offline queue records it as the base of an update). */
+export const tableHasUpdatedAt = hasUpdatedAt
 
 export type { Db as LocalDb }
 export { emptyDb as emptyLocalDb }

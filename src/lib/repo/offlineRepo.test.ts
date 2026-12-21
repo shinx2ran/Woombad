@@ -4,6 +4,7 @@ import { Mirror } from '../offline/mirror'
 import { buildDemoDb, DEMO_ORG_ID } from './demoSeed'
 import { LocalRepo } from './localRepo'
 import { OfflineRepo } from './offlineRepo'
+import { OfflineRefusedError } from '../offline/outbox'
 import type { Repo } from './types'
 import { applyListOptions } from './listOptions'
 import { newId } from '../ids'
@@ -143,7 +144,7 @@ describe('OfflineRepo', () => {
     expect(await repo.get('expenses', row.id)).toBeNull()
   })
 
-  it('passes writes straight through, and they fail offline with the network error', async () => {
+  it('passes writes straight through online; offline, what cannot be queued is refused and RPCs fail with the network error', async () => {
     const { repo, state, local } = setup()
     const rooms = await repo.list('rooms', org)
     const created = await repo.insert('expenses', {
@@ -161,9 +162,11 @@ describe('OfflineRepo', () => {
 
     state.failWith = networkDown()
     vi.stubGlobal('navigator', { onLine: false })
-    await expect(repo.update('rooms', rooms[0].id, { notes: 'x' })).rejects.toBe(state.failWith)
-    await expect(repo.remove('rooms', rooms[0].id)).rejects.toBe(state.failWith)
-    await expect(repo.insert('rooms', {} as never)).rejects.toBe(state.failWith)
+    // phase 2 changes this expectation: these writes cannot be queued, so they are refused before anything is sent
+    // (they used to reach the server and fail with the network error); the refusal is not a fetch failure
+    await expect(repo.update('rooms', rooms[0].id, { notes: 'x' })).rejects.toBeInstanceOf(OfflineRefusedError)
+    await expect(repo.remove('rooms', rooms[0].id)).rejects.toBeInstanceOf(OfflineRefusedError)
+    await expect(repo.insert('rooms', {} as never)).rejects.toBeInstanceOf(OfflineRefusedError)
     await expect(repo.ensureMembership({ id: 'u', email: null })).rejects.toBe(state.failWith)
     expect(await local.get('rooms', rooms[0].id)).not.toBeNull()
   })

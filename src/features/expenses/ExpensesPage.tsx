@@ -29,6 +29,7 @@ import { ExpenseFormModal, type ExpenseFormMode } from './ExpenseFormModal'
 import { ScanNotaModal } from './ScanNotaModal'
 import { ReceiptModal } from './ReceiptModal'
 import { removeReceiptIfUnused } from './receiptFiles'
+import { requireOnline } from '../../lib/offline/requireOnline'
 import {
   CATEGORY_COLOR,
   CATEGORY_TONE,
@@ -199,6 +200,7 @@ export function ExpensesPage() {
     try {
       // Row first, file second (SPEC 6.4): a refused delete must never lose the receipt. remove() throws when
       // nothing was deleted (RLS filters a forbidden delete down to 0 rows without an error).
+      await requireOnline(repo)
       await repo.remove('expenses', deleting.id)
       let fileWarning = false
       if (deleting.receipt_path) {

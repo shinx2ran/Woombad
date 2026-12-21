@@ -88,6 +88,7 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
     setSaving(true)
     try {
       const { lease, invoice, waitlistError } = await actions.bookStay({
+        actionLabel: 'Booking kamar',
         room,
         periodType: stay.periodType,
         startDate: stay.start,

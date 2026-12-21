@@ -5,6 +5,7 @@ import { ScanLine, Smartphone, Sparkles } from 'lucide-react'
 import { Card, CardBody, CardHeader, useToast } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
 import { orgScanEngine, SCAN_ENGINE_DESCRIPTION, SCAN_ENGINE_LABEL, SCAN_ENGINES, type ScanEngine } from '../scanner/engine'
+import { requireOnline } from '../../lib/offline/requireOnline'
 
 // ---------------------------------------------------------------- Scan KTP (SPEC 7.19, owner/admin)
 
@@ -29,6 +30,7 @@ export function KtpScanCard({ isLocalMode }: { isLocalMode: boolean }) {
     if (engine === saved || saving) return
     setSaving(engine)
     try {
+      await requireOnline(repo)
       await repo.raw.update('organizations', org.id, { ktp_scan_engine: engine })
       await qc.invalidateQueries({ queryKey: ['membership'] })
       toast.success(`Scan KTP sekarang memakai ${SCAN_ENGINE_LABEL[engine]}.`)

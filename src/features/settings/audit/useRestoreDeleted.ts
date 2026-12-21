@@ -3,6 +3,7 @@ import { useToast } from '../../../components/ui'
 import { useOrg } from '../../../hooks/useOrg'
 import { useInvalidate } from '../../../hooks/useTable'
 import { ALREADY_RESTORED_MESSAGE, INVOICE_VOID_MESSAGE, PROPERTY_PARTIAL_NOTE, REFERENCE_GONE_MESSAGE, RESTORE_INVALIDATES, restoreErrorMessage, restorePayload, type RestorableTable } from './restore'
+import { requireOnline } from '../../../lib/offline/requireOnline'
 
 export interface RestoreResult {
   /** the row's file (KTP photo, receipt, logo) was removed with it and does not come back */
@@ -22,6 +23,7 @@ export function useRestoreDeleted() {
 
   const restore = useCallback(
     async (table: RestorableTable, row: object): Promise<RestoreResult> => {
+      await requireOnline(repo)
       const id = typeof (row as { id?: unknown }).id === 'string' ? (row as { id: string }).id : ''
       if (!id) throw new Error('Data ini tidak bisa dipulihkan.')
       // already back (restored from another phone, or Urungkan tapped twice): say so instead of a duplicate

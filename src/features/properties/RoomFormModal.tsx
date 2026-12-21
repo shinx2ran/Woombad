@@ -4,6 +4,7 @@ import { Button, Input, Modal, MoneyInput, Select, Textarea, useToast } from '..
 import { useOrg } from '../../hooks/useOrg'
 import { useInsert, useInvalidate, useUpdate } from '../../hooks/useTable'
 import { ROOM_STATUSES, ROOM_STATUS_LABEL, type OrgInsert, type Property, type Room } from '../../types/db'
+import { requireOnline } from '../../lib/offline/requireOnline'
 import {
   BULK_ROOM_LIMIT,
   blankToNull,
@@ -156,6 +157,7 @@ export function RoomFormModal({
     }))
     setBulkSaving(true)
     try {
+      await requireOnline(repo)
       await repo.insertMany('rooms', rows)
       await invalidate('rooms')
       toast.success(`${rows.length} kamar ditambahkan (${rows[0].name} s/d ${rows[rows.length - 1].name}).`)

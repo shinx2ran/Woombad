@@ -1,7 +1,7 @@
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { authErrorMessage } from './authErrors'
 import { getServerStatus, removeStoredSessionKeys } from '../supabase'
-import { clearOfflineData } from '../offline/userData'
+import { clearOfflineData, clearOfflineDataUnlessPending } from '../offline/userData'
 import { OFFLINE_SESSION_WAIT_MS, decideSession, isBrowserOffline, readStoredUser } from './offlineSession'
 import type { AuthListener, AuthService, AuthSession } from './types'
 
@@ -102,7 +102,9 @@ export class SupabaseAuth implements AuthService {
     const sub: Subscriber = { listener, last: undefined }
     this.subscribers.add(sub)
     const { data } = this.sb.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') void clearOfflineData()
+      // A sign-out nobody asked for (the server ended the session) keeps the copy and the queue while records are
+      // waiting to be sent; an explicit one (signOut, signOutThisDevice) clears everything itself (SPEC 7.35, phase 2).
+      if (event === 'SIGNED_OUT') void clearOfflineDataUnlessPending()
       // supabase-js reports "no session" at start when the token refresh got no answer; the session is still on the
       // device, so the app stays open with the stored user, as getSession decided (SPEC 7.35)
       if (event === 'INITIAL_SESSION' && !session && (isBrowserOffline() || getServerStatus() !== 'ok')) {

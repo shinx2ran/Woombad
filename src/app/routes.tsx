@@ -13,6 +13,7 @@ import { rencanaRoutes } from '../features/rencana/routes'
 import { expensesRoutes } from '../features/expenses/routes'
 import { reportsRoutes } from '../features/reports/routes'
 import { settingsRoutes } from '../features/settings/routes'
+import { outboxRoutes } from '../features/outbox/routes'
 import { tanyaRoutes } from '../features/tanya/routes'
 import { NotFoundPage } from './NotFoundPage'
 import { RouteErrorPage } from './RouteErrorPage'
@@ -54,6 +55,7 @@ const routes: RouteObject[] = [
           ...expensesRoutes,
           ...reportsRoutes,
           ...settingsRoutes,
+          ...outboxRoutes,
           ...tanyaRoutes,
           { path: '*', element: <NotFoundPage /> },
         ],

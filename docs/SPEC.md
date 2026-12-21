@@ -1689,13 +1689,11 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 
 ### 7.35 Bekerja sementara tanpa internet (19 Des 2026)
 - **Permintaan pemilik**: aplikasi tetap bisa dipakai saat internet putus, lalu menyinkronkan sendiri saat online
-  kembali. Rencana lengkap dan keputusan pemilik ada di `docs/PLAN.md`. Dikerjakan dalam tiga tahap; **bagian ini
-  hanya tahap 1 (melihat data saat offline)**.
-- **Tahap 2 (direncanakan, belum ada)**: mencatat pembayaran, pengeluaran dan check-in saat offline lewat antrean
-  tulis, sinkron otomatis saat online, layar "Belum terkirim" untuk catatan yang ditolak server. Sampai tahap itu
-  dikerjakan, **menyimpan saat offline tetap ditolak** dengan pesan "Tidak dapat terhubung ke server. Periksa koneksi
-  internet." seperti sebelumnya.
-- **Hanya Mode Online.** Mode Demo tidak berubah (datanya memang di perangkat).
+  kembali. Rencana lengkap dan keputusan pemilik ada di `docs/PLAN.md`. Dikerjakan dalam tiga tahap: **tahap 1 =
+  melihat data saat offline (7.35.1 sampai 7.35.3)**, **tahap 2 = mencatat hal rutin saat offline lewat antrean tulis
+  (7.35.4)**, tahap 3 (pengerasan: foto yang diambil offline, batas umur salinan) menunggu pemakaian tahap 2.
+- **Hanya Mode Online.** Mode Demo tidak berubah (datanya memang di perangkat): antrean tidak pernah dibuat atau
+  dijalankan, dan tidak ada tampilan baru yang muncul di Mode Demo.
 
 #### 7.35.1 Cermin data di perangkat
 - Aplikasi menyimpan salinan data terakhir yang dibaca di IndexedDB (`woombad-offline`, tanpa pustaka baru): per
@@ -1729,8 +1727,8 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   validasi), jawaban diambil dari salinan dengan aturan saringan, urutan dan `limit` yang sama seperti Mode Demo
   (`applyListOptions`). Tabel yang belum pernah terisi oleh daftar menghasilkan galat jaringan yang asli. Galat izin
   atau validasi tidak pernah dijawab dari salinan: yang dihitung galat jaringan hanya galat yang pesannya memang
-  berbunyi gagal mengambil (`isFetchFailure`), bukan sekadar karena peramban melapor offline. Tulis, RPC dan file diteruskan ke server tanpa diubah; tautan foto
-  (`getFileUrl`) tetap butuh internet.
+  berbunyi gagal mengambil (`isFetchFailure`), bukan sekadar karena peramban melapor offline. Tulis, RPC dan file:
+  lihat 7.35.4 (tahap 2); tautan foto (`getFileUrl`) tetap butuh internet.
 - Penyimpanan yang rusak atau tidak tersedia tidak pernah merusak bacaan online (jatuh ke memori, galatnya diabaikan).
   Membuka IndexedDB yang tidak menjawab dibatasi sekitar 2 detik, lalu jatuh ke memori; `adoptUser` dan pembacaan
   keanggotaan di jalur start tidak menunggu salinan lebih dari 2,5 detik.
@@ -1754,8 +1752,153 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 
 #### 7.35.3 Tampilan
 - **Pita offline** di atas halaman (di bawah bilah atas), muncul bila peramban offline atau permintaan terakhir ke
-  server tidak dijawab: "Offline. Menampilkan data terakhir (disinkronkan {tanggal jam}). Perubahan belum bisa
-  disimpan sampai online." Bila belum pernah ada penyegaran penuh: "Offline. Data belum pernah disimpan di perangkat
-  ini." Hilang sendiri saat permintaan berhasil lagi. Tidak pernah muncul di Mode Demo.
+  server tidak dijawab: "Offline. Menampilkan data terakhir (disinkronkan {tanggal jam}). Pembayaran, pengeluaran,
+  dan penghuni baru tetap bisa dicatat; terkirim otomatis saat online." (tahap 1 berbunyi "Perubahan belum bisa
+  disimpan sampai online."). Bila belum pernah ada penyegaran penuh: "Offline. Data belum pernah disimpan di perangkat
+  ini." Hilang sendiri saat permintaan berhasil lagi. Tidak pernah muncul di Mode Demo. Baris catatan belum terkirim:
+  7.35.4.
 - Uji: `offlineRepo.test.ts`, `offline/refresh.test.ts`, `offline/userData.test.ts`, `offline/kvStore.test.ts`,
   `auth/offlineSession.test.ts`, `OfflineBanner.test.tsx`, `useOrg.test.tsx`.
+
+#### 7.35.4 Mencatat saat offline: antrean tulis (tahap 2, 19 Des 2026)
+- **Boleh saat offline** (daftar izin per tindakan): catat pembayaran sewa (penuh, sebagian, kelebihan sebagai Pemasukan
+  Lain, dari uang jaminan yang dipegang) dan uang jaminan; tagihan berikutnya / perpanjang (tanpa "Jadikan jenis/harga
+  tetap"); biaya tambahan (bayar sekarang atau nanti); Check-in cepat; Sewa baru (wizard) dan check-in dari Rencana;
+  penghuni baru dan ubah penghuni; pengeluaran baru dan ubah (termasuk bagi rata dan hasil pindai di perangkat); daftar
+  tunggu tambah, ubah, Batal / Aktifkan lagi.
+- **Tetap butuh online** (ditolak di baris pertama, sebelum ada yang dibaca atau disimpan, dengan "Tindakan ini butuh
+  koneksi internet."): semua hapus (termasuk daftar tunggu dan undangan) dan Urungkan; batalkan tagihan (void), ubah
+  angka tagihan, bayar dengan diskon (mengubah total tagihan), ubah atau hapus pembayaran; check-out, batal sewa,
+  pindah kamar, ubah tanggal mulai, Rencana keluar, no. kendaraan dan catatan sewa sesudah check-in, add-on sewa,
+  "Jadikan jenis/harga tetap"; kos, kamar, add-on katalog, harga, data historis; anggota, undangan, organisasi,
+  pengaturan scan; impor data; semua unggah dan hapus foto. Aturan dasarnya **tolak bila tidak disebut di atas**:
+  `requireOnline(repo)` (`lib/offline/requireOnline.ts`) dipanggil sebagai baris pertama setiap tindakan itu (aksi di
+  `useLeaseActions`, `useRencanaActions`, kartu Pengaturan, `useInsert/useUpdate/useRemove` untuk tabel di luar
+  daftar), jadi tindakan bertahap tidak pernah berhenti separuh jalan. Penolakan juga berlaku bila permintaan terakhir ke
+  server tidak dijawab (`serverStatus`), karena tulisan pertama yang gagal diambil akan masuk antrean sedangkan langkah
+  berikutnya yang ditolak tidak. **Antre = tolak secara bawaan** (19 Des 2026, temuan peninjauan): `OfflineRepo` hanya
+  mengantrekan tulisan selama **tindakan offline** berjalan (`runAsOfflineAction`) **dan** tidak ada **lingkup
+  online-saja** (`runOnlineOnly`, `onlineOnly(repo, fn)` di `requireOnline.ts`) yang terbuka. Semua tindakan bertahap yang
+  butuh server (`checkout`, `cancelLease`, `moveRoom`, void, ubah angka tagihan, dan seterusnya, lewat `gated(...)` di
+  `useLeaseActions`) berjalan di lingkup itu sesudah `requireOnline`, begitu juga cabang dalam tindakan yang diizinkan:
+  "Jadikan jenis/harga tetap" pada `issueInvoice` dan bayar dengan diskon pada `recordRentPayment`. Bila koneksi putus
+  sesudah tulisan pertama, tulisan berikutnya **tidak** masuk antrean: galat jaringan aslinya dilempar ke pemanggil
+  (persis perilaku sebelum tahap 2), jadi tindakan itu tidak pernah berhenti separuh di antrean. Di luar tindakan
+  offline: bila peramban offline atau antrean berisi, tulisan ditolak (`OfflineRefusedError`, `reason` 'offline' atau
+  'outbox'); gagal ambil di tengah jalan = galat aslinya, tidak ada yang diantrekan. Tulisan `scan_usage` (jalan sendiri,
+  tidak disimpan) tetap dibuang diam-diam saat offline.
+- **Antrean (outbox)**: disimpan di IndexedDB (kunci `outbox:v1` di salinan), satu langkah dengan baris hasilnya.
+  `insert`/`insertMany`/`update` yang diizinkan dicatat berurutan lalu diterapkan ke salinan dengan aturan Mode Demo
+  (`LocalRepo`: bentrok kamar, bentuk tagihan); id baris dibuat di perangkat sebelum kirim pertama, jadi kiriman yang
+  jawabannya hilang dikenali dari id-nya. Status tagihan setelah pembayaran dihitung di salinan saja (di server oleh
+  pemicu database), jadi tagihan yang dibayar offline langsung tampil Lunas / Sebagian dan **tidak** ada update status
+  yang ikut dikirim. Selama antrean belum kosong, semua tulisan yang diizinkan masuk antrean (urutan dijaga, juga saat
+  online), tulisan lain ditolak dengan "Selesaikan dulu catatan yang belum terkirim (menu Belum terkirim).", dan setiap
+  bacaan (online maupun offline) menampilkan catatan yang belum terkirim di atas data server.
+- **Ubahan minimal**: untuk `update`, kolom yang nilainya sama dengan baris di salinan dibuang dari ubahan; bila tidak ada
+  yang tersisa, tidak ada yang diantrekan dan baris saat ini dikembalikan. Jadi pemeriksaan bentrok saat kirim dan teks
+  di layar Belum terkirim hanya menyangkut kolom yang benar-benar diubah pengguna. Catatan `update` juga menyimpan baris
+  seperti sebelum ubahan (`before`) untuk dikembalikan saat dibuang.
+- **Kelompok tindakan** (`offline/actionGroup.ts`, `runAsOfflineAction(label, fn)`): satu ketukan pengguna sering mengantre
+  beberapa catatan (pembayaran + kelebihannya, tagihan + tanggal akhir sewa, satu check-in utuh). Semua catatan yang
+  diantrekan selama `fn` berjalan membawa `actionId` yang sama dan label pendek ("Pembayaran sewa", "Uang jaminan",
+  "Tagihan berikutnya", "Biaya tambahan", "Check-in cepat", "Booking kamar", "Sewa baru", "Pengeluaran", "Penghuni",
+  "Daftar tunggu"), dan label itu tampil di daftar. Dibungkus: `recordRentPayment`, `recordDeposit`, `issueInvoice`
+  (dan Bayar & perpanjang di `InvoiceFormModal`, satu kelompok dengan pembayaran dan depositnya), `addCharge`, `bookStay`
+  (Check-in cepat dan Rencana), wizard Sewa baru, `saveExpense` / `saveScannedExpenses`, tambah/ubah penghuni
+  (`useInsert`/`useUpdate`), tambah/ubah/Batal daftar tunggu. Untuk tulisan yang langsung ke server tidak berpengaruh. Tanpa tindakan (atau di lingkup online-saja) tidak ada yang diantrekan.
+  Batas: peramban tidak punya konteks async, jadi "tindakan saat ini" adalah yang sedang berjalan; tindakan yang dimulai
+  saat tindakan lain masih berjalan **bergabung** dengannya (itulah cara Bayar & perpanjang menjadi satu kelompok), dan
+  dua ketukan tak berhubungan yang tumpang tindih dalam hitungan milidetik akan tergabung. Dialog konfirmasi Buang
+  selalu mencantumkan semua yang ikut terbuang.
+- **Dua tab / dua jendela**: tiap langkah penyimpanan (baca-ubah-tulis antrean, baris salinan) berjalan di bawah satu
+  kunci antar tab (`navigator.locks`, nama `woombad-offline-store`; tanpa itu, antrean dalam satu tab seperti sebelumnya) dan
+  membaca antrean dari penyimpanan **di dalam** kunci; nomor urut (`seq`) selalu dari antrean yang baru dibaca, jadi
+  catatan satu tab tidak menimpa tab lain. Perubahan diumumkan lewat `BroadcastChannel` (`woombad-outbox`) agar hitungan
+  tab lain langsung benar; polling 30 detik tetap sebagai cadangan.
+- **Kirim** (`offline/sync.ts`): saat aplikasi dibuka, peramban kembali online, sesudah mencatat, tiap 30 detik selama
+  ada catatan, dan tombol "Sinkronkan sekarang"; satu putaran sekaligus (kunci antar tab bila ada), satu catatan per
+  kali, berurutan. Insert yang idnya sudah ada di server = sudah terkirim (dibaca balik). Nomor tagihan yang sudah dipakai
+  = nomor berikutnya bulan itu dipakai otomatis (paling banyak 3 kali) dan dicatat lama → baru; nomor lama di kolom teks catatan sesudahnya (mis. "Kelebihan pembayaran
+INV-…") dan di baris salinannya ikut diganti. Update membawa
+  `updated_at` asal: bila baris di server sudah berubah dan isinya berbeda, ditahan ("Data ini sudah diubah dari perangkat
+  lain."), bila sudah hilang ditahan. **Pembayaran sewa** (`payments` jenis `rent` dengan tagihan) diperiksa dulu ke server
+  (aturan pemilik "tahan dan tanya"): tagihannya dibaca beserta pembayaran sewanya; bila tagihan tidak ada atau void,
+  ditahan ("Tagihan ini sudah tidak ada atau dibatalkan di server."); bila jumlah pembayaran sewa di server (tanpa catatan
+  ini sendiri) ditambah jumlah ini melebihi `total_amount` (sudah dikurangi diskon; fungsi `outstandingFor` yang sama dengan
+  layar), ditahan ("Tagihan ini sudah dibayar dari perangkat lain. Sisa di server: Rp X."), tidak ada yang dikirim dan
+  catatan sesudahnya menunggu. Gagal ambil saat pemeriksaan = berhenti diam-diam seperti biasa. **Pembayaran dari uang jaminan**
+  (`method` 'deposit': Potong jaminan, biaya yang dibayar dari jaminan) diperiksa dengan `depositBalance` yang sama dengan
+  layar, dari pembayaran dan pengeluaran sewa itu **di server** (barisnya sendiri dikecualikan, pembayaran jaminan dari
+  tindakan yang sama yang dikirim sebelumnya ikut dihitung); bila jumlahnya melebihi, ditahan ("Deposit di server tidak
+  cukup. Tersisa: Rp X."). **Pemeriksaan awal per tindakan** (preflight): sebelum catatan pertama yang masih antre dari
+  satu tindakan dikirim, semua catatan tindakan itu yang bisa diperiksa tanpa menulis diperiksa dulu, sekali per tindakan
+  per putaran: baris yang akan diubah masih ada dan tidak berubah dari perangkat lain (aturan yang sama dengan saat kirim);
+  perpanjangan tanggal akhir sewa dan sewa baru tidak bentrok dengan sewa lain non-batal di kamar yang sama di server
+  (`guardedNights` + `overlappingLease`, aturan penjaga database yang sama dengan `assertExtensionFree`); pembayaran sewa
+  tidak melebihi tagihan, termasuk tagihan yang dimasukkan tindakan yang sama; pembayaran jaminan. Bila salah satu gagal,
+  **tidak ada satu pun** catatan tindakan itu yang dikirim: catatan pertamanya ditahan dengan alasannya (untuk kamar:
+  "Kamar ini sudah dipesan dari perangkat lain untuk tanggal tersebut."), sisanya menunggu; kalau masalahnya ada di catatan
+  lain, `holdEntryId` menyebutnya dan layar menulis "Menyangkut: ...". Gagal ambil = berhenti diam-diam. Catatan tindakan
+  yang sudah terkirim di putaran sebelumnya sudah hilang dari antrean, jadi kirim ulang tetap idempoten. Tiap catatan
+  ditahan membawa **kode** alasan (`holdCode`: 'changed', 'missing', 'room', 'overpaid', 'deposit', 'gone', 'hidden',
+  'other') di samping teksnya. Preflight tidak bisa menutup semua kemungkinan (perangkat lain bisa bertindak di sela
+  pemeriksaan dan kiriman), maka catatan sisa sebuah tindakan juga menyimpan **bagian yang sudah terkirim** (deskripsi
+  singkat tiap catatan yang sudah diterima server, `deliveredParts`). Setelah pembayaran
+  (dengan tagihan) terkirim, pemicu server menggeser `updated_at` tagihan: tagihan dibaca ulang, masuk salinan (ubahan
+  yang menunggu tetap di atasnya) dan `updated_at`-nya menjadi dasar catatan berikutnya atas tagihan itu, supaya tidak
+  ditahan palsu. Gangguan jaringan = berhenti diam-diam dan dicoba lagi. Penolakan lain (izin,
+  validasi) = catatan itu **ditahan** dengan alasan dari server dan antrean berhenti di sana (urutan dijaga); tidak ada yang
+  menimpa data server diam-diam dan tidak ada yang hilang diam-diam. Setelah antrean kosong, salinan dibaca penuh dari
+  server dan **semua query** dibaca ulang, sehingga layar menampilkan data server. Toast "Semua catatan offline sudah
+  terkirim."; bila ada nomor tagihan yang berubah, toast kedua menyebut lama → baru (dan layar Belum terkirim
+  menyimpannya sampai ditutup).
+- **Tampilan**: pita (7.35.3) menambah baris "N catatan belum terkirim" (online maupun offline) dengan tautan Lihat, dan
+  baris peringatan "N catatan ditahan: perlu keputusan Anda". Layar **Belum terkirim** (`/belum-terkirim`; menu samping dan
+  ikon di bilah atas hanya muncul bila ada catatan; di Pengaturan selalu ada kartunya) mendaftar tiap catatan berurutan:
+  kata benda tabel, jumlah (Rp), tanggal, dan nama penyewa / kamar / nomor tagihan dari salinan; status Menunggu atau
+  Ditahan + alasan. Untuk catatan ditahan: **Kirim ulang** (kembali Menunggu; pemeriksaan awal dan pra-periksa jalan lagi) dan **Buang**.
+  Untuk catatan yang ditahan karena "Data ini sudah diubah dari perangkat lain." (`holdCode` 'changed') tombolnya
+  **Tetap kirim perubahan saya**, karena kirim ulang apa adanya tidak akan pernah berhasil (dasar `updated_at` lama tetap
+  dibawa): lebih dulu muncul konfirmasi yang mendaftar, per kolom yang Anda ubah, nilai di server sekarang dan nilai Anda
+  (nama kolom dari `features/outbox/describe.ts`; server dibaca lewat `OfflineRepo.serverRow`, tanpa catatan antrean di
+  atasnya); bila disetujui, dasar `updated_at` semua ubahan baris itu dibuang dan hanya kolom yang Anda ubah (ubahan sudah
+  minimal) ditulis menimpa baris server saat ini. Buang selalu minta konfirmasi
+  yang menyebut **semua** yang ikut terbuang: catatan itu, catatan lain dari tindakan yang sama (satu ketukan), dan setiap
+  catatan SESUDAHNYA yang bergantung pada salah satunya (baris yang sama, id-nya sebagai kunci asing, atau untuk tagihan
+  yang dibuang: nomornya tertulis di kolom teks, mis. kelebihan bayar), berantai dengan seluruh tindakan para
+  penggantungnya (tagihan yang dibuang membuang pembayarannya, kelebihannya dan tanggal akhir sewa yang digesernya). Nomor tagihan di teks
+  dicocokkan sebagai nomor utuh: INV-202701-1000 tidak cocok dengan INV-202701-10000 (nomor yang diikuti angka lain
+  dilewati; aturan yang sama dipakai saat nomor diganti). Bila ada catatan dalam daftar itu yang tindakannya sudah
+  sebagian terkirim, dialog menambah: "Bagian yang sudah terkirim tetap ada di server: ..." beserta deskripsinya, supaya
+  pengguna tahu apa yang perlu dibetulkan sendiri.
+  Lalu baris yang dibuat hilang dari salinan **seketika**, baris yang diubah dikembalikan seperti sebelum ubahan (ubahan
+  lain yang tetap menunggu dipasang lagi di atasnya, `updated_at` kembali milik server sehingga ubahan berikutnya tidak
+  ditahan palsu), status tagihan dihitung ulang dari pembayaran yang tersisa, dan saat online baris yang diubah dibaca
+  ulang dari server saat itu juga. "Sinkronkan sekarang" nonaktif saat offline dengan penjelasannya. Mode Demo: tidak ada.
+- **Keluar**: bila ada catatan belum terkirim, setiap tombol Keluar (bilah samping dan atas, Pengaturan, layar gabung,
+  layar galat) bertanya dulu: "Ada N catatan yang belum terkirim. Keluar akan menghapusnya dari perangkat ini." dengan
+  Batal / "Keluar dan hapus". Tanpa catatan: seperti sebelumnya. Sesi yang berakhir sendiri (token ditolak server) tidak
+  menghapus antrean; antrean dilanjutkan saat akun yang sama masuk lagi, akun lain mengosongkannya.
+- **Foto**: tidak ikut antrean. Unggah foto KTP / struk saat offline ditolak, dan alur yang sudah menyimpan datanya
+  (check-in, penghuni, pengeluaran) tetap berhasil dengan peringatan "… foto … gagal diunggah: tidak ada koneksi
+  internet. Tambahkan fotonya nanti saat online".
+- **Batas yang diketahui**: waktu catat di server (`created_at`, riwayat perubahan) adalah waktu kirim, bukan waktu
+  ketuk (tanggal bayar tetap yang diisi). Dasar `updated_at` tagihan diperbarui dari bacaan ulang tepat sesudah pembayaran
+  terkirim, jadi perubahan tagihan oleh perangkat lain yang terjadi tepat di sela itu tidak terdeteksi sebagai bentrok.
+  Pemeriksaan kelebihan bayar hanya menghitung pembayaran sewa di server (di preflight ditambah tagihan dan pembayaran dari
+  tindakan yang sama); pembayaran antrean lain atas tagihan yang sama dikirim berurutan dan diperiksa satu per satu.
+  Preflight membaca server sebelum menulis, jadi perangkat lain yang bertindak persis di sela pemeriksaan dan kiriman
+  tidak terlihat; itulah sebabnya bagian yang sudah terkirim dicatat dan disebut saat Buang. Tulisan yang berjalan saat Keluar dijawab "Data di perangkat ini
+  baru saja dikosongkan". Sesi yang kedaluwarsa tidak diperiksa sebelum kirim: catatan yang ditolak karena itu ditahan
+  dengan pesan izin dan bisa Kirim ulang setelah masuk lagi. Tab lain diberi tahu lewat BroadcastChannel (cadangan: baca ulang tiap 30 detik). Satu orang di dua
+  perangkat: catatan perangkat lain baru terlihat setelah dikirim.
+- Uji: `offline/crossTab.test.ts` (dua tab, kunci, sinyal), `offline/actionGroup.test.ts` (kelompok tindakan, aturan Buang,
+  pengembalian baris, penggantian nomor), `offline/syncGuards.test.ts` (ubahan minimal, dasar tagihan, tahan kelebihan
+  bayar), `offline/queueScope.test.ts` (antre = tolak secara bawaan, lingkup online-saja), `offline/preflight.test.ts`
+  (pemeriksaan awal per tindakan, jaminan di server, Tetap kirim perubahan saya), `offline/outbox.test.ts`, `offline/offlineWrite.test.ts`, `offline/sync.test.ts`, `offline/syncSession.test.ts`,
+  `offline/requireOnline.test.ts`, `repo/offlineRepo.test.ts`, `features/leases/offlineActions.test.tsx` (pembayaran penuh /
+  sebagian / jaminan / kelebihan, jawaban hilang, dan tindakan yang ditolak tanpa mengantre apa pun),
+  `features/outbox/OutboxPage.test.tsx`, `features/outbox/describe.test.ts`, `app/OfflineBanner.test.tsx`,
+  `app/AppShell.signout.test.tsx`, `components/SignOutDialog.test.tsx`, `components/ErrorScreen.unsent.test.tsx`,
+  `settings/AboutCard.test.tsx`, `auth/JoinOrganization.signout.test.tsx`, `hooks/useOrg.sync.test.tsx`.

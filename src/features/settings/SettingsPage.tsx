@@ -10,6 +10,7 @@ import { AboutCard } from './AboutCard'
 import { KosShortcutCard } from './KosShortcutCard'
 import { ScanCreditCard } from './ScanCreditCard'
 import { KtpScanCard } from './KtpScanCard'
+import { OutboxCard } from './OutboxCard'
 
 export function SettingsPage() {
   const { org, role, repo, isLocalMode } = useOrg()
@@ -21,6 +22,7 @@ export function SettingsPage() {
       <PageHeader title="Pengaturan" subtitle={isLocalMode ? 'Mode Demo: data hanya di perangkat ini' : 'Mode Online: data tersinkron lewat Supabase'} />
       <div className="grid gap-4 lg:grid-cols-2">
         <KosShortcutCard isAdmin={isAdmin} />
+        {!isLocalMode && <OutboxCard />}
         <OrganizationCard orgId={org.id} orgName={org.name} role={role} isAdmin={isAdmin} isLocalMode={isLocalMode} />
         <MembersCard isAdmin={isAdmin} currentUserId={session?.user.id ?? ''} />
         {isAdmin && <KtpScanCard isLocalMode={isLocalMode} />}

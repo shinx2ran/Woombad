@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryOptions } from '@tanstack/react-query'
 import type { OrgInsert, OrgTableName, Row, Update } from '../types/db'
 import type { ListOptions } from '../lib/repo'
+import { runAsOfflineAction } from '../lib/offline/actionGroup'
+import { requireOnline } from '../lib/offline/requireOnline'
 import { useOrg } from './useOrg'
 
 /**
@@ -41,11 +43,23 @@ export function useInvalidate() {
     Promise.all(tables.map((t) => qc.invalidateQueries({ queryKey: tableKey(org.id, t) })))
 }
 
+/**
+ * The generic insert/update hooks serve forms of both kinds. Only these tables (with the label of their offline action) take part in the offline queue (the
+ * routine records, SPEC 7.35); a write to any other table (kos, kamar, add-on, data historis) is refused first thing
+ * while there is no connection or records wait. Delete (`useRemove`) is always online-only.
+ */
+const QUEUED_OFFLINE: ReadonlyMap<OrgTableName, string> = new Map<OrgTableName, string>([['tenants', 'Penghuni']])
+
 export function useInsert<T extends OrgTableName>(table: T, alsoInvalidate: OrgTableName[] = []) {
   const { repo } = useOrg()
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: (row: OrgInsert<T>) => repo.insert(table, row),
+    mutationFn: async (row: OrgInsert<T>) => {
+      const label = QUEUED_OFFLINE.get(table)
+      if (!label) await requireOnline(repo)
+      // a queued write is one offline action (a no-op for a write that goes straight to the server)
+      return runAsOfflineAction(label ?? 'Catatan', () => repo.insert(table, row))
+    },
     onSuccess: () => invalidate(table, ...alsoInvalidate),
   })
 }
@@ -54,7 +68,11 @@ export function useUpdate<T extends OrgTableName>(table: T, alsoInvalidate: OrgT
   const { repo } = useOrg()
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: Update<T> }) => repo.update(table, id, patch),
+    mutationFn: async ({ id, patch }: { id: string; patch: Update<T> }) => {
+      const label = QUEUED_OFFLINE.get(table)
+      if (!label) await requireOnline(repo)
+      return runAsOfflineAction(label ?? 'Catatan', () => repo.update(table, id, patch))
+    },
     onSuccess: () => invalidate(table, ...alsoInvalidate),
   })
 }
@@ -63,7 +81,10 @@ export function useRemove<T extends OrgTableName>(table: T, alsoInvalidate: OrgT
   const { repo } = useOrg()
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: (id: string) => repo.remove(table, id),
+    mutationFn: async (id: string) => {
+      await requireOnline(repo)
+      return repo.remove(table, id)
+    },
     // also after a refusal: the row may already be gone on another device
     onSettled: () => invalidate(table, ...alsoInvalidate),
   })

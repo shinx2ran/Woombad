@@ -36,6 +36,8 @@ import {
   type StayBookingInput,
 } from './quickCheckIn'
 import { useBoardData } from './useBoardData'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
+import { photoFailureDetail } from '../../lib/offline/requireOnline'
 
 const CASH_METHODS = PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))
 const NEW_TENANT = 'baru'
@@ -190,7 +192,7 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
     if (!card) return
     if (existing && fill && Object.keys(fill).length > 0) {
       try {
-        await repo.update('tenants', existing.id, fill)
+        await runAsOfflineAction('Penghuni', () => repo.update('tenants', existing.id, fill))
       } catch (err) {
         toast.error(`Data penyewa lama gagal dilengkapi: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Check-in tetap tersimpan.`)
       }
@@ -201,7 +203,7 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
         const path = await repo.uploadFile('ktp', `${photoFor.id}.jpg`, scanImage, 'image/jpeg')
         if (path) await repo.update('tenants', photoFor.id, { ktp_image_path: path })
       } catch (err) {
-        toast.error(`Foto dokumen gagal diunggah: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Check-in tetap tersimpan.`)
+        toast.error(`Foto dokumen gagal diunggah: ${photoFailureDetail(err)}. Check-in tetap tersimpan.`)
       }
     }
     // bookStay refreshed the tenants before these were written

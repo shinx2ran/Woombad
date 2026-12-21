@@ -1,0 +1,57 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
+
+const queue = { unsent: 0 }
+vi.mock('../../hooks/useOfflineQueue', () => ({
+  useUnsentCount: (enabled: boolean) => (enabled ? queue.unsent : 0),
+  countUnsent: async () => queue.unsent,
+}))
+
+import { AboutCard } from './AboutCard'
+
+const onSignOut = vi.fn(async () => undefined)
+const view = (repoMode: 'supabase' | 'local') =>
+  render(
+    <MemoryRouter>
+      <AboutCard onSignOut={onSignOut} email="a@b.c" repoMode={repoMode} />
+    </MemoryRouter>,
+  )
+
+beforeEach(() => {
+  queue.unsent = 0
+  onSignOut.mockClear()
+})
+afterEach(cleanup)
+
+describe('AboutCard: Keluar', () => {
+  it('signs out as before when nothing is unsent', async () => {
+    view('supabase')
+    fireEvent.click(screen.getByRole('button', { name: 'Keluar' }))
+    await waitFor(() => expect(onSignOut).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('asks first when records are unsent', async () => {
+    queue.unsent = 4
+    view('supabase')
+    fireEvent.click(screen.getByRole('button', { name: 'Keluar' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Ada 4 catatan yang belum terkirim. Keluar akan menghapusnya dari perangkat ini.')
+    fireEvent.click(screen.getByRole('button', { name: 'Batal' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onSignOut).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Keluar' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Keluar dan hapus' }))
+    await waitFor(() => expect(onSignOut).toHaveBeenCalledTimes(1))
+  })
+
+  it('Mode Demo never asks', async () => {
+    queue.unsent = 4
+    view('local')
+    fireEvent.click(screen.getByRole('button', { name: 'Keluar' }))
+    await waitFor(() => expect(onSignOut).toHaveBeenCalledTimes(1))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})

@@ -3,6 +3,7 @@ import { isSupabaseConfigured, signOutThisDevice } from '../lib/supabase'
 import { isNetworkError, NETWORK_ERROR_MESSAGE } from '../features/auth/networkError'
 import { serverProblemText, useServerStatus } from './serverStatus'
 import { clearDeviceData, datedFileName, deviceDataProblem, downloadText, readDeviceData } from './deviceData'
+import { useConfirmSignOut } from '../hooks/useConfirmSignOut'
 
 // A new deploy removes old lazy chunks; a reload fetches the current ones.
 const STALE_CHUNK_RE = /dynamically imported module|Importing a module script failed|error loading dynamically/i
@@ -56,6 +57,8 @@ export function ErrorScreen({ error, deviceDataBroken = false }: { error: unknow
     await signOutThisDevice()
     window.location.assign(`${import.meta.env.BASE_URL}login`)
   }
+  // records made offline are wiped with the sign-out: ask first when there are any (Mode Online only)
+  const signOutAsk = useConfirmSignOut(!isDemo, signOut)
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">
@@ -82,7 +85,7 @@ export function ErrorScreen({ error, deviceDataBroken = false }: { error: unknow
             </a>
           )}
           {!isDemo && (
-            <button type="button" onClick={signOut} disabled={signingOut} className={`${buttonBase} text-slate-700 hover:bg-slate-100 disabled:opacity-60`}>
+            <button type="button" onClick={() => void signOutAsk.request()} disabled={signingOut} className={`${buttonBase} text-slate-700 hover:bg-slate-100 disabled:opacity-60`}>
               {signingOut ? 'Keluar…' : 'Keluar'}
             </button>
           )}
@@ -129,6 +132,7 @@ export function ErrorScreen({ error, deviceDataBroken = false }: { error: unknow
           </details>
         )}
       </div>
+      {signOutAsk.dialog}
     </div>
   )
 }

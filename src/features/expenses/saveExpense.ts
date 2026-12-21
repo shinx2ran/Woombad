@@ -1,4 +1,5 @@
 import { newId } from '../../lib/ids'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import type { OrgRepo } from '../../lib/repo'
 import { splitExpenseRows, type ExpenseDraft } from './expenseUtils'
 import { removeReceiptIfUnused } from './receiptFiles'
@@ -36,8 +37,13 @@ export const OLD_RECEIPT_NOT_REMOVED = 'Pengeluaran tersimpan, tetapi foto struk
  * (`expenses_update` is admin-only, SPEC 6.2), so a separate "attach the photo" update would always be refused.
  * A failed upload still saves the row, without the photo; a refused row write removes the uploaded file again.
  * The previous photo of an edited row is deleted only after the row points elsewhere (SPEC 6.4).
+ * One save = one offline action (SPEC 7.35.4): the rows of a split expense are discarded together.
  */
-export async function saveExpense(repo: ExpenseSaveRepo, input: SaveExpenseInput): Promise<SaveExpenseResult> {
+export function saveExpense(repo: ExpenseSaveRepo, input: SaveExpenseInput): Promise<SaveExpenseResult> {
+  return runAsOfflineAction('Pengeluaran', () => saveExpenseSteps(repo, input))
+}
+
+async function saveExpenseSteps(repo: ExpenseSaveRepo, input: SaveExpenseInput): Promise<SaveExpenseResult> {
   const { file, editingId, splitPropertyIds, previousReceiptPath } = input
   let receiptWarning: string | null = null
   let uploaded: string | null = null
@@ -89,9 +95,13 @@ export interface SaveScannedInput {
 /**
  * Write the lines of a scan in one insert, each pointing at the same receipt photo. As in saveExpense: the photo is
  * uploaded first; a failed upload still saves the rows (without the photo); a refused insert removes the photo again.
- * A row deleted later keeps the photo for the others (removeReceiptIfUnused).
+ * A row deleted later keeps the photo for the others (removeReceiptIfUnused). One offline action, like saveExpense.
  */
-export async function saveScannedExpenses(repo: ExpenseSaveRepo, input: SaveScannedInput): Promise<SaveExpenseResult> {
+export function saveScannedExpenses(repo: ExpenseSaveRepo, input: SaveScannedInput): Promise<SaveExpenseResult> {
+  return runAsOfflineAction('Pengeluaran', () => saveScannedExpensesSteps(repo, input))
+}
+
+async function saveScannedExpensesSteps(repo: ExpenseSaveRepo, input: SaveScannedInput): Promise<SaveExpenseResult> {
   if (input.drafts.length === 0) return { count: 0, receiptWarning: null }
   let receiptWarning: string | null = null
   let uploaded: string | null = null

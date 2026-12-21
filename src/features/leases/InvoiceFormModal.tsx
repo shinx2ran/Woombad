@@ -5,6 +5,7 @@ import type { Expense, Invoice, Lease, LeaseAddon, Payment, PaymentMethod, Perio
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { buildInvoiceDraft, chargeNote, chargeNoteRest, depositBalance, isChargeInvoice, nextPeriodBounds, outstandingFor, paidAmountFor, type ExtraBreakdown, type InvoiceDraft } from '../../domain/billing'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, lastNightISO, todayISO } from '../../lib/format'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { plannedCheckoutOf } from '../../domain/occupancy'
 import {
   checkoutInputError,
@@ -308,7 +309,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const paying = payNow && paidFull
   const today = todayISO()
   const payError = paying ? (!paidAt ? 'Isi tanggal bayar.' : paidAt > today ? 'Tanggal bayar tidak boleh sesudah hari ini.' : undefined) : undefined
-  const submit = async () => {
+  const submitSteps = async () => {
     setTouched(true)
     if (!preview.draft || priceError || dateError || depositError || payError) return
     if (!priceCheck.ok) {
@@ -385,6 +386,9 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
       setSaving(false)
     }
   }
+
+  // the invoice, its payment and the deposit are one tap: one offline action, so a discard takes them together
+  const submit = () => runAsOfflineAction('Tagihan berikutnya', submitSteps)
 
   return (
     <Modal

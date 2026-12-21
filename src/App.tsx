@@ -9,7 +9,9 @@ const queryClient = new QueryClient({
   defaultOptions: {
     // 'always': without a connection requests fail at once instead of pausing silently and replaying on reconnect
     // (a save tapped twice offline would then create the row twice). Reads are answered from the copy on the device
-    // (OfflineRepo, SPEC 7.35); saving still fails with the network message.
+    // (OfflineRepo, SPEC 7.35). Saving offline is not left to react-query's pause/replay either: the routine records
+    // are queued in the outbox (once each, in order, by the sender in lib/offline/sync.ts) and every other action is
+    // refused at its first line (requireOnline), so the mutation itself must always run at once and settle.
     queries: {
       staleTime: 30_000,
       retry: 1,

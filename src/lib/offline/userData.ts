@@ -1,5 +1,6 @@
 import type { Organization, MemberRole } from '../../types/db'
 import { getMirror } from './mirror'
+import { OUTBOX_KEY } from './outbox'
 
 /** What loadMembership returns; kept so the app can open without the server. */
 export interface CachedMembership {
@@ -64,6 +65,20 @@ export async function forgetMembership(userId: string): Promise<void> {
 export async function clearOfflineData(): Promise<void> {
   try {
     await getMirror().clear()
+  } catch {
+    /* nothing readable is left to keep either */
+  }
+}
+
+/**
+ * A sign-out the app did not ask for (the server ended the session): the copy goes only when nothing is waiting to be
+ * sent. With entries in the outbox the copy, the membership and the queue stay, so the same user can sign in again
+ * and the queue goes on; another user signing in still clears everything (adoptUser). The check and the clear are one
+ * step of the mirror's queue, so no entry can be queued in between.
+ */
+export async function clearOfflineDataUnlessPending(): Promise<void> {
+  try {
+    await getMirror().clearIf(async (step) => ((await step.getKey<{ entries: unknown[] }>(OUTBOX_KEY))?.entries.length ?? 0) === 0)
   } catch {
     /* nothing readable is left to keep either */
   }
