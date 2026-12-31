@@ -330,6 +330,17 @@ export class LocalRepo implements Repo {
       throw new Error('Tidak dapat mengubah peran pemilik terakhir.')
     }
     target.role = role
+    // set_member_role: "Hanya input" belongs to staff only
+    if (role !== 'staff' && target.input_only) target.input_only = false
+    this.save()
+  }
+
+  /** Same checks as public.set_member_input_only; the caller's own role and id are the database's to check. */
+  async setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void> {
+    const target = this.db.organization_members.find((m) => m.org_id === orgId && m.user_id === userId)
+    if (!target) throw new Error('Anggota tidak ditemukan.')
+    if (target.role !== 'staff') throw new Error('Hanya staf yang dapat dibatasi menjadi hanya input.')
+    target.input_only = inputOnly
     this.save()
   }
 

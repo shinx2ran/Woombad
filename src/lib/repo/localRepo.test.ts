@@ -72,3 +72,22 @@ describe('LocalRepo mirrors the database', () => {
     expect(await repo.get('invoices', 'paid-dp')).not.toBeNull()
   })
 })
+
+describe('LocalRepo: "Hanya input"', () => {
+  it('limits staff only, and a role other than staff clears it', async () => {
+    const repo = new LocalRepo(emptyLocalDb())
+    await repo.insert('organization_members', { org_id: 'org-1', user_id: 'owner', email: null, role: 'owner' })
+    await repo.insert('organization_members', { org_id: 'org-1', user_id: 'bibi', email: null, role: 'staff' })
+    const bibi = async () => (await repo.list('organization_members', { where: { user_id: 'bibi' } }))[0]
+
+    await expect(repo.setMemberInputOnly('org-1', 'owner', true)).rejects.toThrow('Hanya staf')
+    await expect(repo.setMemberInputOnly('org-1', 'nobody', true)).rejects.toThrow('Anggota tidak ditemukan.')
+
+    await repo.setMemberInputOnly('org-1', 'bibi', true)
+    expect((await bibi()).input_only).toBe(true)
+    await repo.setMemberRole('org-1', 'bibi', 'staff')
+    expect((await bibi()).input_only).toBe(true)
+    await repo.setMemberRole('org-1', 'bibi', 'admin')
+    expect((await bibi()).input_only).toBe(false)
+  })
+})

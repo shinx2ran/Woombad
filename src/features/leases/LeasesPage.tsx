@@ -31,7 +31,7 @@ import { InvoiceShareModal } from '../invoices/InvoiceShareModal'
 type Tab = 'active' | 'finished'
 
 export function LeasesPage() {
-  const { propertyFilterIds, selectedPropertyId, properties } = useOrg()
+  const { propertyFilterIds, selectedPropertyId, properties, inputOnly } = useOrg()
   const data = useLeaseData()
   const actions = useLeaseActions()
   const toast = useToast()
@@ -122,13 +122,17 @@ export function LeasesPage() {
             <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/sewa/baru')}>
               Sewa Baru
             </Button>
-            {/* Rencana check-in & daftar tunggu (SPEC 7.7) */}
-            <Link to="/rencana" className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
-              <CalendarSearch className="h-4 w-4" aria-hidden /> Cek kamar
-            </Link>
-            <Link to="/daftar-tunggu" className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
-              <Users className="h-4 w-4" aria-hidden /> Daftar tunggu
-            </Link>
+            {/* Rencana check-in & daftar tunggu (SPEC 7.7); a "Hanya input" member cannot open them */}
+            {!inputOnly && (
+              <>
+                <Link to="/rencana" className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
+                  <CalendarSearch className="h-4 w-4" aria-hidden /> Cek kamar
+                </Link>
+                <Link to="/daftar-tunggu" className="inline-flex h-11 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
+                  <Users className="h-4 w-4" aria-hidden /> Daftar tunggu
+                </Link>
+              </>
+            )}
           </>
         }
       />
@@ -204,6 +208,7 @@ export function LeasesPage() {
           <ul className="divide-y divide-slate-100">
             {shown.map((item) => (
               <LeaseRow
+                showTenantProfile={!inputOnly}
                 key={item.lease.id}
                 item={item}
                 today={today}

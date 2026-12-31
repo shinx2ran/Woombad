@@ -167,6 +167,8 @@ export interface Repo {
   createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation>
   /** Owner only. Refuses to demote the last owner. */
   setMemberRole(orgId: string, userId: string, role: MemberRole): Promise<void>
+  /** Owner/admin only, staff members only, never yourself: limit a member to recording ("Hanya input"). */
+  setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void>
   removeMember(orgId: string, userId: string): Promise<void>
 
   /**
@@ -196,6 +198,7 @@ export interface OrgRepo {
   removeFile(bucket: StorageBucket, path: string): Promise<void>
   createInvitation(role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation>
   setMemberRole(userId: string, role: MemberRole): Promise<void>
+  setMemberInputOnly(userId: string, inputOnly: boolean): Promise<void>
   removeMember(userId: string): Promise<void>
   /** see Repo.redateLease; scoped to this organisation */
   redateLease(input: RedateLeaseInput): Promise<void>
@@ -241,6 +244,7 @@ export function bindOrg(repo: Repo, orgId: string): OrgRepo {
     removeFile: (bucket, path) => repo.removeFile(bucket, path),
     createInvitation: (role, label) => repo.createInvitation(orgId, role, label),
     setMemberRole: (userId, role) => repo.setMemberRole(orgId, userId, role),
+    setMemberInputOnly: (userId, inputOnly) => repo.setMemberInputOnly(orgId, userId, inputOnly),
     removeMember: (userId) => repo.removeMember(orgId, userId),
     redateLease: (input) => repo.redateLease(input, orgId),
   }

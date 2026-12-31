@@ -86,7 +86,7 @@ function Section({ step, title, children, hint, done }: { step: number; title: s
  * `?scan=1` deep links are honoured.
  */
 export function NewLeasePage() {
-  const { properties, selectedPropertyId, repo, isLocalMode } = useOrg()
+  const { properties, selectedPropertyId, repo, isLocalMode, inputOnly } = useOrg()
   const data = useLeaseData()
   const actions = useLeaseActions()
   const invalidate = useInvalidate()
@@ -879,9 +879,12 @@ export function NewLeasePage() {
             <Button fullWidth size="lg" onClick={save} loading={saving} icon={<Check className="h-5 w-5" />}>
               Simpan & check-in
             </Button>
-            <p className="text-center text-xs text-slate-500">
-              Penyewa belum terdaftar lengkap? Data lain bisa dilengkapi di <Link to="/penyewa" className="font-medium text-brand-700 hover:underline">halaman Penyewa</Link>.
-            </p>
+            {/* a "Hanya input" member cannot open the Penyewa pages */}
+            {!inputOnly && (
+              <p className="text-center text-xs text-slate-500">
+                Penyewa belum terdaftar lengkap? Data lain bisa dilengkapi di <Link to="/penyewa" className="font-medium text-brand-700 hover:underline">halaman Penyewa</Link>.
+              </p>
+            )}
           </Section>
         </div>
       </div>

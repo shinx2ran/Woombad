@@ -58,10 +58,22 @@ create table if not exists public.organization_members (
   user_id uuid not null references auth.users(id) on delete cascade,
   email text,
   role text not null check (role in ('owner', 'admin', 'staff')),
+  -- Hanya input (input-only): a staff member who may only record (see the restrictive policies below)
+  input_only boolean not null default false,
   created_at timestamptz not null default now(),
   unique (org_id, user_id)
 );
 create index if not exists organization_members_user_idx on public.organization_members (user_id);
+-- Hanya input (the create above is a no-op on an existing installation). Only a staff member can carry the flag
+-- (set_member_input_only sets it, set_member_role clears it). Added without dropping anything.
+alter table public.organization_members add column if not exists input_only boolean not null default false;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.organization_members'::regclass and conname = 'organization_members_input_only_check') then
+    alter table public.organization_members add constraint organization_members_input_only_check
+      check (not input_only or role = 'staff');
+  end if;
+end $$;
 
 -- One row per invitation code. The code itself lives (hashed) in invitation_codes.
 create table if not exists public.invitations (
@@ -154,6 +166,15 @@ returns boolean language sql stable security definer set search_path = public, p
   select exists (
     select 1 from public.organization_members m
     where m.org_id = p_org and m.user_id = auth.uid() and m.role = 'owner'
+  );
+$$;
+
+-- true only for a staff member flagged "Hanya input"; used by the restrictive policies
+create or replace function public.is_input_only(p_org_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+    select 1 from public.organization_members m
+    where m.org_id = p_org_id and m.user_id = auth.uid() and m.role = 'staff' and m.input_only
   );
 $$;
 
@@ -343,13 +364,42 @@ begin
      and (select count(*) from public.organization_members where org_id = p_org_id and role = 'owner') <= 1 then
     raise exception 'Tidak dapat mengubah peran pemilik terakhir.';
   end if;
-  update public.organization_members set role = p_role
+  -- "Hanya input" belongs to staff only: any other role clears it (in the same update, for the check constraint)
+  update public.organization_members set role = p_role, input_only = input_only and p_role = 'staff'
    where org_id = p_org_id and user_id = p_user_id and role <> p_role;
   -- staff cannot invite: codes they made earlier stop working
   if p_role = 'staff' then
     update public.invitations set expires_at = now()
      where org_id = p_org_id and invited_by = p_user_id and accepted_at is null and expires_at > now();
   end if;
+end $$;
+
+-- Owner/admin: limit a staff member to recording only ("Hanya input"), or lift that again. Nobody changes their own.
+create or replace function public.set_member_input_only(p_org_id uuid, p_user_id uuid, p_input_only boolean)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  target_role text;
+begin
+  -- serialise with role changes of the same organisation (set_member_role)
+  perform 1 from public.organizations where id = p_org_id for no key update;
+  if not public.is_org_admin(p_org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat mengatur akses anggota.';
+  end if;
+  if p_input_only is null then
+    raise exception 'Pilihan tidak valid.';
+  end if;
+  if p_user_id = auth.uid() then
+    raise exception 'Tidak dapat mengubah akses diri sendiri.';
+  end if;
+  select role into target_role from public.organization_members where org_id = p_org_id and user_id = p_user_id;
+  if target_role is null then
+    raise exception 'Anggota tidak ditemukan.';
+  end if;
+  if target_role <> 'staff' then
+    raise exception 'Hanya staf yang dapat dibatasi menjadi hanya input.';
+  end if;
+  update public.organization_members set input_only = p_input_only
+   where org_id = p_org_id and user_id = p_user_id and input_only <> p_input_only;
 end $$;
 
 create or replace function public.remove_member(p_org_id uuid, p_user_id uuid)
@@ -1292,6 +1342,37 @@ create policy waitlist_update on public.waitlist for update using (public.is_org
 drop policy if exists waitlist_delete on public.waitlist;
 create policy waitlist_delete on public.waitlist for delete using (public.is_org_admin(org_id));
 
+-- "Hanya input" (organization_members.input_only): RESTRICTIVE policies, so they only take away from what the
+-- policies above allow and change nothing for anyone else. Such a member cannot read history_income, cannot delete
+-- tenants or lease add-ons, and cannot update rooms or organisations. Of the expenses it reads only the rows it
+-- recorded itself (the app's insert asks for the row back, which needs a select) and the money returned to tenants
+-- (deposit_refund, rent_refund): without those the check-out screens would compute a deposit that was already
+-- returned as still held, and a rent refund could be recorded twice. Created once; nothing is dropped.
+do $$
+declare p record;
+begin
+  for p in
+    select * from (values
+      ('history_income', 'history_income_input_only_select',
+       'for select using (not public.is_input_only(org_id))'),
+      ('expenses', 'expenses_input_only_select',
+       'for select using (not public.is_input_only(org_id) or created_by = auth.uid() or category in (''deposit_refund'', ''rent_refund''))'),
+      ('tenants', 'tenants_input_only_delete',
+       'for delete using (not public.is_input_only(org_id))'),
+      ('lease_addons', 'lease_addons_input_only_delete',
+       'for delete using (not public.is_input_only(org_id))'),
+      ('rooms', 'rooms_input_only_update',
+       'for update using (not public.is_input_only(org_id)) with check (not public.is_input_only(org_id))'),
+      ('organizations', 'organizations_input_only_update',
+       'for update using (not public.is_input_only(id)) with check (not public.is_input_only(id))')
+    ) as v(tbl, name, rule)
+  loop
+    if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = p.tbl and policyname = p.name) then
+      execute format('create policy %I on public.%I as restrictive %s', p.name, p.tbl, p.rule);
+    end if;
+  end loop;
+end $$;
+
 -- ---------- Storage (KTP photos, receipts & kos logos) ----------
 -- Object paths are "<org_id>/<file>"; access is granted to members of that org. The logos bucket holds the
 -- kos logo shown on digital invoices (properties.logo_path); small images only (1 MB).
@@ -1426,6 +1507,7 @@ grant execute on function public.ensure_membership() to authenticated;
 grant execute on function public.join_with_code(text) to authenticated;
 grant execute on function public.create_invitation(uuid, text, text) to authenticated;
 grant execute on function public.set_member_role(uuid, uuid, text) to authenticated;
+grant execute on function public.set_member_input_only(uuid, uuid, boolean) to authenticated;
 grant execute on function public.remove_member(uuid, uuid) to authenticated;
 grant execute on function public.recalc_invoice_status(uuid) to authenticated;
 grant execute on function public.redate_lease(uuid, date, date, date, jsonb, text) to authenticated;
@@ -1433,6 +1515,7 @@ grant execute on function public.redate_lease(uuid, date, date, date, jsonb, tex
 grant execute on function public.is_org_member(uuid) to authenticated;
 grant execute on function public.is_org_admin(uuid) to authenticated;
 grant execute on function public.is_org_owner(uuid) to authenticated;
+grant execute on function public.is_input_only(uuid) to authenticated;
 grant execute on function public.path_org_id(text) to authenticated;
 grant execute on function public.invoice_status_for(bigint, bigint) to authenticated;
 -- the scheduled keep-alive ping uses the public key, i.e. the anon role

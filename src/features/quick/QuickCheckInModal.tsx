@@ -55,6 +55,20 @@ const defaultQuantity = (kind: StayKind) => (kind === 'yearly' ? 12 : 1)
 const QUANTITY_LABEL: Record<StayKind, string> = { daily: 'Jumlah malam', weekly: 'Jumlah minggu', monthly: 'Jumlah bulan', yearly: 'Jumlah bulan dibayar' }
 const rateOf = (room: Room, kind: StayKind) => (kind === 'daily' ? room.price_daily : kind === 'weekly' ? room.price_weekly : room.price_monthly)
 
+/** Starting values of the form's fields; a field left out keeps the form's own default. */
+export interface QuickCheckInInitial {
+  name?: string
+  kind?: PeriodType
+  startDate?: string
+  quantity?: number
+  /** "Total bayar"; 0 leaves it empty for the person to type */
+  total?: number
+  deposit?: number
+  method?: 'cash' | 'transfer'
+  /** shown above the form, e.g. where the values come from */
+  note?: string
+}
+
 /**
  * Check-in cepat for an empty room (SPEC 7.4): name, how long (nights / weeks / months, or a year = 12 months with
  * optional bonus months) and the total; paid in full, a DP or nothing yet; an optional uang jaminan for any
@@ -64,9 +78,10 @@ const rateOf = (room: Room, kind: StayKind) => (kind === 'daily' ? room.price_da
  * tenant, and one that nobody has makes the stay a new tenant's unless an existing one is picked by hand; an existing
  * tenant only gets the columns still empty on his record. "Scan ulang" adds to the
  * earlier scan; "Hapus hasil scan" drops it. Saved through the Rencana booking path (bookStay: a fresh room check, then
- * the same rows as the Sewa baru wizard). Add-ons use the full form.
+ * the same rows as the Sewa baru wizard). Add-ons use the full form. `initial` only pre-fills the fields (Catat,
+ * SPEC 7.36): everything stays editable and is checked the same way on save.
  */
-export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () => void }) {
+export function QuickCheckInModal({ room, onClose, initial }: { room: Room; onClose: () => void; initial?: QuickCheckInInitial }) {
   const data = useBoardData()
   const actions = useRencanaActions()
   const { repo, isLocalMode } = useOrg()
@@ -75,7 +90,7 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
   const navigate = useNavigate()
   const today = todayISO()
 
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initial?.name ?? '')
   const [phone, setPhone] = useState('')
   /** SPEC 7.19: the scanner panel, and what it read (kept for the new tenant) */
   const [scannerOpen, setScannerOpen] = useState(false)
@@ -92,17 +107,17 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
   const [tenantChoice, setTenantChoice] = useState('')
   /** the number "Bukan dia?" / "Orang lain" was chosen for: that choice holds until another owned number comes */
   const [refusedFor, setRefusedFor] = useState<{ column: string; value: string } | null>(null)
-  const [kind, setKind] = useState<StayKind>('daily')
-  const [startDate, setStartDate] = useState(today)
-  const [quantity, setQuantity] = useState(1)
+  const [kind, setKind] = useState<StayKind>(initial?.kind ?? 'daily')
+  const [startDate, setStartDate] = useState(initial?.startDate ?? today)
+  const [quantity, setQuantity] = useState(initial?.quantity ?? 1)
   const [bonus, setBonus] = useState(0)
   /** an agreed total typed by the user; until then the total follows the room's rate x quantity */
-  const [typedTotal, setTypedTotal] = useState<number | null>(null)
+  const [typedTotal, setTypedTotal] = useState<number | null>(initial?.total ?? null)
   const [paidFull, setPaidFull] = useState(true)
   const [dp, setDp] = useState(0)
-  const [depositAmount, setDepositAmount] = useState(0)
+  const [depositAmount, setDepositAmount] = useState(initial?.deposit ?? 0)
   const [depositNow, setDepositNow] = useState(true)
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [method, setMethod] = useState<PaymentMethod>(initial?.method ?? 'cash')
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -335,6 +350,11 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
         <LoadingState />
       ) : (
         <div className="space-y-4">
+          {initial?.note && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="quick-checkin-note">
+              {initial.note}
+            </p>
+          )}
           {errors.room && (
             <p role="alert" className="flex items-start gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> {errors.room}

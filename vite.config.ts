@@ -52,6 +52,9 @@ export default defineConfig({
         display: 'standalone',
         start_url: base,
         scope: base,
+        // Android: "Bagikan" from WhatsApp into the installed app opens Catat with the message (SPEC 7.36); GET, so the
+        // service worker's navigateFallback serves it like any other page
+        share_target: { action: `${base}catat`, method: 'GET', params: { title: 'title', text: 'text', url: 'url' } },
         icons: [
           { src: 'pwa-192.png', sizes: '192x192', type: 'image/png' },
           { src: 'pwa-512.png', sizes: '512x512', type: 'image/png' },

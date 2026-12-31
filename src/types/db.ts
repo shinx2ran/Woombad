@@ -118,6 +118,8 @@ export interface OrganizationMember extends BaseRow {
   /** denormalised for display; may be null if unknown */
   email: string | null
   role: MemberRole
+  /** staff only ("Hanya input"): may only record. Optional: rows cached before the column existed read as false */
+  input_only?: boolean
 }
 
 /**

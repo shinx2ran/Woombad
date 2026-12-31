@@ -61,6 +61,14 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
               // our own role is cached with the organisation
               if (member.user_id === currentUserId) await qc.invalidateQueries({ queryKey: ['membership'] })
             }}
+            onSetInputOnly={async (member, inputOnly) => {
+              await requireOnline(repo)
+              await repo.setMemberInputOnly(member.user_id, inputOnly)
+              toast.success(
+                inputOnly ? `${member.email ?? 'Anggota'} sekarang hanya bisa mencatat.` : `${member.email ?? 'Anggota'} kembali menjadi staf biasa.`,
+              )
+              await invalidate('organization_members')
+            }}
             onRemove={async (member) => {
               await requireOnline(repo)
               await repo.removeMember(member.user_id)

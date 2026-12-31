@@ -299,6 +299,9 @@ export class OfflineRepo implements Repo {
   setMemberRole(orgId: string, userId: string, role: MemberRole): Promise<void> {
     return this.onlineOnly(() => this.remote.setMemberRole(orgId, userId, role))
   }
+  setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void> {
+    return this.onlineOnly(() => this.remote.setMemberInputOnly(orgId, userId, inputOnly))
+  }
   removeMember(orgId: string, userId: string): Promise<void> {
     return this.onlineOnly(() => this.remote.removeMember(orgId, userId))
   }

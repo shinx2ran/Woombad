@@ -1,0 +1,164 @@
+import { type ReactNode } from 'react'
+import { AlertTriangle } from 'lucide-react'
+import { Badge, Button, Card, Select } from '../../components/ui'
+import type { IntakeCheckIn, IntakeCheckOut, IntakeExpense, IntakeMethod } from '../../domain/intake'
+import { formatDate, formatRupiah } from '../../lib/format'
+import { PERIOD_UNIT_LABEL, type Lease, type Room } from '../../types/db'
+import { checkInInitial, extraReminder, namesDiffer } from './intakeModel'
+
+const NOT_SAID = 'tidak disebut'
+const methodText = (method: IntakeMethod | null) => (method === 'cash' ? 'Tunai' : method === 'transfer' ? 'Transfer' : NOT_SAID)
+const moneyText = (amount: number | null) => (amount === null ? NOT_SAID : formatRupiah(amount))
+const dateText = (date: string | null) => (date ? formatDate(date) : NOT_SAID)
+
+/** Which room an entry is about, among the rooms of the kos shown. */
+export interface RoomPick {
+  /** the chosen (or only possible) room */
+  room: Room | null
+  /** to choose from when the message does not settle it (empty when it does) */
+  choices: { value: string; label: string }[]
+  /** 'A3 · Kos Melati' */
+  label: string | null
+  onPick: (roomId: string) => void
+}
+
+function EntryCard({ title, rows, children }: { title: string; rows: [string, ReactNode][]; children: ReactNode }) {
+  return (
+    <Card className="space-y-3 p-4" data-testid="intake-card">
+      <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-slate-500">{label}</dt>
+            <dd className="min-w-0 break-words text-slate-900">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {children}
+    </Card>
+  )
+}
+
+function Warning({ children }: { children: ReactNode }) {
+  return (
+    <p className="flex items-start gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+      <span>{children}</span>
+    </p>
+  )
+}
+
+function RoomSelect({ pick, written }: { pick: RoomPick; written: string | null }) {
+  if (pick.choices.length === 0) return null
+  return (
+    <Select
+      label="Pilih kamar"
+      value={pick.room?.id ?? ''}
+      onChange={(e) => pick.onPick(e.target.value)}
+      options={pick.choices}
+      placeholder="— Pilih kamar —"
+      hint={written ? `Ada lebih dari satu kamar ${written}.` : 'Kamar di pesan tidak jelas.'}
+    />
+  )
+}
+
+const roomRow = (pick: RoomPick, written: string | null): [string, ReactNode] => ['Kamar', pick.label ?? written ?? NOT_SAID]
+
+export function CheckInCard({ entry, pick, occupiedText, onContinue }: { entry: IntakeCheckIn; pick: RoomPick; occupiedText: string | null; onContinue: () => void }) {
+  const unit = entry.period_type ? PERIOD_UNIT_LABEL[entry.period_type] : null
+  const duration = unit ? (entry.quantity !== null ? `${entry.quantity} ${unit}` : `per ${unit}, jumlah tidak disebut`) : NOT_SAID
+  return (
+    <EntryCard
+      title="Check-in"
+      rows={[
+        roomRow(pick, entry.room),
+        ['Nama', entry.tenant_name ?? NOT_SAID],
+        ['Tanggal masuk', dateText(entry.start_date)],
+        ['Lama', duration],
+        ['Sewa', moneyText(entry.rent_total)],
+        ['Deposit', moneyText(entry.deposit)],
+        ['Tambahan', entry.extras.length ? entry.extras.map((x) => `${x.name} ${formatRupiah(x.amount)}`).join(', ') : 'tidak ada'],
+        ['Cara bayar', methodText(entry.method)],
+      ]}
+    >
+      <RoomSelect pick={pick} written={entry.room} />
+      {occupiedText && pick.room && <Warning>Kamar {pick.room.name}: {occupiedText}.</Warning>}
+      {checkInInitial(entry).unclear.map((line) => (
+        <Warning key={line}>{line}</Warning>
+      ))}
+      {entry.extras.map((x, i) => (
+        <Warning key={i}>{extraReminder(x)}</Warning>
+      ))}
+      <Button onClick={onContinue} disabled={!pick.room}>
+        Lanjut check-in
+      </Button>
+      {!pick.room && <p className="text-xs text-slate-500">Pilih kamar dulu.</p>}
+    </EntryCard>
+  )
+}
+
+export function CheckOutCard({
+  entry,
+  pick,
+  lease,
+  tenantName,
+  onOpenLease,
+}: {
+  entry: IntakeCheckOut
+  pick: RoomPick
+  /** the active lease of the chosen room, or null */
+  lease: Lease | null
+  tenantName: string | undefined
+  onOpenLease: (leaseId: string) => void
+}) {
+  return (
+    <EntryCard
+      title="Check-out"
+      rows={[
+        roomRow(pick, entry.room),
+        ['Nama', entry.tenant_name ?? NOT_SAID],
+        ['Tanggal keluar', dateText(entry.date)],
+        ['Deposit', entry.deposit_returned === null ? NOT_SAID : entry.deposit_returned ? 'sudah dikembalikan' : 'belum dikembalikan'],
+      ]}
+    >
+      <RoomSelect pick={pick} written={entry.room} />
+      {!pick.room ? (
+        <p className="text-xs text-slate-500">Pilih kamar dulu.</p>
+      ) : lease ? (
+        <>
+          <p className="text-sm text-slate-700">
+            Sewa aktif: <strong>{tenantName ?? 'penyewa'}</strong>, sejak {formatDate(lease.start_date)}.
+          </p>
+          {namesDiffer(entry.tenant_name, tenantName) && (
+            <Warning>
+              Nama di pesan ({entry.tenant_name}) berbeda dengan penyewa di kamar itu ({tenantName}).
+            </Warning>
+          )}
+          <Button onClick={() => onOpenLease(lease.id)}>Buka sewa untuk check-out</Button>
+        </>
+      ) : (
+        <p className="text-sm text-slate-700">Tidak ada sewa aktif di kamar itu.</p>
+      )}
+    </EntryCard>
+  )
+}
+
+export function ExpenseCard({ entry, saved, onRecord }: { entry: IntakeExpense; saved: boolean; onRecord: () => void }) {
+  return (
+    <EntryCard
+      title="Pengeluaran"
+      rows={[
+        ['Tanggal', dateText(entry.date)],
+        ['Jumlah', moneyText(entry.amount)],
+        ['Keterangan', entry.description ?? NOT_SAID],
+        ['Cara bayar', methodText(entry.method)],
+      ]}
+    >
+      {saved ? (
+        <Badge tone="success">Sudah dicatat</Badge>
+      ) : (
+        <Button onClick={onRecord}>Catat pengeluaran</Button>
+      )}
+    </EntryCard>
+  )
+}

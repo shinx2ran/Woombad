@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MemberRole } from '../../../types/db'
-import { canChangeRole, canRemoveMember, isInvitationExpired } from './permissions'
+import { canChangeRole, canRemoveMember, canSetInputOnly, isInvitationExpired } from './permissions'
 
 const m = (user_id: string, role: MemberRole) => ({ user_id, role })
 
@@ -36,6 +36,17 @@ describe('canRemoveMember', () => {
     expect(canRemoveMember('admin', m('a', 'admin'), 'me')).toBe(false)
     expect(canRemoveMember('admin', m('o', 'owner'), 'me')).toBe(false)
     expect(canRemoveMember('staff', m('s2', 'staff'), 'me')).toBe(false)
+  })
+})
+
+describe('canSetInputOnly', () => {
+  it('is for owners and admins, on staff only, never on yourself', () => {
+    expect(canSetInputOnly('owner', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetInputOnly('admin', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetInputOnly('staff', m('s2', 'staff'), 'me')).toBe(false)
+    expect(canSetInputOnly('owner', m('a', 'admin'), 'me')).toBe(false)
+    expect(canSetInputOnly('admin', m('o', 'owner'), 'me')).toBe(false)
+    expect(canSetInputOnly('admin', m('me', 'staff'), 'me')).toBe(false)
   })
 })
 

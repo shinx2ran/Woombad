@@ -1902,3 +1902,68 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   `features/outbox/OutboxPage.test.tsx`, `features/outbox/describe.test.ts`, `app/OfflineBanner.test.tsx`,
   `app/AppShell.signout.test.tsx`, `components/SignOutDialog.test.tsx`, `components/ErrorScreen.unsent.test.tsx`,
   `settings/AboutCard.test.tsx`, `auth/JoinOrganization.signout.test.tsx`, `hooks/useOrg.sync.test.tsx`.
+
+### 7.36 Catat: tempel pesan WhatsApp, dan anggota "Hanya input" (31 Des 2026)
+- **Permintaan pemilik**: bibi melaporkan kejadian di WhatsApp dengan bahasa bebas (Indonesia / Melayu Pontianak:
+  "check in kamar …", "15a sudah checkout, deposit sudah dikembalikan", "bayar 250rb"). Pesan itu cukup ditempel, isian
+  formulirnya sudah terisi, lalu seseorang memeriksa dan menyimpan. Untuk anggota staf tertentu aksesnya dibatasi hanya
+  untuk mencatat.
+
+#### 7.36.1 Halaman Catat (`/catat`, `features/intake`)
+- Menu **Catat** untuk semua peran: di menu samping; di HP ikon di bilah atas (lima tab bawah tetap), dan untuk anggota
+  "Hanya input" sebagai tab bawah pertama. Di HP sempit (di bawah 430 px) bilah atas hanya menampilkan logo W tanpa
+  tulisan "Woombad", supaya pilihan kos tetap terbaca.
+- Kotak "Tempel pesan WhatsApp di sini", tombol **Baca pesan**, dan **Tempel** (membaca papan klip, bila peramban
+  mendukung). Nama kamar yang dicocokkan adalah kamar kos yang sedang dipilih ("Semua kos" = semua).
+- Hasil: satu kartu per kejadian (paling banyak 5), baris yang belum jelas sebagai peringatan, dan bila dibaca tanpa AI
+  catatan "Dibaca tanpa AI, periksa lebih teliti". **Halaman ini tidak menyimpan apa pun**; penyimpanan hanya lewat
+  formulir yang biasa, dengan pemeriksaan yang sama.
+  - **Check-in**: kamar, nama, tanggal masuk, lama, sewa, deposit, tambahan, cara bayar. **Lanjut check-in** membuka
+    Check-in cepat (7.4) yang sudah terisi (prop `initial`). "Total bayar" diisi dengan sewa dari pesan hanya bila habis
+    dibagi jumlah malam / minggu / bulan (atau jumlahnya tidak disebut); bila tidak, kolomnya dibiarkan kosong untuk
+    diketik sendiri, dengan alasannya. Harga yang tidak disebut: mengikuti tarif kamar seperti biasa (tertulis di
+    formulir). Biaya tambahan (mis. extra bed) **tidak** ikut tersimpan: kartu mengingatkan untuk mencatatnya lewat
+    "Biaya tambahan" di halaman sewa. Kamar yang tidak cocok, atau bernama sama di dua kos, dipilih dulu di kartu; kamar
+    yang terisi disebut di kartu dan formulirnya menolak menyimpan.
+  - **Check-out**: **Buka sewa untuk check-out** membuka halaman sewa aktif kamar itu (check-out tetap dikerjakan di
+    sana). Tanpa sewa aktif: "Tidak ada sewa aktif di kamar itu." Nama di pesan yang berbeda dengan penyewa diberi
+    peringatan.
+  - **Pengeluaran**: **Catat pengeluaran** membuka formulir pengeluaran terisi tanggal, jumlah, dan keterangan;
+    kategori "Lain-lain" untuk dipilih ulang. Cara bayar hanya ditampilkan (pengeluaran tidak menyimpannya). Sesudah
+    disimpan kartunya bertanda "Sudah dicatat".
+- Di bawahnya: **Check-in cepat** (pilih kamar yang tidak terisi) dan **Tambah pengeluaran** untuk formulir kosong, dan
+  daftar kamar ("Kosong" atau "Terisi: nama, sampai tanggal check-out").
+- Pesan dan hasil baca disimpan di memori halaman saja (hilang bila aplikasi ditutup atau dimuat ulang), supaya masih
+  ada saat kembali dari halaman sewa. Membaca pesan dengan AI butuh internet; offline memakai aturan di perangkat, dan
+  penyimpanannya mengikuti 7.35.4.
+
+#### 7.36.2 Bagikan dari WhatsApp (share target)
+- Manifest PWA mendaftarkan `share_target` (`<base>catat`, GET, `title` / `text` / `url`): di Android, pesan WhatsApp
+  bisa dibagikan ke Woombad yang terpasang dan kotaknya langsung terisi. Alamatnya lalu dibersihkan dari isi pesan.
+  `title` hanya dipakai bila tidak ada `text`. Service worker tidak berubah. Di iOS tidak ada share target: salin lalu
+  Tempel. Belum masuk akun: sesudah masuk, aplikasi kembali ke alamat yang sama.
+
+#### 7.36.3 Pembacaan: fungsi `parse-intake` dan aturan di perangkat
+- Kontrak di `src/domain/intake.ts`. Edge Function `parse-intake` (anggota organisasi mana pun; kunci Claude hanya di
+  server; `verify_jwt = false` seperti `scan-nota`) mengirim pesan, tanggal hari ini, dan daftar nama kamar ke Claude dan
+  mengembalikan isian terstruktur; balasannya diperiksa lagi di aplikasi. Biayanya tercatat di `scan_usage` (7.17)
+  sebagai `kind` 'chat' (sementara: di kartu Kredit Claude terbaca seperti pertanyaan Tanya AI). Isi pesan tidak dicatat.
+- **Aturan di perangkat** (`parseIntakeByRules`) dipakai di Mode Demo, saat server tidak terjangkau, bila fungsinya belum
+  dipasang, atau belum aktif / kredit habis (pesan server ikut ditampilkan). Sifatnya perkiraan: nilai yang tidak
+  terbaca dibiarkan kosong dan disebut, dan dua kejadian dalam satu paragraf tidak dibaca.
+
+#### 7.36.4 Anggota "Hanya input"
+- Saklar **Hanya input** per anggota **staf** di Pengaturan (`organization_members.input_only`, diubah pemilik/admin
+  lewat `set_member_input_only`, bukan untuk diri sendiri; mengubah peran dari staf mematikannya). Perlu internet.
+- **Dijaga di layar**: menu hanya Catat, Sewa, Pengaturan; halaman yang boleh dibuka hanya `/catat`, `/sewa` dan
+  turunannya, `/belum-terkirim`, dan `/pengaturan` (hanya kartu Belum terkirim dan akun); halaman lain dialihkan ke
+  Catat; tautan Cek kamar, Daftar tunggu, dan profil penyewa di layar Sewa disembunyikan.
+- **Dijaga di database** (kebijakan restriktif, hanya mengurangi): tidak bisa membaca data historis; pengeluaran hanya
+  yang ia catat sendiri ditambah semua pengembalian deposit dan pengembalian sewa (supaya check-out tidak menghitung
+  deposit dua kali); tidak bisa menghapus penghuni atau add-on sewa; tidak bisa mengubah kamar atau organisasi.
+  Batasan staf yang lama tetap berlaku.
+- **Belum dibatasi**: pembayaran dan tagihan masih terbaca lewat API (hanya layarnya yang disembunyikan), aturan Storage
+  tidak berubah, dan perangkat bisa menyimpan baris yang sudah diunduh sampai penyegaran berikutnya.
+- Uji: `domain/intake.test.ts`, `features/intake/intakeModel.test.ts`, `features/intake/parseIntake.test.ts`,
+  `functions/parse-intake/intake.test.ts`, `e2e/catat.spec.ts`, `app/inputOnly.test.ts`, `app/InputOnlyGuard.test.tsx`,
+  `supabase/tests/35-input-only.sql`.

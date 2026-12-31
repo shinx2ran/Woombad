@@ -26,6 +26,7 @@ import { PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../.
 import { depositBalance, invoiceUnitLabel, isChargeInvoice, outstandingFor, paidAmountFor, paymentKindLabel, summarizeLeaseBilling } from '../../domain/billing'
 import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO, whatsappLink } from '../../lib/format'
 import { useLeaseData } from './useLeaseData'
+import { useOrg } from '../../hooks/useOrg'
 import { useLeaseActions } from './useLeaseActions'
 import {
   agreedPriceText,
@@ -65,6 +66,7 @@ type Confirm =
 export function LeaseDetailPage() {
   const { id } = useParams<{ id: string }>()
   const data = useLeaseData()
+  const { inputOnly } = useOrg()
   const actions = useLeaseActions()
   const toast = useToast()
   const navigate = useNavigate()
@@ -346,12 +348,15 @@ export function LeaseDetailPage() {
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span>{property?.name ?? '-'}</span>
             <span aria-hidden>·</span>
-            {tenant ? (
+            {!tenant ? (
+              <span>Penyewa tidak ditemukan</span>
+            ) : inputOnly ? (
+              // a "Hanya input" member cannot open the Penyewa pages
+              <span className="font-medium">{tenant.full_name}</span>
+            ) : (
               <Link to={`/penyewa/${tenant.id}`} className="font-medium text-brand-700 hover:underline">
                 {tenant.full_name}
               </Link>
-            ) : (
-              <span>Penyewa tidak ditemukan</span>
             )}
             <LeaseStatusBadge status={lease.status} />
             {/* a booking that has not started (SPEC 2a, 7.7): the same word as the room board and Kos & Kamar */}

@@ -70,3 +70,13 @@ catat pembayaran sewa dan deposit, buat tagihan berikutnya / perpanjang, biaya t
 - Data penghuni tersimpan di perangkat (IndexedDB) selama masuk; hilang saat keluar. Perangkat yang hilang berarti data itu ikut terbawa, sama seperti sesi login yang tersimpan sekarang.
 - Pindai KTP/nota dengan AI, Tanya AI, unggah foto dan tautan foto tetap butuh internet (pindai di perangkat tetap jalan).
 - Safari iOS dapat menghapus penyimpanan situs yang lama tidak dibuka; aplikasi meminta penyimpanan tetap (`navigator.storage.persist`).
+
+# Rencana: Catat dari pesan WhatsApp dan anggota "Hanya input" (SPEC 7.36)
+
+Urutan peluncuran:
+
+1. Terapkan tambahan `supabase/schema.sql` (kolom `input_only`, dua fungsi, kebijakan restriktif; tanpa `DROP`) ke database live **sebelum** aplikasi digabung. Tanpa itu saklar "Hanya input" gagal.
+2. Pasang Edge Function `parse-intake` (`verify_jwt = false`; berkas `index.ts`, `intake.ts`, `../scan-nota/scan.ts`). Sebelum terpasang, halaman Catat membaca dengan aturan di perangkat.
+3. Gabungkan aplikasi, lalu pasang ulang / buka ulang PWA di Android supaya "Bagikan ke Woombad" muncul.
+
+Menyusul bila perlu: jenis `scan_usage` sendiri untuk pembacaan pesan (sekarang 'chat'); membatasi baca pembayaran dan tagihan untuk anggota "Hanya input".

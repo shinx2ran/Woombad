@@ -1,11 +1,11 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { ChevronRight, Trash2 } from 'lucide-react'
 import { Badge, Button, Modal } from '../../../components/ui'
 import { formatDate } from '../../../lib/format'
 import { MEMBER_ROLE_LABEL, MEMBER_ROLES, type MemberRole, type OrganizationMember } from '../../../types/db'
 import { errorMessage } from '../../auth/networkError'
 import { RoleOptions } from './RoleOptions'
-import { canChangeRole, canRemoveMember } from './permissions'
+import { canChangeRole, canRemoveMember, canSetInputOnly, INPUT_ONLY_HELP, INPUT_ONLY_LABEL } from './permissions'
 
 const ROLE_TONE = { owner: 'brand', admin: 'info', staff: 'neutral' } as const
 
@@ -18,12 +18,14 @@ export function MemberList({
   myRole,
   currentUserId,
   onChangeRole,
+  onSetInputOnly,
   onRemove,
 }: {
   members: OrganizationMember[]
   myRole: MemberRole
   currentUserId: string
   onChangeRole: (member: OrganizationMember, role: MemberRole) => Promise<void>
+  onSetInputOnly: (member: OrganizationMember, inputOnly: boolean) => Promise<void>
   onRemove: (member: OrganizationMember) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -62,6 +64,9 @@ export function MemberList({
               ) : (
                 <div className="flex items-center gap-3 py-2.5">{body}</div>
               )}
+              {canSetInputOnly(myRole, m, currentUserId) && (
+                <InputOnlySwitch name={memberName(m)} checked={m.input_only === true} onChange={(value) => onSetInputOnly(m, value)} />
+              )}
             </li>
           )
         })}
@@ -80,6 +85,51 @@ export function MemberList({
         />
       )}
     </>
+  )
+}
+
+/** Saved at once (online only). It sits below the row, outside the button that opens "Atur anggota". */
+function InputOnlySwitch({ name, checked, onChange }: { name: string; checked: boolean; onChange: (value: boolean) => Promise<void> }) {
+  const helpId = useId()
+  const [pending, setPending] = useState<boolean | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const change = async (value: boolean) => {
+    setError(null)
+    setPending(value)
+    try {
+      await onChange(value)
+    } catch (err) {
+      setError(errorMessage(err, 'Gagal menyimpan.'))
+    } finally {
+      setPending(null)
+    }
+  }
+
+  return (
+    <div className="pb-2.5">
+      <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-800">
+        <input
+          type="checkbox"
+          role="switch"
+          className="h-4 w-4 accent-brand-700"
+          checked={pending ?? checked}
+          disabled={pending !== null}
+          onChange={(e) => void change(e.target.checked)}
+          aria-label={`${INPUT_ONLY_LABEL}: ${name}`}
+          aria-describedby={helpId}
+        />
+        {INPUT_ONLY_LABEL}
+      </label>
+      <p id={helpId} className="mt-0.5 pl-6 text-xs text-slate-500">
+        {INPUT_ONLY_HELP}
+      </p>
+      {error && (
+        <p role="alert" className="mt-1 pl-6 text-xs text-red-600">
+          {error}
+        </p>
+      )}
+    </div>
   )
 }
 

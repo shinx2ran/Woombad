@@ -167,6 +167,11 @@ export class SupabaseRepo implements Repo {
     if (error) throw new Error(translateDbError(error))
   }
 
+  async setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void> {
+    const { error } = await this.sb.rpc('set_member_input_only', { p_org_id: orgId, p_user_id: userId, p_input_only: inputOnly })
+    if (error) throw new Error(translateDbError(error))
+  }
+
   async uploadFile(bucket: StorageBucket, path: string, file: Blob, contentType?: string): Promise<string | null> {
     const { error } = await this.sb.storage.from(bucket).upload(path, file, { upsert: true, contentType })
     if (error) throw new Error(translateDbError(error))

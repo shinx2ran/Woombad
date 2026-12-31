@@ -111,6 +111,7 @@ const COLUMN_LABEL: Record<string, string> = {
   category: 'Kategori',
   billing: 'Penagihan',
   role: 'Peran',
+  input_only: 'Hanya input',
   paid_at: 'Tanggal bayar',
   expense_date: 'Tanggal',
   start_date: 'Mulai',
