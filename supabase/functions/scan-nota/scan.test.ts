@@ -222,6 +222,13 @@ describe('scanCost', () => {
     expect(refused('cyber').attempts[0]).toMatchObject({ declined: 'cyber', billed: false })
   })
 
+  it('the Catat model has its own price row', () => {
+    const cost = scanCost(reply({ model: 'claude-opus-5-6', usage: { input_tokens: 1000, output_tokens: 1000 } }), 'claude-opus-5-6')
+    // 1,000 × $4 + 1,000 × $20 per million = $0.024
+    expect(cost.cost_usd).toBe(0.024)
+    expect(cost.attempts[0].priced).toBe(true)
+  })
+
   it('a model missing from the price table is priced at the dearest entry and marked', () => {
     const cost = scanCost(reply({ model: 'claude-future-9', usage: { input_tokens: 1000, output_tokens: 1000 } }), 'claude-opus-5-5')
     // 1,000 × $5 + 1,000 × $25 = $0.03

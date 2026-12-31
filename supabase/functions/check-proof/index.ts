@@ -30,7 +30,7 @@ import {
   type ProofUpdate,
 } from './proof.ts'
 
-const MODEL = 'claude-opus-5-5'
+const MODEL = 'claude-opus-5-6'
 /** a refused request is re-run server-side on the model Anthropic recommends for that refusal category */
 const FALLBACK_BETA = 'server-side-fallback-2026-07-01'
 const ALLOWED_ORIGINS = ['https://shinx2ran.github.io', 'http://localhost:5173', 'http://localhost:4173']
@@ -214,6 +214,11 @@ Deno.serve(async (req) => {
     if (response.stop_reason === 'max_tokens') {
       record('max_tokens')
       return failed(502, 'upstream', 'Pembacaan terpotong. Coba lagi.')
+    }
+    // the reply never matched the schema: nothing in it may be parsed (a resend can succeed)
+    if ((response.stop_reason as string) === 'schema_enforcement_failed') {
+      record('invalid')
+      return failed(502, 'upstream', 'Hasil baca tidak lengkap. Coba lagi.')
     }
     const textBlock = response.content.find((b) => b.type === 'text')
     if (!textBlock || textBlock.type !== 'text') {
