@@ -34,9 +34,15 @@ export type ParsedEntry =
       period_type: 'daily' | 'weekly' | 'monthly' | null
       quantity: number | null
       rent_total: number | null
+      /** what was received of the rent: null = as the rent (paid), 0 = nothing or unclear, else that part */
+      paid_amount: number | null
       deposit: number | null
+      /** set when the deposit is agreed but not (clearly) received */
+      deposit_unpaid?: true
       method: 'cash' | 'transfer' | null
       extras: { name: string; amount: number }[]
+      /** doubts about the money, shown on the card and in the form */
+      warnings?: string[]
     }
   | { kind: 'checkout'; room: string | null; tenant_name: string | null; date: string | null; deposit_returned: boolean | null }
   | { kind: 'expense'; date: string | null; amount: number | null; description: string | null; method: 'cash' | 'transfer' | null }
@@ -65,7 +71,12 @@ const ENTRY_PROPERTIES = {
   period_type: oneOf('daily', 'weekly', 'monthly', 'unknown'),
   quantity: whole,
   rent_total: whole,
+  rent_per_period: whole,
+  paid_amount: whole,
+  amount_owed: whole,
   deposit: whole,
+  deposit_included: oneOf('yes', 'no', 'unknown'),
+  deposit_paid: oneOf('yes', 'no', 'unknown'),
   method: oneOf('cash', 'transfer', 'unknown'),
   extras: {
     type: 'array',
@@ -110,16 +121,21 @@ One entry per event, in the order of the draft and then the message, at most ${M
 A message that reports none of these, with no draft, gives an empty entries list and one line in unclear saying so.
 
 Every entry has every field. Fill the ones of its kind; for everything else, and for anything the message does not say, use an empty string, "unknown", -1 or an empty list.
-- checkin uses: room, tenant_name, date, period_type, quantity, rent_total, deposit, method, extras.
+- checkin uses: room, tenant_name, date, period_type, quantity, rent_total, rent_per_period, paid_amount, amount_owed, deposit, deposit_included, deposit_paid, method, extras.
 - checkout uses: room, tenant_name, date, deposit_returned.
 - expense uses: date, amount, description, method.
 
 room: the message writes rooms loosely ("15a", "kmr 1d", "d01" may all be names on the list such as "A15", "D1"). Return the name exactly as it stands in the room list. If no name on the list fits, or more than one does, return the room as the message writes it. "kamar 1 hari" means a room for one day, not room 1.
 
-Money: whole rupiah. "rb", "ribu" and "k" are thousands, "jt" is millions, and a bare number under 10000 next to a price word ("bayar", "total", "kamarnya") means thousands: "250rb" is 250000, "1,5jt" is 1500000, "bayar 300" is 300000.
-- rent_total is the room rent only, for the whole stay, without extras and without deposit. "kamarnya 300 + extra bed 100 = totalnya 400" gives rent_total 300000 and extras [{"name":"extra bed","amount":100000}].
+Money: whole rupiah. "rb", "ribu" and "k" are thousands, "jt" is millions, and a bare number under 10000 next to a price word ("bayar", "total", "kamarnya") means thousands: "250rb" is 250000, "1,5jt" is 1500000, "bayar 300" is 300000. "1jt 200rb" is one sum, 1200000. Report the figures as the message writes them: never multiply, add or subtract them yourself (the app does), and never fill a figure the message does not state. When two different sums could both be the same field, leave it -1 and say so in unclear.
+- rent_total is the room rent only, for the whole stay, without extras, as written. "kamarnya 300 + extra bed 100 = totalnya 400" gives rent_total 300000 and extras [{"name":"extra bed","amount":100000}]. "bayar 950rb" with nothing owed is the rent: rent_total 950000. When the message speaks of a part payment and states no price, rent_total is -1.
+- rent_per_period: a price for one night, week or month ("150rb/malam", "per hari", "semalam 150rb", "3 x 150rb"): put it here and leave rent_total -1 unless a total for the whole stay is also written.
+- paid_amount: what has been received of the rent, only when that is not simply the whole rent: a DP or instalment ("dp 100rb", "bayar 500rb kurang 200rb" gives 500000), or 0 when nothing is paid yet ("belum bayar", "bayar besok") or when something is owed and the amount received is not clear. Otherwise -1.
+- amount_owed: a sum the message says is still to be paid ("kurang 200rb", "sisa 200rb"), else -1.
 - extras: things charged besides the rent (extra bed, parking, laundry), each with its total amount.
-- deposit: the money held as a guarantee; 0 only when the message says there is none. A down payment ("DP") is not a deposit: mention it in unclear, as well as any amount still owed.
+- deposit: the money held as a guarantee; 0 only when the message says there is none ("tanpa deposit", "deposit tidak ada"), and no number around such words is the deposit. A sum that is the rent is never also the deposit. A down payment ("DP") is not a deposit.
+- deposit_included: "yes" when a written sum contains the deposit ("bayar 1150rb termasuk deposit 200rb", "sudah sama deposit"): put that whole sum in rent_total as written and the deposit in deposit. "no" otherwise. For an entry you keep from the draft the figures are already separate: copy them and answer "no".
+- deposit_paid: "no" when the deposit is not received yet ("deposit belum", "deposit nyusul"), "yes" when the message says it is, else "unknown".
 - method: "cash" (tunai, kontan) or "transfer" (tf, QRIS). "lunas" alone says nothing about the method.
 
 quantity is the number of periods: nights for daily, weeks for weekly, months for monthly. "7 hari" is daily, 7. "tanggal 28 sampai 4" without a unit is daily with that number of nights.
@@ -207,11 +223,91 @@ export function parseIntakeRequest(body: unknown): IntakeRequest {
 /** A draft entry as the app holds it (the shape of ParsedEntry), checked field by field. */
 function draftEntry(raw: Record<string, unknown>): ParsedEntry {
   const flag = raw.deposit_returned
-  return entryOf(
+  const entry = entryOf(
     { ...raw, date: raw.kind === 'checkin' ? raw.start_date : raw.date, deposit_returned: flag === true ? 'yes' : flag === false ? 'no' : 'unknown' },
     [],
   )
+  if (entry.kind !== 'checkin') return entry
+  const warnings = (Array.isArray(raw.warnings) ? raw.warnings.slice(0, 10) : []).map((w) => clean(w, 200)).filter((w): w is string => w !== null)
+  return { ...entry, ...(raw.deposit_unpaid === true ? { deposit_unpaid: true as const } : {}), ...(warnings.length > 0 ? { warnings } : {}) }
 }
+
+/**
+ * The money of a check-in Claude read, worked out here rather than by the model, by the same rules as the app's own
+ * reader (src/domain/intake.ts): a price per night times the nights, a deposit taken out of a sum that includes it, the
+ * rest of a part payment. What does not add up is left out, with a warning.
+ */
+function settleMoney(entry: ParsedEntry & { kind: 'checkin' }, raw: Record<string, unknown>, draft: readonly ParsedEntry[]): ParsedEntry {
+  let { rent_total: rent, paid_amount: paid } = entry
+  const { deposit, quantity } = entry
+  const warnings: string[] = []
+  const perPeriod = number(raw.rent_per_period, 1)
+  const owed = number(raw.amount_owed, 1)
+  // figures copied from the draft were separated before: not to be taken apart twice
+  const copied = draft.some((d) => d.kind === 'checkin' && d.rent_total === rent && d.deposit === deposit)
+  const included = raw.deposit_included === 'yes' && !copied && deposit !== 0
+
+  if (included && (rent !== null || paid !== null)) {
+    const written = rent ?? paid!
+    if (deposit !== null && written > deposit) {
+      if (rent !== null) rent -= deposit
+      if (paid === written) paid -= deposit
+    } else {
+      warnings.push('Disebut termasuk deposit, tetapi jumlah depositnya tidak cocok atau tidak disebut. Isi harga sewa sendiri.')
+      rent = null
+      if (paid === written) paid = null
+    }
+  }
+  if (perPeriod !== null) {
+    const stay = quantity === null ? null : number(perPeriod * quantity)
+    if (stay === null) {
+      if (rent === null || rent === perPeriod) {
+        warnings.push(`Harga ${rupiah(perPeriod)} per malam/minggu/bulan, tetapi lamanya tidak disebut.`)
+        rent = null
+      }
+    } else if (rent !== null && rent !== stay && rent !== perPeriod) {
+      warnings.push('Total tidak cocok dengan harga per malam/minggu/bulan. Isi harga sewa sendiri.')
+      rent = null
+    } else rent = stay
+  }
+  if (owed !== null) {
+    if (paid === null) paid = rent !== null && owed < rent ? rent - owed : 0
+    else if (rent === null) rent = paid > 0 && !deposit ? number(paid + owed) : null
+    else if (paid === rent) {
+      warnings.push('DP dan kekurangannya tidak cocok dengan harga sewa. Periksa harga sewa penuh.')
+      rent = null
+    } else if (paid > 0 && paid + owed !== rent) warnings.push('DP dan kekurangannya tidak cocok dengan harga sewa. Periksa harga sewa penuh.')
+  }
+  if (paid !== null && rent !== null) {
+    if (paid === rent) paid = null
+    else if (paid > rent) {
+      warnings.push('Jumlah yang dibayar lebih besar dari sewa. Periksa.')
+      paid = 0
+    }
+  }
+
+  const held = (deposit ?? 0) > 0
+  const depositUnpaid = held && (raw.deposit_paid === 'no' || (paid !== null && !included && raw.deposit_paid !== 'yes' && !copied))
+  if (paid !== null) {
+    warnings.push(
+      paid > 0
+        ? `Ada DP atau kekurangan bayar: yang dicatat diterima hanya ${rupiah(paid)}, periksa harga sewa penuh.`
+        : 'Disebut belum dibayar atau jumlahnya belum jelas: tidak ada pembayaran sewa yang disimpan. Catat di halaman sewa sesudah check-in.',
+    )
+  }
+  if (depositUnpaid) warnings.push('Deposit dicatat belum diterima. Centang “Deposit sudah diterima” bila uangnya sudah ada.')
+  if (raw.deposit_paid === 'no' && deposit === null) warnings.push('Deposit disebut belum diterima dan jumlahnya tidak disebut.')
+
+  return {
+    ...entry,
+    rent_total: rent,
+    paid_amount: paid,
+    ...(depositUnpaid ? { deposit_unpaid: true as const } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  }
+}
+
+const rupiah = (n: number) => `Rp ${String(n).replace(/\B(?=(\d{3})+$)/g, '.')}`
 
 /** a draft entry in the words of the output schema (a check-in's date is "date"); what is not known is left out */
 function draftForModel(entry: ParsedEntry): Record<string, unknown> {
@@ -219,7 +315,10 @@ function draftForModel(entry: ParsedEntry): Record<string, unknown> {
   const out: Record<string, unknown> = { kind }
   for (const [key, value] of Object.entries(fields)) {
     if (value === null || (Array.isArray(value) && value.length === 0)) continue
+    // the app's own notes are not the model's to copy
+    if (key === 'warnings') continue
     if (key === 'start_date') out.date = value
+    else if (key === 'deposit_unpaid') out.deposit_paid = 'no'
     else if (key === 'deposit_returned') out[key] = value ? 'yes' : 'no'
     else out[key] = value
   }
@@ -276,8 +375,12 @@ export function parseIntakeOutput(value: unknown, rooms: readonly string[], draf
   const unclear = Array.isArray(value.unclear) ? value.unclear.map((u) => clean(u, 200)).filter((u): u is string => u !== null) : []
   let entries = value.entries.slice(0, MAX_ENTRIES).map((raw, i): ParsedEntry => {
     if (!isRecord(raw) || !ENTRY_KINDS.includes(raw.kind as EntryKind)) throw new IntakeOutputError(`kejadian ${i + 1} tidak dikenal`)
-    return entryOf(raw, rooms)
+    const read = entryOf(raw, rooms)
+    return read.kind === 'checkin' ? settleMoney(read, raw, draft) : read
   })
+  for (const entry of entries) {
+    if (entry.kind === 'checkin') for (const line of entry.warnings ?? []) if (!unclear.includes(line)) unclear.push(line)
+  }
   const reply = cleanReply(value.reply)
   // a message about something else must not empty the form that is waiting to be saved
   if (entries.length === 0 && reply === OFF_TOPIC_REPLY) entries = [...draft]
@@ -327,6 +430,7 @@ function entryOf(raw: Record<string, unknown>, rooms: readonly string[]): Parsed
     period_type: period === 'daily' || period === 'weekly' || period === 'monthly' ? period : null,
     quantity: number(raw.quantity, 1),
     rent_total: number(raw.rent_total),
+    paid_amount: number(raw.paid_amount),
     deposit: number(raw.deposit),
     method: method(raw.method),
     extras,

@@ -4,6 +4,7 @@
  * come back with the history after a reload. Nothing here saves anything.
  */
 import {
+  continuesEntry,
   entrySummary,
   hasPayment,
   MAX_INTAKE_HISTORY,
@@ -14,6 +15,7 @@ import {
 import { formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import { PAYMENT_METHOD_LABEL, type IntakeMessage, type Payment } from '../../types/db'
 import type { QuickCheckInSaved } from '../quick/QuickCheckInModal'
+import type { ChatProof } from './chatStore'
 
 /** the database deletes older messages; a device copy that has not heard of it yet hides them too */
 export const HISTORY_DAYS = 60
@@ -110,9 +112,52 @@ export function proofMissing(entry: IntakeEntry, who: { inputOnly: boolean; hasP
 
 /** The entries without the first one equal to `entry`. */
 export function withoutEntry(entries: readonly IntakeEntry[], entry: IntakeEntry): IntakeEntry[] {
-  const key = JSON.stringify(entry)
-  const at = entries.findIndex((e) => JSON.stringify(e) === key)
+  const at = entries.findIndex((e) => sameEntry(e, entry))
   return at < 0 ? [...entries] : entries.filter((_, i) => i !== at)
+}
+
+export const sameEntry = (a: IntakeEntry, b: IntakeEntry): boolean => JSON.stringify(a) === JSON.stringify(b)
+
+/**
+ * The same event after another message was read: it may say more, but it is still recognisably about the same guest.
+ * A new check-in is not "the same" only because the earlier one said neither room nor name.
+ */
+function isLaterReading(before: IntakeEntry, after: IntakeEntry): boolean {
+  if (!continuesEntry(before, after)) return false
+  if (before.kind !== 'checkin' || after.kind !== 'checkin') return true
+  if (before.room !== null || before.tenant_name !== null) return true
+  const figures = [before.rent_total, before.quantity, before.period_type]
+  return figures.some((v) => v !== null) && figures.every((v, i) => v === null || v === [after.rent_total, after.quantity, after.period_type][i])
+}
+
+/**
+ * The chat's proof photo after a message was read and the draft went from `before` to `after`. A photo belongs to one
+ * check-in: it stays with it while that entry is read again, and is dropped when the entry is replaced. A photo still
+ * without an entry goes to the next check-in when that is the only one; with several the person picks on the card; when
+ * what comes next is no check-in, it is dropped.
+ */
+export function settleProof(proof: ChatProof | null, before: readonly IntakeEntry[], after: readonly IntakeEntry[]): ChatProof | null {
+  if (!proof) return null
+  const { file, entry } = proof
+  if (entry) {
+    const exact = after.find((e) => sameEntry(e, entry))
+    if (exact) return { file, entry: exact }
+    const later = after.filter((e) => isLaterReading(entry, e))
+    return later.length === 1 ? { file, entry: later[0] } : later.length > 1 ? { file, entry: null } : null
+  }
+  const fresh = after.filter((e) => !before.some((b) => sameEntry(b, e) || isLaterReading(b, e)))
+  if (fresh.length === 0) return proof
+  const checkIns = after.filter((e) => e.kind === 'checkin')
+  if (!fresh.some((e) => e.kind === 'checkin')) return null
+  return checkIns.length === 1 ? { file, entry: checkIns[0] } : proof
+}
+
+/** The photo a check-in form opens with: never one that belongs to another guest. */
+export function photoForForm(proof: ChatProof | null, entry: IntakeEntry | null, roomName: string): File | null {
+  if (!proof) return null
+  if (entry) return proof.entry && sameEntry(proof.entry, entry) ? proof.file : null
+  // the quick button: a photo no entry holds, or the one of the unsaved entry for this very room
+  return !proof.entry || (proof.entry.kind === 'checkin' && proof.entry.room === roomName) ? proof.file : null
 }
 
 /** What "Tersimpan" says about a check-in: the values that were saved, not those of the message. */

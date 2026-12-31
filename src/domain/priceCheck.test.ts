@@ -20,18 +20,21 @@ describe('implausiblePrice', () => {
     for (const rent of [1_500_000, 1_600_000, 1_700_000, 2_000_000, 2_800_000]) expect(implausiblePrice(rent, 1_800_000, 'bulan')).toBeNull()
   })
 
-  it('the bounds are exclusive: exactly 10 % and exactly 5x the rate pass', () => {
-    expect(implausiblePrice(1_800_000 * PRICE_LOW_SHARE, 1_800_000, 'bulan')).toBeNull()
-    expect(implausiblePrice(1_800_000 * PRICE_LOW_SHARE - 1, 1_800_000, 'bulan')?.kind).toBe('low')
+  it('exactly 10 % of the rate is questioned (one zero missing); exactly 5x passes', () => {
+    expect(implausiblePrice(1_800_000 * PRICE_LOW_SHARE, 1_800_000, 'bulan')?.kind).toBe('low')
+    expect(implausiblePrice(1_800_000 * PRICE_LOW_SHARE + 1, 1_800_000, 'bulan')).toBeNull()
     expect(implausiblePrice(1_800_000 * PRICE_HIGH_MULTIPLE, 1_800_000, 'bulan')).toBeNull()
     expect(implausiblePrice(1_800_000 * PRICE_HIGH_MULTIPLE + 1, 1_800_000, 'bulan')?.kind).toBe('high')
   })
 
-  it('below Rp 50.000 per period is questioned even when the rate is low or not set', () => {
-    // daily 180.000: 10 % is 18.000, so the floor is what catches 18.000 typed for 180.000
-    expect(implausiblePrice(18_000, 180_000, 'malam')).toEqual({ kind: 'low', message: 'Harga Rp 18.000 / malam sangat kecil. Kurang angka nol?' })
-    expect(implausiblePrice(PRICE_FLOOR - 1, null, 'malam')?.kind).toBe('low')
-    expect(implausiblePrice(PRICE_FLOOR, null, 'malam')).toBeNull()
+  it('Rp 50.000 or less per period is questioned even when the rate is low or not set', () => {
+    // daily 180.000: 10 % is 18.000, so the floor is what catches 20.000
+    expect(implausiblePrice(20_000, 180_000, 'malam')).toEqual({ kind: 'low', message: 'Harga Rp 20.000 / malam sangat kecil. Kurang angka nol?' })
+    expect(implausiblePrice(18_000, 180_000, 'malam')?.message).toContain('jauh di bawah tarif kamar')
+    expect(implausiblePrice(PRICE_FLOOR, null, 'malam')?.kind).toBe('low')
+    expect(implausiblePrice(PRICE_FLOOR + 1, null, 'malam')).toBeNull()
+    // 150.000 per night saved as the total of 3 nights
+    expect(implausiblePrice(150_000 / 3, 180_000, 'malam')?.kind).toBe('low')
     expect(implausiblePrice(150_000, 180_000, 'malam')).toBeNull()
   })
 

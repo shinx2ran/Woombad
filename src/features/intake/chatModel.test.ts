@@ -16,8 +16,7 @@ import {
   savedExpenseText,
   visibleHistory,
   withoutEntry,
-  type ChatPayload,
-} from './chatModel'
+  type ChatPayload, photoForForm, settleProof } from './chatModel'
 
 const NOW = new Date('2026-12-29T10:00:00+07:00')
 const hoursAgo = (hours: number) => new Date(NOW.getTime() - hours * 3600_000).toISOString()
@@ -42,6 +41,7 @@ const checkin: IntakeCheckIn = {
   period_type: 'daily',
   quantity: 7,
   rent_total: 950_000,
+  paid_amount: null,
   deposit: 200_000,
   method: 'cash',
   extras: [],
@@ -179,5 +179,44 @@ describe("the owner's view", () => {
     ])
     expect(dayLabel(days[0].day, NOW)).toBe('Hari ini')
     expect(dayLabel(days[1].day, NOW)).toBe('Kemarin')
+  })
+})
+
+describe('the chat proof photo belongs to one check-in (SPEC 7.36)', () => {
+  const file = new File(['x'], 'bukti.jpg', { type: 'image/jpeg' })
+  const guestA: IntakeCheckIn = { ...checkin, room: 'A3', tenant_name: 'Tamu Satu' }
+  const guestB: IntakeCheckIn = { ...checkin, room: 'B3', tenant_name: 'Tamu Dua' }
+
+  it('stays with its check-in while that entry is read again with more filled in', () => {
+    const later = { ...guestA, method: 'transfer' as const }
+    expect(settleProof({ file, entry: { ...guestA, method: null } }, [guestA], [later])).toEqual({ file, entry: later })
+  })
+
+  it('is dropped when another guest replaces the entry, never handed to that guest', () => {
+    expect(settleProof({ file, entry: guestA }, [guestA], [guestB])).toBeNull()
+    expect(settleProof({ file, entry: guestA }, [guestA], [expense])).toBeNull()
+    // an entry that named neither room nor guest is not "continued" by any later check-in
+    const nameless: IntakeCheckIn = { ...checkin, room: null, tenant_name: null, rent_total: 450_000 }
+    expect(settleProof({ file, entry: nameless }, [nameless], [guestB])).toBeNull()
+  })
+
+  it('without an entry it takes the next check-in, waits when there are several, and goes when something else comes', () => {
+    const pending = { file, entry: null }
+    expect(settleProof(pending, [], [guestA])).toEqual({ file, entry: guestA })
+    expect(settleProof(pending, [], [])).toBe(pending)
+    expect(settleProof(pending, [], [guestA, guestB])).toBe(pending)
+    expect(settleProof(pending, [], [expense])).toBeNull()
+    expect(settleProof(null, [], [guestA])).toBeNull()
+  })
+
+  it('opens a form only with the photo of that check-in', () => {
+    const proof = { file, entry: guestA }
+    expect(photoForForm(proof, guestA, 'A3')).toBe(file)
+    expect(photoForForm(proof, guestB, 'B3')).toBeNull()
+    // the quick button: the entry's own room only
+    expect(photoForForm(proof, null, 'A3')).toBe(file)
+    expect(photoForForm(proof, null, 'B3')).toBeNull()
+    expect(photoForForm({ file, entry: null }, null, 'B3')).toBe(file)
+    expect(photoForForm({ file, entry: null }, guestB, 'B3')).toBeNull()
   })
 })

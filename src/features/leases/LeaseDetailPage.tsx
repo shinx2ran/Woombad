@@ -640,7 +640,8 @@ export function LeaseDetailPage() {
                       <p className="font-medium text-slate-900">{a.name}</p>
                       <p className="text-xs text-slate-500">{describeAddon(a)}</p>
                     </div>
-                    {isActive && (
+                    {/* a "Hanya input" member records; removing is not theirs */}
+                    {isActive && !inputOnly && (
                       <button type="button" aria-label={`Hapus add-on ${a.name}`} onClick={() => setConfirm({ kind: 'remove-addon', addon: a })} className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600">
                         <Trash2 className="h-4 w-4" />
                       </button>

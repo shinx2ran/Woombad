@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { PROOF_SCHEMA, PROOF_SYSTEM_PROMPT, ProofOutputError, ProofRequestError, decideProof, imageType, parseProofOutput, parseProofRequest, type ProofRead } from './proof'
+import {
+  PHOTO_MISSING_NOTE,
+  PROOF_SCHEMA,
+  PROOF_SYSTEM_PROMPT,
+  ProofOutputError,
+  ProofRequestError,
+  checkSharedPhoto,
+  decideProof,
+  imageType,
+  isMissingFile,
+  parseProofOutput,
+  parseProofRequest,
+  statedAmounts,
+  type ProofRead,
+  type ProofUpdate,
+  type SharedPayment,
+} from './proof'
 
 // Bukti bayar: what Claude must return for a proof photo, and the decision against the books. Invented data only.
 const ORG = '00000000-0000-4000-8000-000000000001'
@@ -68,10 +84,51 @@ describe('decideProof', () => {
 
   it('cash matches only with the amount written on the note', () => {
     expect(decideProof(cash(), one)).toMatchObject({ status: 'match', note: 'Foto uang tunai bertulis Rp 950.000, cocok.' })
-    expect(decideProof(cash({ amount: null, written_text: 'CASH D1' }), one)).toMatchObject({ status: 'unreadable', note: expect.stringContaining('tidak ada jumlah') })
+    expect(decideProof(cash({ amount: null, written_text: 'CASH D1' }), one)).toMatchObject({ status: 'unreadable', note: expect.stringContaining('tidak bisa dipastikan') })
     // an amount without a written figure would be a count of the banknotes
     expect(decideProof(cash({ written_text: null }), one).status).toBe('unreadable')
     expect(decideProof(cash({ written_text: 'CASH' }), one).status).toBe('unreadable')
+  })
+
+  it('a digit on the note is not an amount: the room number confirms nothing', () => {
+    for (const [written_text, room_written] of [
+      ['CASH D1', 'D1'],
+      ['CASH 15a', '15a'],
+      ['CASH kamar 950', '950'],
+      ['CASH D1 tgl 28', null],
+      ['CASH D1 500rb', 'D1'],
+      ['CASH 950', 'D1'],
+      ['CASH D1 1jt 500rb', 'D1'],
+    ] as const) {
+      expect(decideProof(cash({ written_text, room_written }), one), written_text).toMatchObject({
+        status: 'unreadable',
+        note: 'Jumlah uang tunai tidak bisa dipastikan dari foto, pemilik perlu memeriksa (dicatat Rp 950.000).',
+      })
+    }
+    // one million and five hundred thousand is not one million
+    expect(decideProof(cash({ amount: 1_000_000, written_text: 'CASH 1 juta 500 ribu' }), [{ amount: 1_000_000, paid_at: '2026-12-28' }]).status).toBe('unreadable')
+  })
+
+  it('cash matches the written amount in the forms people write it', () => {
+    for (const written_text of ['CASH D1 950rb', 'cash d1 950 ribu', 'CASH D1 Rp950.000,-', 'CASH D1 Rp 950.000,00', 'CASH D1 950,000', 'CASH D1 0,95jt', 'CASH D1 950000', 'CASH D1 750rb + 200rb = 950rb']) {
+      expect(decideProof(cash({ written_text, room_written: 'D1' }), one).status, written_text).toBe('match')
+    }
+    const million = [{ amount: 1_000_000, paid_at: '2026-12-28' }]
+    expect(decideProof(cash({ amount: 1_000_000, written_text: 'CASH 1 1jt', room_written: '1' }), million).status).toBe('match')
+    expect(decideProof(cash({ amount: 1_000_000, written_text: 'CASH 1 1.000.000', room_written: '1' }), million).status).toBe('match')
+  })
+
+  it('reads compound and doubtful amounts', () => {
+    expect(statedAmounts('1jt500')).toEqual([1_500_000])
+    expect(statedAmounts('1 juta 500 ribu')).toEqual([1_500_000])
+    expect(statedAmounts('1jt 500.000')).toEqual([1_500_000])
+    expect(statedAmounts('1,5 juta')).toEqual([1_500_000])
+    expect(statedAmounts('950k, 1jt')).toEqual([950_000, 1_000_000])
+    // could be 1,5 juta or not: left out
+    expect(statedAmounts('1jt5')).toEqual([])
+    expect(statedAmounts('1 juta setengah')).toEqual([])
+    expect(statedAmounts('CASH 15a kamar 3', '15a')).toEqual([])
+    expect(statedAmounts(null)).toEqual([])
   })
 
   it('anything else is unreadable', () => {
@@ -112,5 +169,128 @@ describe('the request', () => {
     expect(imageType(new Uint8Array([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50]))).toBe('image/webp')
     expect(imageType(new Uint8Array([0x25, 0x50, 0x44, 0x46]))).toBeNull()
     expect(imageType(new Uint8Array())).toBeNull()
+  })
+})
+
+// A table that applies the filters of each update the way the database would.
+function payments(rows: SharedPayment[]) {
+  const table = rows.map((r) => ({ ...r, org_id: ORG, proof_path: PATH }))
+  const update = (values: object): ProofUpdate => {
+    const filters: ((row: Record<string, unknown>) => boolean)[] = []
+    const builder: ProofUpdate = {
+      eq(column, value) {
+        filters.push((row) => row[column] === value)
+        return builder
+      },
+      or(expression) {
+        const options = expression.split(',').map((part) => {
+          const [column, operator, value] = part.split('.')
+          return (row: Record<string, unknown>) => (operator === 'is' ? row[column] === null : operator === 'eq' ? row[column] === value : row[column] !== null && row[column] !== value)
+        })
+        filters.push((row) => options.some((option) => option(row)))
+        return builder
+      },
+      then(done, fail) {
+        for (const row of table) if (filters.every((f) => f(row as unknown as Record<string, unknown>))) Object.assign(row, values)
+        return Promise.resolve({ error: null }).then(done, fail)
+      },
+    }
+    return builder
+  }
+  return { table, update, statuses: () => Object.fromEntries(table.map((r) => [r.id, r.proof_status])) }
+}
+
+const PATH = `${ORG}/bukti/1b2c.jpg`
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
+const row = (id: string, amount: number, proof_status: string | null = 'pending', proof_note: string | null = null): SharedPayment => ({ id, amount, paid_at: '2026-12-28', proof_status, proof_note })
+
+/** one check of the rows the table holds now; `during` changes the table while the photo is being read */
+function check(db: ReturnType<typeof payments>, options: { isAdmin?: boolean; file?: Uint8Array | 'missing' | 'failed'; report?: ProofRead; during?: () => void } = {}) {
+  const calls = { model: 0, download: 0 }
+  const before = db.table.map(({ id, amount, paid_at, proof_status, proof_note }) => ({ id, amount, paid_at, proof_status, proof_note }))
+  const result = checkSharedPhoto({
+    orgId: ORG,
+    proofPath: PATH,
+    payments: before,
+    isAdmin: options.isAdmin ?? false,
+    store: {
+      update: db.update,
+      download: async () => {
+        calls.download++
+        return options.file ?? JPEG
+      },
+    },
+    readPhoto: async () => {
+      calls.model++
+      options.during?.()
+      return { read: options.report ?? read() }
+    },
+  })
+  return { result, calls }
+}
+
+describe('checkSharedPhoto: what is written', () => {
+  it('writes only the rows it read, and only while their amount is unchanged', async () => {
+    const db = payments([row('rent', 750_000), row('deposit', 200_000)])
+    const { result } = check(db, {
+      during: () => {
+        db.table[1].amount = 900_000
+        db.table.push({ ...row('late', 5_000_000), org_id: ORG, proof_path: PATH })
+      },
+    })
+    expect(await result).toMatchObject({ status: 200, body: { status: 'match', expected_total: 950_000 } })
+    expect(db.statuses()).toEqual({ rent: 'match', deposit: 'pending', late: 'pending' })
+  })
+
+  it('leaves a row another check or the owner settled while the photo was read', async () => {
+    const db = payments([row('a', 950_000)])
+    await check(db, { during: () => void (db.table[0].proof_status = 'mismatch') }).result
+    expect(db.statuses()).toEqual({ a: 'mismatch' })
+    const admin = payments([row('a', 950_000)])
+    await check(admin, { isAdmin: true, report: read({ amount: 1 }), during: () => void (admin.table[0].proof_status = 'match') }).result
+    expect(admin.statuses()).toEqual({ a: 'match' })
+  })
+
+  it('a member asking again changes no verdict and costs nothing', async () => {
+    for (const status of ['mismatch', 'unreadable', 'match']) {
+      const db = payments([row('a', 950_000, status, 'Catatan lama.')])
+      const { result, calls } = check(db)
+      expect(await result).toEqual({ status: 200, body: { status, note: 'Catatan lama.', expected_total: 950_000, read: null } })
+      expect(calls).toEqual({ model: 0, download: 0 })
+      expect(db.statuses()).toEqual({ a: status })
+    }
+  })
+
+  it('a member only settles the pending rows of a shared photo; an owner/admin rewrites the doubtful ones too', async () => {
+    const rows = () => [row('old', 750_000, 'mismatch', 'Catatan lama.'), row('new', 200_000), row('ok', 0, 'match')]
+    const member = payments(rows())
+    await check(member).result
+    expect(member.statuses()).toEqual({ old: 'mismatch', new: 'match', ok: 'match' })
+    const admin = payments(rows())
+    const { result, calls } = check(admin, { isAdmin: true })
+    await result
+    expect(calls.model).toBe(1)
+    expect(admin.statuses()).toEqual({ old: 'match', new: 'match', ok: 'match' })
+  })
+
+  it('a photo that is not in storage makes the payment unreadable, without the model', async () => {
+    const db = payments([row('a', 950_000)])
+    const { result, calls } = check(db, { file: 'missing' })
+    expect(await result).toMatchObject({ status: 200, body: { status: 'unreadable', note: PHOTO_MISSING_NOTE } })
+    expect(PHOTO_MISSING_NOTE).toContain('Foto tidak ditemukan')
+    expect(calls.model).toBe(0)
+    expect(db.table[0]).toMatchObject({ proof_status: 'unreadable', proof_note: PHOTO_MISSING_NOTE })
+  })
+
+  it('a download that only failed this time leaves it pending', async () => {
+    const db = payments([row('a', 950_000)])
+    expect(await check(db, { file: 'failed' }).result).toMatchObject({ status: 502 })
+    expect(db.statuses()).toEqual({ a: 'pending' })
+  })
+
+  it('tells a lost file from a storage fault', () => {
+    expect(isMissingFile({ status: 400, statusCode: '404', message: 'Object not found' })).toBe(true)
+    expect(isMissingFile({ status: 404, message: 'x' })).toBe(true)
+    for (const other of [null, { status: 500, statusCode: '500', message: 'boom' }, { statusCode: '404', message: 'Bucket not found' }, new TypeError('Failed to fetch')]) expect(isMissingFile(other)).toBe(false)
   })
 })

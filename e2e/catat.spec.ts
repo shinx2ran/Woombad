@@ -174,4 +174,127 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(page.getByRole('main')).toContainText('Tersimpan: check-in kamar A3, Imran')
     expect(await noSidewaysScroll(page)).toBe(true)
   })
+
+  /** Mode Demo has one member: turn them into a "Hanya input" staff member (and back) in the demo data */
+  const asInputOnly = (page: Page, inputOnly: boolean) =>
+    page.evaluate((only) => {
+      const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
+      for (const m of db.organization_members) Object.assign(m, only ? { role: 'staff', input_only: true } : { role: 'owner', input_only: false })
+      localStorage.setItem('woombad.local.db.v1', JSON.stringify(db))
+    }, inputOnly)
+
+  test('a DP from the message unticks "lunas" and only the DP is recorded', async ({ page }) => {
+    await openCatat(page)
+    await send(page, 'check in kamar a3\nimran\n3 hari bayar 200rb kurang 100rb cash')
+    const card = cards(page).first()
+    await expect(card).toContainText('Rp 300.000')
+    await expect(card).toContainText('Dibayar')
+    await card.getByRole('button', { name: 'Simpan check-in' }).click()
+    const form = page.getByRole('dialog')
+    await expect(form.getByLabel('Total bayar')).toHaveValue('300.000')
+    await expect(form.getByLabel('Sudah dibayar lunas')).not.toBeChecked()
+    await expect(form.getByLabel('DP dibayar sekarang')).toHaveValue('200.000')
+    await expect(form.getByTestId('quick-checkin-note')).toContainText('Ada DP atau kekurangan bayar')
+    await form.getByRole('button', { name: 'Simpan check-in' }).click()
+    await expect(answers(page).filter({ hasText: /Tersimpan: check-in kamar A3, Imran.*dibayar Rp\s?200\.000/ })).toBeVisible()
+    const rows = await page.evaluate(() => {
+      const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
+      const tenant = db.tenants.find((t: { full_name: string }) => t.full_name === 'Imran')
+      const lease = db.leases.find((l: { tenant_id: string }) => l.tenant_id === tenant.id)
+      const invoice = db.invoices.find((i: { lease_id: string }) => i.lease_id === lease.id)
+      const payments = db.payments.filter((x: { lease_id: string }) => x.lease_id === lease.id)
+      return { invoice: [invoice.total_amount, invoice.status], payments: payments.map((x: { kind: string; amount: number }) => [x.kind, x.amount]) }
+    })
+    expect(rows).toEqual({ invoice: [300_000, 'partial'], payments: [['rent', 200_000]] })
+  })
+
+  test('the proof photo stays with its own guest until it is moved by hand, and leaves with the form', async ({ page }) => {
+    await openCatat(page)
+    await send(page, 'check in kamar a3\nimran\nbayar 300rb cash')
+    await attachProof(page)
+    await expect(page.getByText('Foto bukti untuk check-in kamar A3: bukti.png')).toBeVisible()
+    await send(page, 'check in kamar b3\nsari\nbayar 250rb cash')
+    await expect(cards(page)).toHaveCount(2)
+    const first = cards(page).nth(0)
+    const second = cards(page).nth(1)
+    await expect(first).toContainText('Foto bukti dipakai untuk check-in ini.')
+
+    // the other guest's form does not get it
+    await second.getByRole('button', { name: 'Simpan check-in' }).click()
+    const form = page.getByRole('dialog')
+    await expect(form.getByRole('heading', { name: 'Check-in cepat · Kamar B3' })).toBeVisible()
+    await expect(form.getByLabel('Nama penyewa')).toHaveValue('Sari')
+    await expect(form.getByAltText('Pratinjau foto bukti')).toHaveCount(0)
+    await form.getByRole('button', { name: 'Batal' }).click()
+
+    await second.getByRole('button', { name: 'Pakai foto ini' }).click()
+    await expect(page.getByText('Foto bukti untuk check-in kamar B3: bukti.png')).toBeVisible()
+    await expect(first.getByRole('button', { name: 'Pakai foto ini' })).toBeVisible()
+    await second.getByRole('button', { name: 'Simpan check-in' }).click()
+    await expect(form.getByAltText('Pratinjau foto bukti')).toBeVisible()
+    // taking it out in the form takes it out of the chat too
+    await form.getByRole('button', { name: 'Hapus foto bukti' }).click()
+    await form.getByRole('button', { name: 'Batal' }).click()
+    await expect(page.getByText(/^Foto bukti/).filter({ hasText: 'bukti.png' })).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Pakai foto ini' })).toHaveCount(0)
+  })
+
+  test('a photo sent before any entry is a removable chip and goes to the next check-in; dismissing it drops it', async ({ page }) => {
+    await openCatat(page)
+    await attachProof(page)
+    await expect(page.getByText('Foto bukti belum dipasang ke isian: bukti.png')).toBeVisible()
+    await send(page, 'asdf qwer zxcv')
+    await expect(page.getByText('Foto bukti belum dipasang ke isian: bukti.png')).toBeVisible()
+    await send(page, 'check in kamar a3\nimran\nbayar 300rb cash')
+    await expect(page.getByText('Foto bukti untuk check-in kamar A3: bukti.png')).toBeVisible()
+    await cards(page).first().getByRole('button', { name: 'Abaikan check-in' }).click()
+    await expect(cards(page)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Hapus foto bukti' })).toHaveCount(0)
+  })
+
+  test('a check-out whose room was picked by hand finishes that entry, not the first one without a room', async ({ page }) => {
+    await openCatat(page)
+    await send(page, 'checkout hari ini\nsiti\n\ncheckout hari ini\nbudi')
+    await expect(cards(page)).toHaveCount(2)
+    const second = cards(page).nth(1)
+    await second.getByLabel('Pilih kamar').selectOption({ label: 'A1 · Kos Melati' })
+    await second.getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
+    await page.waitForURL(/\/sewa\/[^/]+$/)
+    await page.getByText('Lainnya ▾').click()
+    await page.getByRole('menuitem', { name: /^Checkout/ }).click()
+    await page.getByRole('dialog').getByRole('button', { name: 'Selesaikan checkout' }).click()
+    await expect(page.getByText('Checkout dicatat. Sewa selesai.')).toBeVisible()
+
+    await page.getByRole('link', { name: 'Catat', exact: true }).click()
+    await expect(answers(page).filter({ hasText: 'Tersimpan: check-out kamar A1.' })).toBeVisible()
+    await expect(cards(page)).toHaveCount(1)
+    // the one left is the other guest's entry
+    await expect(cards(page).first()).toContainText('Siti')
+    const left = await page.evaluate(() => {
+      const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
+      const last = db.intake_messages.filter((m: { payload?: { entries?: unknown } }) => m.payload?.entries).at(-1)
+      return last.payload.entries.map((e: { tenant_name: string | null }) => e.tenant_name)
+    })
+    expect(left).toEqual(['Siti'])
+  })
+
+  test('a "Hanya input" member has no "Hapus add-on" button on a lease', async ({ page }) => {
+    const remove = page.getByRole('button', { name: 'Hapus add-on Parkir motor' })
+    const openLease = async () => {
+      await send(page, 'a1 checkout hari ini')
+      await cards(page).first().getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
+      await page.waitForURL(/\/sewa\/[^/]+$/)
+      await expect(page.getByText('Parkir motor')).toBeVisible()
+    }
+    await asInputOnly(page, true)
+    await page.goto('/dashboard')
+    await page.waitForURL(/\/catat$/)
+    await openLease()
+    await expect(remove).toHaveCount(0)
+
+    await asInputOnly(page, false)
+    await page.reload()
+    await expect(page.getByText('Parkir motor')).toBeVisible()
+    await expect(remove).toBeVisible()
+  })
 })

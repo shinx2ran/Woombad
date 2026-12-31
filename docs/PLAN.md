@@ -97,3 +97,10 @@ Urutan peluncuran (tiap langkah sebelum yang berikutnya):
 Menyusul bila perlu: memberi foto KTP dari percakapan langsung ke pemindai; menggabungkan jawaban berisi tanggal atau lama
 saja tanpa AI.
 
+
+## Perbaikan uang dan foto bukti di Catat (SPEC 7.36)
+
+Setelah digabung: **pasang ulang `parse-intake`** (skema dan petunjuk baru: `paid_amount`, `rent_per_period`,
+`amount_owed`, `deposit_included`, `deposit_paid`). Aplikasi baru tetap aman dengan fungsi lama (pesan yang menyebut DP /
+belum lunas tidak diisi lunas), dan aplikasi lama mengabaikan isian baru dari fungsi baru; karena itu pasang fungsinya
+**sesudah** semua perangkat memuat aplikasi baru, supaya DP dari AI tidak diabaikan aplikasi lama.

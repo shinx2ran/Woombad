@@ -1,11 +1,12 @@
 /**
  * Pesan bibi, the app side of the "parse-intake" Edge Function: send the pasted message and check what comes back.
- * Mode Demo has no server, and a server that cannot be reached or is not set up must not stop the work: both read the
- * message on the device with the simple rules of src/domain/intake.ts.
+ * Mode Demo has no server, and a server that cannot be reached, is not set up or does not answer within 20 s must not
+ * stop the work: all read the message on the device with the simple rules of src/domain/intake.ts.
  */
 import { FunctionsFetchError, FunctionsHttpError } from '@supabase/supabase-js'
 import {
   composeReply,
+  guardPayments,
   MAX_INTAKE_ENTRIES,
   MAX_INTAKE_HISTORY,
   MAX_INTAKE_HISTORY_CHARS,
@@ -31,6 +32,10 @@ export class ParseIntakeError extends Error {
 /** the note of a reading made on the device because the server did not answer */
 export const UNREACHABLE_NOTE = 'Server tidak terjangkau: pesan dibaca tanpa AI. Periksa semua isian.'
 
+/** how long the server may take before the message is read on the device */
+export const PARSE_TIMEOUT_MS = 20_000
+export const SLOW_NOTE = 'Server terlalu lama menjawab: pesan dibaca tanpa AI. Periksa semua isian.'
+
 /** the function's limits for the room list; longer names are still matched on the device */
 const MAX_ROOMS = 200
 const MAX_ROOM_CHARS = 20
@@ -50,6 +55,26 @@ async function onFailure(err: unknown): Promise<{ note: string } | ParseIntakeEr
   // the function's own words say why (no key, credit used up), so the owner still learns it
   if (response?.status === 503 && payload.error === 'not_configured') return { note: `Dibaca tanpa AI. ${payload.message}` }
   return new ParseIntakeError(payload.error, payload.message)
+}
+
+/** The function call, given up after `PARSE_TIMEOUT_MS`; `late` tells that this is what happened. */
+async function invokeInTime(body: Record<string, unknown>, signal: AbortSignal | undefined): Promise<{ data: unknown; error: unknown } | 'late'> {
+  const controller = new AbortController()
+  const stop = () => controller.abort(signal?.reason)
+  signal?.addEventListener('abort', stop, { once: true })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<'late'>((resolve) => {
+    timer = setTimeout(() => {
+      resolve('late')
+      controller.abort()
+    }, PARSE_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([getSupabase().functions.invoke('parse-intake', { body, signal: controller.signal }), late])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', stop)
+  }
 }
 
 /**
@@ -80,7 +105,9 @@ export async function parseIntake(args: {
   try {
     const rooms = [...new Set(roomNames)].filter((r) => r.length <= MAX_ROOM_CHARS).slice(0, MAX_ROOMS)
     const body = { orgId, text, today, rooms, ...(history.length > 0 ? { history } : {}), ...(draft.length > 0 ? { draft } : {}) }
-    const res = await getSupabase().functions.invoke('parse-intake', { body, signal })
+    const res = await invokeInTime(body, signal)
+    signal?.throwIfAborted()
+    if (res === 'late') return { ...byRules(), notes: SLOW_NOTE }
     if (res.error) throw res.error
     data = res.data
   } catch (err) {
@@ -95,6 +122,7 @@ export async function parseIntake(args: {
   if (!result || typeof result !== 'object' || !Array.isArray((result as { entries?: unknown }).entries)) {
     throw new ParseIntakeError('upstream', 'Hasil baca tidak lengkap. Coba lagi.')
   }
-  const checked = normalizeIntakeResult(result, { roomNames })
+  // the message's own words about part payment hold, also against a reading that left them out
+  const checked = guardPayments(normalizeIntakeResult(result, { roomNames }), text, draft)
   return { ...checked, reply: checked.reply || composeReply(checked), engine: 'ai' }
 }

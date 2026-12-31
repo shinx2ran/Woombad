@@ -5,9 +5,12 @@ import { formatRupiah } from '../lib/format'
  * saved at Rp 1 a month (25 Okt 2026) and its yearly invoice came out at Rp 12; 17.000 for 1.700.000 or 17.000.000
  * for 1.700.000 are the same slip of a zero. The forms only ask for a confirmation tap; nothing is refused.
  */
-/** below this, any price per night / week / month is questioned */
+/**
+ * This or less per night / week / month is questioned: it guards a room with a low or no rate against a missing zero,
+ * and against a price per night saved as the total of a stay (150.000 over 3 nights = 50.000, SPEC 7.36)
+ */
 export const PRICE_FLOOR = 50_000
-/** below this share of the room's rate for the same period type */
+/** this share of the room's rate for the same period type, or less (exactly 10 % is one zero missing) */
 export const PRICE_LOW_SHARE = 0.1
 /** above this multiple of the room's rate */
 export const PRICE_HIGH_MULTIPLE = 5
@@ -30,9 +33,9 @@ export function implausiblePrice(price: number, standard: number | null | undefi
   if (rate !== null && price > rate * PRICE_HIGH_MULTIPLE) {
     return { kind: 'high', message: `Harga ${per} lebih dari ${PRICE_HIGH_MULTIPLE}× tarif kamar (${formatRupiah(rate)}). Kelebihan angka nol?` }
   }
-  if (rate !== null && price < rate * PRICE_LOW_SHARE) {
+  if (rate !== null && price <= rate * PRICE_LOW_SHARE) {
     return { kind: 'low', message: `Harga ${per} jauh di bawah tarif kamar (${formatRupiah(rate)}). Kurang angka nol?` }
   }
-  if (price < PRICE_FLOOR) return { kind: 'low', message: `Harga ${per} sangat kecil. Kurang angka nol?` }
+  if (price <= PRICE_FLOOR) return { kind: 'low', message: `Harga ${per} sangat kecil. Kurang angka nol?` }
   return null
 }

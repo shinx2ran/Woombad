@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { composeReply, matchRoomName, normalizeIntakeResult, OFF_TOPIC_REPLY, parseIntakeByRules, type IntakeCheckIn, type IntakeCheckOut, type IntakeEntry, type IntakeExpense } from './intake'
+import { composeReply, guardPayments, hasPayment, matchRoomName, normalizeIntakeResult, OFF_TOPIC_REPLY, parseIntakeByRules, type IntakeCheckIn, type IntakeCheckOut, type IntakeEntry, type IntakeExpense } from './intake'
 
 // Pesan bibi -> isian form. Invented names and figures only.
 const ROOMS = ['A15', 'D1', 'D2', 'D08', 'B3', '101']
@@ -48,6 +48,7 @@ describe('parseIntakeByRules: the four kinds of message bibi sends', () => {
         period_type: 'daily',
         quantity: 1,
         rent_total: 300_000,
+        paid_amount: null,
         deposit: null,
         method: null,
         extras: [{ name: 'extra bed', amount: 100_000 }],
@@ -67,6 +68,7 @@ describe('parseIntakeByRules: the four kinds of message bibi sends', () => {
         period_type: 'daily',
         quantity: 7,
         rent_total: 950_000,
+        paid_amount: null,
         deposit: 200_000,
         method: 'cash',
         extras: [],
@@ -92,6 +94,7 @@ describe('parseIntakeByRules: the four kinds of message bibi sends', () => {
         period_type: 'daily',
         quantity: 1,
         rent_total: 250_000,
+        paid_amount: null,
         deposit: null,
         method: null,
         extras: [],
@@ -239,7 +242,7 @@ describe('parseIntakeByRules: nothing recognised', () => {
 
 describe('normalizeIntakeResult', () => {
   const clean = (raw: unknown) => normalizeIntakeResult(raw, { roomNames: ROOMS })
-  const good = { kind: 'checkin', room: '1d', tenant_name: ' Budi  ', start_date: '2026-12-31', period_type: 'daily', quantity: 1, rent_total: 300000, deposit: 0, method: 'cash', extras: [] }
+  const good = { kind: 'checkin', room: '1d', tenant_name: ' Budi  ', start_date: '2026-12-31', period_type: 'daily', quantity: 1, rent_total: 300000, paid_amount: null, deposit: 0, method: 'cash', extras: [] }
 
   it.each([null, undefined, 'hai', 42, [], {}, { entries: 'x', unclear: 5, notes: {} }])('%j gives an empty result', (raw) => {
     expect(clean(raw)).toEqual({ entries: [], unclear: [], notes: '', reply: '' })
@@ -282,6 +285,7 @@ describe('normalizeIntakeResult', () => {
       period_type: null,
       quantity: null,
       rent_total: 0,
+      paid_amount: null,
       deposit: Number.MAX_SAFE_INTEGER,
       method: null,
       extras: [{ name: 'extra bed', amount: 2 }],
@@ -333,6 +337,7 @@ describe('parseIntakeByRules: follow-ups in the chat', () => {
     period_type: 'daily',
     quantity: 1,
     rent_total: null,
+    paid_amount: null,
     deposit: null,
     method: null,
     extras: [],
@@ -426,5 +431,181 @@ describe('composeReply', () => {
     const reply = composeReply({ entries: [long, long, long, long, long], unclear: [] })
     expect(reply.length).toBeLessThanOrEqual(600)
     expect(reply).toContain('Tanggal berapa pengeluarannya?')
+  })
+})
+
+describe('parseIntakeByRules: what was paid, the deposit and prices per night (SPEC 7.36)', () => {
+  const stay = 'check in kamar 2d imran 3 hari '
+  const read = (words: string) => parseIntakeByRules(stay + words, { today: '2026-12-31', roomNames: ['D2'] })
+  const checkIn = (words: string) => read(words).entries[0] as IntakeCheckIn
+  const money = (words: string) => {
+    const e = checkIn(words)
+    return { rent: e.rent_total, paid: e.paid_amount, deposit: e.deposit, depositUnpaid: e.deposit_unpaid === true }
+  }
+  const m = (rent: number | null, paid: number | null, deposit: number | null, depositUnpaid = false) => ({ rent, paid, deposit, depositUnpaid })
+
+  it.each([
+    // partly paid or unpaid
+    ['bayar 500rb kurang 200rb cash', m(700_000, 500_000, null)],
+    ['dp 100rb cash', m(null, 100_000, null)],
+    ['sewa 450rb belum bayar', m(450_000, 0, null)],
+    ['bayar 450rb besok', m(450_000, 0, null)],
+    ['besok baru bayar 450rb', m(450_000, 0, null)],
+    ['sewa 700rb bayar 500rb', m(700_000, 500_000, null)],
+    ['total 700rb bayar 500rb', m(700_000, 500_000, null)],
+    ['sewa 700rb sisa 200rb', m(700_000, 500_000, null)],
+    ['sewa 700rb tf 500rb', m(700_000, 500_000, null)],
+    ['500rb cash kurang 200rb', m(700_000, 500_000, null)],
+    ['bayar 200rb dari 500rb', m(500_000, 200_000, null)],
+    ['bayar 500rb kurangnya besok', m(null, 500_000, null)],
+    ['bayar 500rb dulu', m(null, 500_000, null)],
+    ['belum lunas', m(null, 0, null)],
+    ['sewa 700rb dp 700rb', m(700_000, 0, null)],
+    // paid in full
+    ['sewa 450rb tf 450rb', m(450_000, null, null)],
+    ['bayar 700rb sisa 0', m(700_000, null, null)],
+    ['sewa 450rb hari ini cash', m(450_000, null, null)],
+    // the deposit is not the rent
+    ['sewa 950rb deposit tidak ada cash', m(950_000, null, 0)],
+    ['bayar 450rb deposit belum', m(450_000, null, null)],
+    ['bayar 450rb deposit nggak ada', m(450_000, null, 0)],
+    ['bayar 450rb tanpa deposit', m(450_000, null, 0)],
+    ['bayar 450rb, deposit belum dibayar 200rb', m(450_000, null, 200_000, true)],
+    ['bayar 450rb dan deposit 200rb belum', m(450_000, null, 200_000, true)],
+    ['sewa 450rb dp 100rb deposit 200rb', m(450_000, 100_000, 200_000, true)],
+    ['deposit 200rb sudah dibayar, sewa belum', m(null, 0, 200_000)],
+    ['bayar 450rb cash 200rb deposit', m(450_000, null, 200_000)],
+    // rent and deposit in one sum
+    ['bayar 1150rb termasuk deposit 200rb cash', m(950_000, null, 200_000)],
+    ['bayar 1150rb sudah sama deposit 200rb', m(950_000, null, 200_000)],
+    ['bayar 1150rb sudah termasuk deposit 200rb', m(950_000, null, 200_000)],
+    ['bayar 1150rb incl deposit 200rb', m(950_000, null, 200_000)],
+    ['total 1150rb termasuk deposit 200rb', m(950_000, null, 200_000)],
+    ['bayar 950rb belum termasuk deposit 200rb', m(950_000, null, 200_000, true)],
+    // per night and compound sums
+    ['harga 150rb/malam cash', m(450_000, null, null)],
+    ['harga 150rb per malam', m(450_000, null, null)],
+    ['harga 150rb semalam', m(450_000, null, null)],
+    ['harga 150rb/hari', m(450_000, null, null)],
+    ['harga 150rb per hari', m(450_000, null, null)],
+    ['3 x 150rb', m(450_000, null, null)],
+    ['150rb x 3', m(450_000, null, null)],
+    ['bayar 1jt 200rb', m(1_200_000, null, null)],
+  ])('%s', (words, expected) => {
+    expect(money(words)).toEqual(expected)
+  })
+
+  it.each([
+    ['bayar 500rb bayar 200rb', m(null, 0, null), 'lebih dari satu jumlah yang dibayar'],
+    ['sewa 450rb harga 500rb', m(null, null, null), 'lebih dari satu jumlah harga sewa'],
+    ['bayar 450rb deposit belum', m(450_000, null, null), 'Deposit disebut belum diterima'],
+    ['bayar 200rb deposit', m(null, 0, null), 'tidak jelas sewa atau deposit'],
+    ['bayar 500rb deposit kurang 100rb', m(null, 0, null), 'kurang atau baru sebagian'],
+    ['bayar 950rb sama deposit 200rb', m(null, null, 200_000), 'Tidak jelas apakah jumlahnya sudah termasuk deposit'],
+    ['sudah bayar 700rb termasuk deposit', m(null, null, null), 'jumlah depositnya tidak cocok atau tidak disebut'],
+    ['1jt 200 cash', m(null, null, null), 'tidak jelas'],
+    ['450rb 200rb', m(null, null, null), 'tidak jelas untuk apa'],
+    ['kurang lebih 500rb', m(null, null, null), 'perkiraan'],
+    ['dp 50%', m(null, 0, null), 'jumlah yang sudah diterima tidak jelas'],
+    ['sewa 700rb dp 100rb sisa 500rb', m(700_000, 100_000, null), 'tidak cocok'],
+  ])('%s is left open with a warning on the card and in the entry', (words, expected, line) => {
+    expect(money(words)).toEqual(expected)
+    expect(checkIn(words).warnings?.join(' ')).toContain(line)
+    expect(read(words).unclear.join(' ')).toContain(line)
+  })
+
+  it('a price per night without a number of nights is not turned into the rent', () => {
+    const out = parseIntakeByRules('check in kamar 2d imran harga 150rb/malam', { today: '2026-12-31', roomNames: ['D2'] })
+    expect(out.entries[0]).toMatchObject({ period_type: 'daily', quantity: null, rent_total: null, paid_amount: null })
+    expect(out.unclear.join(' ')).toContain('jumlah malam tidak disebut')
+  })
+
+  it.each([
+    ['tgl 28 sampai 31 harga 150rb/malam', 450_000],
+    ['3 malam @150rb', 450_000],
+    ['masuk semalam 3 hari bayar 450rb', 450_000],
+    ['150rb semalam', 150_000],
+  ])('check in kamar 2d %s', (words, rent) => {
+    const out = parseIntakeByRules(`check in kamar 2d imran ${words}`, { today: '2026-12-31', roomNames: ['D2'] })
+    expect(out.entries[0]).toMatchObject({ rent_total: rent, paid_amount: null })
+  })
+
+  it('the chat answer says what is not recorded as paid and asks no method when nothing is', () => {
+    const unpaid = read('sewa 450rb belum bayar')
+    expect(unpaid.reply).toContain('sewa belum dicatat dibayar')
+    expect(unpaid.reply).not.toContain('tunai atau transfer')
+    expect(unpaid.unclear).not.toContain('Cara bayar tidak disebut')
+    expect(hasPayment(unpaid.entries[0])).toBe(false)
+    const part = read('dp 100rb')
+    expect(part.reply).toContain('DP Rp 100.000')
+    expect(hasPayment(part.entries[0])).toBe(true)
+    expect(hasPayment(read('sewa 700rb bayar 500rb').entries[0])).toBe(true)
+  })
+
+  describe('follow-ups', () => {
+    const full = () => checkIn('bayar 700rb cash')
+    const follow = (text: string, draft: IntakeEntry[] = [full()]) => parseIntakeByRules(text, { today: '2026-12-31', roomNames: ['D2', 'B3'], draft })
+
+    it.each([
+      ['belum bayar', { rent_total: 700_000, paid_amount: 0 }],
+      ['dp 100rb', { rent_total: 700_000, paid_amount: 100_000 }],
+      ['baru bayar 300rb', { rent_total: 700_000, paid_amount: 300_000 }],
+      ['kurang 200rb', { rent_total: 700_000, paid_amount: 500_000 }],
+      ['bayar 300rb', { rent_total: 700_000, paid_amount: 300_000 }],
+    ])('%s changes what was paid, not the rent', (text, change) => {
+      const out = follow(text)
+      expect(out.entries).toEqual([{ ...full(), ...change, warnings: expect.any(Array) }])
+    })
+
+    it('an unpaid deposit and no deposit at all', () => {
+      const draft = [checkIn('bayar 700rb deposit 200rb cash')]
+      expect(follow('deposit belum', draft).entries[0]).toMatchObject({ deposit: 200_000, deposit_unpaid: true, paid_amount: null })
+      expect(follow('tanpa deposit', draft).entries[0]).toMatchObject({ deposit: 0, paid_amount: null })
+    })
+
+    it('with two guests and no room named, neither is taken as paid', () => {
+      const draft = [full(), { ...full(), room: 'B3', tenant_name: 'Sari' }]
+      const out = follow('belum bayar', draft)
+      expect(out.entries.map((e) => (e as IntakeCheckIn).paid_amount)).toEqual([0, 0])
+      expect(follow('kamar b3 belum bayar', draft).entries.map((e) => (e as IntakeCheckIn).paid_amount)).toEqual([null, 0])
+    })
+
+    it('saying the same check-in again keeps what was unpaid, also without the name, until it says lunas', () => {
+      const draft = [{ ...checkIn('dp 100rb'), tenant_name: 'Imran' }]
+      const out = follow('check in kamar 2d 3 hari', draft)
+      expect(out.entries).toHaveLength(1)
+      expect(out.entries[0]).toMatchObject({ paid_amount: 100_000 })
+      expect(follow('check in kamar 2d 3 hari bayar 700rb lunas', draft).entries[0]).toMatchObject({ paid_amount: null, rent_total: 700_000 })
+    })
+  })
+
+  describe('guardPayments holds a server reading to the same rule', () => {
+    const server = (over: Partial<IntakeCheckIn> = {}): { entries: IntakeEntry[]; unclear: string[] } => ({
+      entries: [{ ...checkIn('bayar 700rb deposit 200rb cash'), ...over }],
+      unclear: [],
+    })
+
+    it('a reply without a paid amount for an unpaid message is not left as paid in full', () => {
+      const out = guardPayments(server(), 'sewa 700rb dp 100rb deposit 200rb')
+      expect(out.entries[0]).toMatchObject({ paid_amount: 0, deposit_unpaid: true })
+      expect(out.unclear.join(' ')).toContain('jumlah yang sudah diterima tidak jelas')
+    })
+
+    it('a reply that says what was paid is kept', () => {
+      const reply = server({ paid_amount: 100_000 })
+      expect(guardPayments(reply, 'sewa 700rb dp 100rb').entries).toEqual(reply.entries)
+      expect(guardPayments(server(), 'sewa 700rb lunas').entries).toEqual(server().entries)
+    })
+
+    it('a corrected draft that lost the DP gets it back until a message says lunas', () => {
+      const draft = [checkIn('dp 100rb')]
+      expect(guardPayments(server(), 'deposit 200rb', draft).entries[0]).toMatchObject({ paid_amount: 100_000 })
+      expect(guardPayments(server(), 'sudah lunas', draft).entries[0]).toMatchObject({ paid_amount: null })
+    })
+  })
+
+  it('the paid amount, the unpaid deposit and the warnings survive normalizeIntakeResult', () => {
+    const entry = checkIn('sewa 450rb dp 100rb deposit 200rb')
+    expect(normalizeIntakeResult({ entries: [entry], unclear: [], reply: 'ok' }, { roomNames: ['D2'] }).entries).toEqual([entry])
   })
 })

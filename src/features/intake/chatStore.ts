@@ -3,7 +3,14 @@
  * the messages not yet in the history query, the photos (they are never stored in the history), the rooms picked by
  * hand, and the writing of messages, one after the other so their order is kept.
  */
+import type { IntakeEntry } from '../../domain/intake'
 import type { IntakeMessage } from '../../types/db'
+
+/** A proof photo from the chat and the check-in it belongs to (null: none yet). */
+export interface ChatProof {
+  file: File
+  entry: IntakeEntry | null
+}
 
 export interface ChatState {
   /** messages added on this page (the history query has them once they are saved) */
@@ -11,13 +18,13 @@ export interface ChatState {
   /** a message is being read */
   reading: boolean
   /** the proof photo for the next payment */
-  proof: File | null
+  proof: ChatProof | null
   /** photos sent in the chat, by message id (thumbnails) */
   photos: ReadonlyMap<string, File>
   /** rooms picked by hand, by the entry's key */
   picked: Readonly<Record<string, string>>
-  /** a lease opened from a check-out card: once it has ended, that entry is done */
-  checkout: { leaseId: string; room: string | null } | null
+  /** a lease opened from a check-out card (room: the one picked): once it has ended, that entry is done */
+  checkout: { leaseId: string; room: string; entry: IntakeEntry } | null
   /** text in the input box */
   text: string
   /** proof results already added (message ids), so one is never added twice */

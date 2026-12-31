@@ -8,7 +8,7 @@ import { useNavigate, useSearchParams } from 'react-router'
 import { BedDouble, DoorOpen, Wallet } from 'lucide-react'
 import { useDirtyWhile } from '../../app/dirtyState'
 import { Button, ErrorState, LoadingState, Modal, PageHeader, useToast } from '../../components/ui'
-import { composeReply, MAX_INTAKE_TEXT_CHARS, type IntakeEntry } from '../../domain/intake'
+import { composeReply, continuesEntry, MAX_INTAKE_TEXT_CHARS, type IntakeEntry } from '../../domain/intake'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
 import { todayISO } from '../../lib/format'
@@ -30,10 +30,14 @@ import {
   PROOF_FIRST_HINT,
   PROOF_PHOTO_TEXT,
   PROOF_RECEIVED_REPLY,
+  photoForForm,
   proofMissing,
   proofReplies,
+  readPayload,
+  sameEntry,
   savedCheckInText,
   savedExpenseText,
+  settleProof,
   withoutEntry,
 } from './chatModel'
 import { getChatState } from './chatStore'
@@ -49,6 +53,11 @@ type Sheet =
   | { kind: 'rooms' }
 
 const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false
+
+const PICK_PHOTO_HINT = 'Tekan “Pakai foto ini” dulu.'
+const PROOF_DROPPED_NOTE = 'Foto bukti dilepas karena isiannya berganti. Kirim ulang fotonya bila masih dipakai.'
+/** an unclear line about money (not a plain "tidak disebut"), to repeat inside the form */
+const isMoneyDoubt = (line: string) => /sewa|bayar|deposit|\bDP\b|lunas|harga|total|uang|Rp/i.test(line) && !/tidak disebut$/.test(line)
 
 export function IntakePage() {
   const { org, properties, propertyFilterIds, inputOnly } = useOrg()
@@ -97,9 +106,14 @@ export function IntakePage() {
   useEffect(() => {
     const opened = getChatState(owner).checkout
     if (!opened || !loaded || data.leases.find((l) => l.id === opened.leaseId)?.status !== 'ended') return
-    update(() => ({ checkout: null }))
-    const entry = draft?.entries.find((e) => e.kind === 'checkout' && e.room === opened.room)
-    if (draft && entry) post('assistant', `Tersimpan: check-out kamar ${opened.room ?? ''}.`, { entries: withoutEntry(draft.entries, entry) })
+    update(() => ({ checkout: null, picked: {} }))
+    // that very entry; after a later message, the one reading of it that still names the same room
+    let entry = draft?.entries.find((e) => sameEntry(e, opened.entry))
+    if (!entry && opened.entry.kind === 'checkout' && opened.entry.room !== null) {
+      const later = draft?.entries.filter((e) => continuesEntry(opened.entry, e)) ?? []
+      if (later.length === 1) entry = later[0]
+    }
+    if (draft && entry) post('assistant', `Tersimpan: check-out kamar ${opened.room}.`, { entries: withoutEntry(draft.entries, entry) })
   }, [loaded, data.leases, draft, owner, post, update])
 
   const propertyName = useMemo(() => new Map(properties.map((p) => [p.id, p.name])), [properties])
@@ -112,6 +126,16 @@ export function IntakePage() {
   const roomLabel = (room: Room) => (manyKos ? `${room.name} · ${propertyName.get(room.property_id) ?? ''}` : room.name)
   const stateOf = (room: Room) => roomDisplayState(room, data.leases, data.tenantById, data.invoices, data.payments, today)
   const notReady = data.isPending || Boolean(data.error) || loading
+
+  /** the draft changed: the proof photo follows its check-in, or is let go (and the person told) */
+  const settlePhoto = (before: IntakeEntry[], after: IntakeEntry[]) => {
+    const proof = getChatState(owner).proof
+    const next = settleProof(proof, before, after)
+    if (proof && !next) toast.error(PROOF_DROPPED_NOTE)
+    update(() => ({ proof: next }))
+  }
+  const removePhoto = () => update(() => ({ proof: null }))
+  const forget = (entry: IntakeEntry) => update((s) => (s.proof?.entry && sameEntry(s.proof.entry, entry) ? { proof: null } : {}))
 
   const send = async () => {
     const message = state.text.trim()
@@ -132,6 +156,7 @@ export function IntakePage() {
         // the offline line says it already
         ...(offline ? { offline } : result.notes ? { notes: result.notes } : {}),
       })
+      settlePhoto(unsaved, readPayload({ entries: result.entries }).entries ?? [])
       // the reading is in the credit log (SPEC 7.17)
       if (result.engine === 'ai') void invalidate('scan_usage')
     } catch (err) {
@@ -152,7 +177,9 @@ export function IntakePage() {
       }
     }
     const id = post('user', kind === 'proof' ? PROOF_PHOTO_TEXT : KTP_PHOTO_TEXT)
-    update((s) => ({ photos: new Map(s.photos).set(id, file), ...(kind === 'proof' ? { proof: file } : {}) }))
+    // with one unsaved check-in and nothing else, the photo is for it; otherwise the person picks, or the next one takes it
+    const only = draft?.entries.length === 1 && draft.entries[0].kind === 'checkin' ? draft.entries[0] : null
+    update((s) => ({ photos: new Map(s.photos).set(id, file), ...(kind === 'proof' ? { proof: { file, entry: only } } : {}) }))
     post('assistant', kind === 'proof' ? PROOF_RECEIVED_REPLY : KTP_PHOTO_REPLY)
   }
 
@@ -173,7 +200,12 @@ export function IntakePage() {
   const checkInSaved = (saved: QuickCheckInSaved, from: IntakeEntry | null) => {
     // a check-in saved through the quick button settles the unsaved entry of that room too
     const done = from ?? draft?.entries.find((e) => e.kind === 'checkin' && e.room === saved.roomName) ?? null
-    update(() => ({ picked: {}, ...(saved.proofPath ? { proof: null } : {}) }))
+    const proof = getChatState(owner).proof
+    const itsOwn = proof !== null && done !== null && proof.entry !== null && sameEntry(proof.entry, done)
+    if (itsOwn && !saved.proofPath) toast.error('Foto bukti tidak ikut tersimpan: tambahkan di halaman sewa bila perlu.')
+    // the chat's photo is used up with its own check-in, or when the form it was put into saved a photo
+    const used = itsOwn || (saved.proofPath !== null && photoForForm(proof, from, saved.roomName) !== null)
+    update(() => ({ picked: {}, ...(used ? { proof: null } : {}) }))
     post('assistant', savedCheckInText(saved, isOffline()), {
       ...(draft && done ? { entries: withoutEntry(draft.entries, done) } : {}),
       ...(saved.proofPath ? { saved: { proofPath: saved.proofPath } } : {}),
@@ -186,6 +218,7 @@ export function IntakePage() {
   const dismiss = (entry: IntakeEntry) => {
     if (!draft) return
     update(() => ({ picked: {} }))
+    forget(entry)
     post('assistant', dismissedText(entry), { entries: withoutEntry(draft.entries, entry) })
   }
 
@@ -219,14 +252,18 @@ export function IntakePage() {
           const pick = roomPick(`${key}:${entry.room ?? ''}`, entry.room)
           if (entry.kind === 'checkin') {
             const roomState = pick.room ? stateOf(pick.room) : null
+            const mine = Boolean(state.proof?.entry && sameEntry(state.proof.entry, entry))
+            const missing = proofMissing(entry, { inputOnly, hasProof: mine })
+            const doubts = draft.payload.engine === 'ai' && draft.entries.length === 1 ? unclear.filter(isMoneyDoubt) : []
             return (
               <CheckInCard
                 key={key}
                 entry={entry}
                 pick={pick}
                 occupiedText={roomState ? roomTakenText(roomState) : null}
-                blocked={proofMissing(entry, { inputOnly, hasProof: state.proof !== null }) ? PROOF_FIRST_HINT : null}
-                onContinue={() => pick.room && openCheckIn(pick.room, checkInInitial(entry), entry)}
+                blocked={missing ? (state.proof ? PICK_PHOTO_HINT : PROOF_FIRST_HINT) : null}
+                photo={state.proof ? { mine, onUse: () => update((s) => (s.proof ? { proof: { file: s.proof.file, entry } } : {})) } : null}
+                onContinue={() => pick.room && openCheckIn(pick.room, checkInInitial(entry, doubts), entry)}
                 onDismiss={() => dismiss(entry)}
               />
             )
@@ -240,7 +277,7 @@ export function IntakePage() {
               lease={lease}
               tenantName={lease ? data.tenantById.get(lease.tenant_id)?.full_name : undefined}
               onOpenLease={(id) => {
-                update(() => ({ checkout: { leaseId: id, room: entry.room } }))
+                update(() => ({ checkout: pick.room ? { leaseId: id, room: pick.room.name, entry } : null }))
                 navigate(`/sewa/${id}`)
               }}
               onDismiss={() => dismiss(entry)}
@@ -285,8 +322,9 @@ export function IntakePage() {
         onText={(text) => update(() => ({ text }))}
         onSend={() => void send()}
         onPhoto={(file, kind) => void sendPhoto(file, kind)}
-        proof={state.proof}
-        onRemoveProof={() => update(() => ({ proof: null }))}
+        proof={state.proof?.file ?? null}
+        proofFor={state.proof?.entry?.kind === 'checkin' ? `check-in${state.proof.entry.room ? ` kamar ${state.proof.entry.room}` : ''}` : null}
+        onRemoveProof={removePhoto}
         disabled={notReady}
         reading={state.reading}
         quick={
@@ -337,7 +375,8 @@ export function IntakePage() {
           key={sheet.key}
           room={sheet.room}
           initial={sheet.initial}
-          initialPhoto={state.proof}
+          initialPhoto={photoForForm(state.proof, sheet.entry, sheet.room.name)}
+          onPhotoRemoved={removePhoto}
           onSaved={(saved) => checkInSaved(saved, sheet.entry)}
           onClose={() => setSheet(null)}
         />

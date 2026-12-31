@@ -11,6 +11,7 @@ export function ChatComposer({
   onSend,
   onPhoto,
   proof,
+  proofFor,
   onRemoveProof,
   disabled,
   reading,
@@ -23,6 +24,8 @@ export function ChatComposer({
   onPhoto: (file: File, kind: 'proof' | 'ktp') => void
   /** the proof photo waiting for a payment */
   proof: File | null
+  /** the check-in it belongs to, e.g. 'check-in kamar A3'; null while none is picked */
+  proofFor: string | null
   onRemoveProof: () => void
   /** the rooms are not loaded yet */
   disabled: boolean
@@ -69,7 +72,9 @@ export function ChatComposer({
 
       {proof && (
         <p className="flex items-center gap-2 text-xs text-emerald-800">
-          <span className="min-w-0 truncate">Foto bukti siap dipakai: {proof.name}</span>
+          <span className="min-w-0 truncate">
+            {proofFor ? `Foto bukti untuk ${proofFor}` : 'Foto bukti belum dipasang ke isian'}: {proof.name}
+          </span>
           <button type="button" aria-label="Hapus foto bukti" onClick={onRemoveProof} className="shrink-0 rounded p-1 hover:bg-slate-200">
             <X className="h-3.5 w-3.5" />
           </button>

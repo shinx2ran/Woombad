@@ -1,6 +1,6 @@
 /**
- * Edge Function "check-proof" (SPEC 7.36): reads the proof photo of a payment with Claude and writes on every payment
- * that shares it whether it confirms the recorded amount (proof_status, proof_note, proof_checked_at; only the database
+ * Edge Function "check-proof" (SPEC 7.36): reads the proof photo of a payment with Claude and writes on the payments
+ * that share it whether it confirms the recorded amount (proof_status, proof_note, proof_checked_at; only the database
  * and this function set them, and owners/admins). A payment is never blocked or changed otherwise. What each billed
  * reply cost is recorded in scan_usage (SPEC 7.17, kind 'receipt'); the log keeps counts only, never what was read.
  *
@@ -8,7 +8,9 @@
  * caller's own token against organization_members, so RLS decides), verify_jwt = false because this project uses
  * publishable keys, the Claude key only in this function's secrets (ANTHROPIC_API_KEY; without it: 503
  * "not_configured"). The payments, the photo and the result go through the project's secret key, always limited to that
- * organisation. A payment already 'match' (marked by an owner/admin, or confirmed before) is left as it is.
+ * organisation. A payment already 'match' (marked by an owner/admin, or confirmed before) is left as it is, and only an
+ * owner/admin's request rewrites a 'mismatch' or 'unreadable' one (checkSharedPhoto in proof.ts). A photo that is not in
+ * storage makes its payments 'unreadable'.
  */
 import Anthropic from 'npm:@anthropic-ai/sdk@1.6.0'
 import { createClient } from 'npm:@supabase/supabase-js@2.119.0'
@@ -19,11 +21,13 @@ import {
   PROOF_USER_TEXT,
   ProofOutputError,
   ProofRequestError,
-  decideProof,
-  imageType,
+  checkSharedPhoto,
+  isMissingFile,
   parseProofOutput,
   parseProofRequest,
+  type PhotoRead,
   type ProofRead,
+  type ProofUpdate,
 } from './proof.ts'
 
 const MODEL = 'claude-opus-5-5'
@@ -126,134 +130,127 @@ Deno.serve(async (req) => {
   if (memberError) return fail(req, 502, 'upstream', 'Tidak dapat memeriksa keanggotaan. Coba lagi.')
   if (!member) return fail(req, 403, 'forbidden', 'Anda bukan anggota kos ini.')
 
-  // ---- the payments that share this photo, and the photo ----
+  // ---- the payments that share this photo ----
   const admin = adminClient(supabaseUrl, secret)
   const { data: payments, error: paymentsError } = await admin
     .from('payments')
-    .select('amount, paid_at, proof_status, proof_note')
+    .select('id, amount, paid_at, proof_status, proof_note')
     .eq('org_id', orgId)
     .eq('proof_path', proofPath)
   if (paymentsError) return fail(req, 502, 'upstream', 'Tidak dapat membaca pembayaran. Coba lagi.')
   if (!payments || payments.length === 0) return fail(req, 404, 'not_found', 'Tidak ada pembayaran dengan foto bukti ini.')
-  // everything confirmed already: nothing to read, nothing to pay for
-  if (payments.every((p) => p.proof_status === 'match')) {
-    const total = payments.reduce((sum, p) => sum + Number(p.amount), 0)
-    return reply(req, 200, { status: 'match', note: payments[0].proof_note ?? '', expected_total: total, read: null })
-  }
 
-  /** write the result on the payments not already 'match' (an owner may have marked them while the photo was read) */
-  const save = async (status: string, note: string) => {
-    const { error } = await admin
-      .from('payments')
-      .update({ proof_status: status, proof_note: note, proof_checked_at: new Date().toISOString() })
-      .eq('org_id', orgId)
-      .eq('proof_path', proofPath)
-      .or('proof_status.is.null,proof_status.neq.match')
-    if (error) console.error('check-proof save', error.code ?? '', error.message)
-    return !error
-  }
-  const saveFailed = () => fail(req, 502, 'upstream', 'Hasil cek tidak dapat disimpan. Coba lagi.')
-  const unreadable = async (note: string) => {
-    const decision = decideProof({ kind: 'unreadable', amount: null, date: null, success: null, written_text: null, room_written: null }, payments)
-    if (!(await save('unreadable', note))) return saveFailed()
-    return reply(req, 200, { status: 'unreadable', note, expected_total: decision.expected_total, read: null })
-  }
-
-  const { data: file, error: downloadError } = await admin.storage.from('receipts').download(proofPath)
-  if (downloadError || !file) return fail(req, 404, 'not_found', 'Foto bukti belum ada di server.')
-  const bytes = new Uint8Array(await file.arrayBuffer())
-  const mediaType = imageType(bytes)
-  if (!mediaType) return unreadable('Berkas bukti bukan foto yang dapat dibaca, periksa sendiri.')
-  const image = base64(bytes)
-  if (image.length > MAX_IMAGE_BASE64_CHARS) return unreadable('Foto bukti terlalu besar untuk dibaca otomatis, periksa sendiri.')
-
-  // ---- read the photo ----
-  // one attempt that ends before the platform's 150 s request limit, so the person gets this function's own message
-  const client = new Anthropic({ apiKey, timeout: 130_000, maxRetries: 0 })
-  let response: Anthropic.Beta.Messages.BetaMessage
-  try {
-    response = await client.beta.messages.create({
-      model: MODEL,
-      max_tokens: 8000,
-      betas: [FALLBACK_BETA],
-      fallbacks: 'default',
-      output_config: { effort: 'medium', format: { type: 'json_schema', schema: PROOF_SCHEMA } },
-      system: PROOF_SYSTEM_PROMPT,
-      messages: [
-        {
-          role: 'user',
-          content: [
-            { type: 'image', source: { type: 'base64', media_type: mediaType, data: image } },
-            { type: 'text', text: PROOF_USER_TEXT },
-          ],
-        },
-      ],
-    })
-  } catch (err) {
-    const failure: ScanApiFailure =
-      err instanceof Anthropic.APIConnectionTimeoutError
-        ? { kind: 'timeout' }
-        : err instanceof Anthropic.APIConnectionError
-          ? { kind: 'connection' }
-          : err instanceof Anthropic.APIError
-            ? { kind: 'api', status: err.status ?? null, type: err.type, message: err.apiMessage }
-            : { kind: 'other' }
-    // never the image or the key: the SDK's own message, status and type only
-    console.error('check-proof', failure.kind, failure.status ?? '', failure.type ?? '', err instanceof Error ? err.message : String(err))
-    const replyFor = describeScanFailure(failure)
-    return fail(req, replyFor.status, replyFor.error, replyFor.message)
-  }
-
-  // every reply that came back is recorded before any return below (a refusal that is not billed, at US$0)
-  const cost = scanCost(response, MODEL)
   const userId = userData.user.id
-  const record = (outcome: ScanOutcome, read: ProofRead | null = null) => {
-    console.log(
-      'check-proof usage',
-      JSON.stringify({
-        outcome,
-        model: cost.model,
-        input_tokens: cost.input_tokens,
-        output_tokens: cost.output_tokens,
-        cost_usd: cost.cost_usd,
-        fell_back: cost.fell_back,
-      }),
-    )
-    // scan_usage.kind has no value of its own for this: a payment's proof is a receipt
-    const row = usageRow(orgId, userId, cost, outcome, read ? { kind: 'receipt', lines: 1 } : null)
-    inBackground(
-      (async () => {
-        const { error } = await admin.from('scan_usage').insert(row).abortSignal(AbortSignal.timeout(5_000))
-        if (error) console.error('check-proof usage not recorded', error.code ?? '', error.message)
-      })(),
-    )
+  /** read the photo with Claude (only asked for when a payment may be written) */
+  const readPhoto = async (bytes: Uint8Array, mediaType: 'image/jpeg' | 'image/png' | 'image/webp'): Promise<PhotoRead> => {
+    const image = base64(bytes)
+    if (image.length > MAX_IMAGE_BASE64_CHARS) return { unreadable: 'Foto bukti terlalu besar untuk dibaca otomatis, periksa sendiri.' }
+    const failed = (status: number, error: string, message: string): PhotoRead => ({ failed: { status, error, message } })
+
+    // one attempt that ends before the platform's 150 s request limit, so the person gets this function's own message
+    const client = new Anthropic({ apiKey, timeout: 130_000, maxRetries: 0 })
+    let response: Anthropic.Beta.Messages.BetaMessage
+    try {
+      response = await client.beta.messages.create({
+        model: MODEL,
+        max_tokens: 8000,
+        betas: [FALLBACK_BETA],
+        fallbacks: 'default',
+        output_config: { effort: 'medium', format: { type: 'json_schema', schema: PROOF_SCHEMA } },
+        system: PROOF_SYSTEM_PROMPT,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'image', source: { type: 'base64', media_type: mediaType, data: image } },
+              { type: 'text', text: PROOF_USER_TEXT },
+            ],
+          },
+        ],
+      })
+    } catch (err) {
+      const failure: ScanApiFailure =
+        err instanceof Anthropic.APIConnectionTimeoutError
+          ? { kind: 'timeout' }
+          : err instanceof Anthropic.APIConnectionError
+            ? { kind: 'connection' }
+            : err instanceof Anthropic.APIError
+              ? { kind: 'api', status: err.status ?? null, type: err.type, message: err.apiMessage }
+              : { kind: 'other' }
+      // never the image or the key: the SDK's own message, status and type only
+      console.error('check-proof', failure.kind, failure.status ?? '', failure.type ?? '', err instanceof Error ? err.message : String(err))
+      const replyFor = describeScanFailure(failure)
+      return failed(replyFor.status, replyFor.error, replyFor.message)
+    }
+
+    // every reply that came back is recorded before any return below (a refusal that is not billed, at US$0)
+    const cost = scanCost(response, MODEL)
+    const record = (outcome: ScanOutcome, read: ProofRead | null = null) => {
+      console.log(
+        'check-proof usage',
+        JSON.stringify({
+          outcome,
+          model: cost.model,
+          input_tokens: cost.input_tokens,
+          output_tokens: cost.output_tokens,
+          cost_usd: cost.cost_usd,
+          fell_back: cost.fell_back,
+        }),
+      )
+      // scan_usage.kind has no value of its own for this: a payment's proof is a receipt
+      const row = usageRow(orgId, userId, cost, outcome, read ? { kind: 'receipt', lines: 1 } : null)
+      inBackground(
+        (async () => {
+          const { error } = await admin.from('scan_usage').insert(row).abortSignal(AbortSignal.timeout(5_000))
+          if (error) console.error('check-proof usage not recorded', error.code ?? '', error.message)
+        })(),
+      )
+    }
+
+    if (response.stop_reason === 'refusal') {
+      record('refused')
+      return { unreadable: 'Foto bukti tidak dapat dibaca otomatis, periksa sendiri.' }
+    }
+    if (response.stop_reason === 'max_tokens') {
+      record('max_tokens')
+      return failed(502, 'upstream', 'Pembacaan terpotong. Coba lagi.')
+    }
+    const textBlock = response.content.find((b) => b.type === 'text')
+    if (!textBlock || textBlock.type !== 'text') {
+      record('invalid')
+      return failed(502, 'upstream', 'Hasil baca kosong. Coba lagi.')
+    }
+    let read: ProofRead
+    try {
+      read = parseProofOutput(JSON.parse(textBlock.text))
+    } catch (err) {
+      // a JSON.parse message quotes the text it failed on: only our own messages are logged
+      console.error('check-proof output', err instanceof ProofOutputError ? err.message : 'not JSON')
+      record('invalid')
+      return failed(502, 'upstream', 'Hasil baca tidak lengkap. Coba lagi.')
+    }
+    record('ok', read)
+    return { read }
   }
 
-  if (response.stop_reason === 'refusal') {
-    record('refused')
-    return unreadable('Foto bukti tidak dapat dibaca otomatis, periksa sendiri.')
-  }
-  if (response.stop_reason === 'max_tokens') {
-    record('max_tokens')
-    return fail(req, 502, 'upstream', 'Pembacaan terpotong. Coba lagi.')
-  }
-  const textBlock = response.content.find((b) => b.type === 'text')
-  if (!textBlock || textBlock.type !== 'text') {
-    record('invalid')
-    return fail(req, 502, 'upstream', 'Hasil baca kosong. Coba lagi.')
-  }
-  let read: ProofRead
-  try {
-    read = parseProofOutput(JSON.parse(textBlock.text))
-  } catch (err) {
-    // a JSON.parse message quotes the text it failed on: only our own messages are logged
-    console.error('check-proof output', err instanceof ProofOutputError ? err.message : 'not JSON')
-    record('invalid')
-    return fail(req, 502, 'upstream', 'Hasil baca tidak lengkap. Coba lagi.')
-  }
-  record('ok', read)
-
-  const decision = decideProof(read, payments)
-  if (!(await save(decision.status, decision.note))) return saveFailed()
-  return reply(req, 200, { status: decision.status, note: decision.note, expected_total: decision.expected_total, read })
+  const result = await checkSharedPhoto({
+    orgId,
+    proofPath,
+    payments,
+    isAdmin: member.role === 'owner' || member.role === 'admin',
+    store: {
+      update: (values) => admin.from('payments').update(values) as unknown as ProofUpdate,
+      download: async () => {
+        const { data: file, error } = await admin.storage.from('receipts').download(proofPath)
+        if (error || !file) {
+          if (isMissingFile(error)) return 'missing'
+          console.error('check-proof download', error?.message ?? 'no data')
+          return 'failed'
+        }
+        return new Uint8Array(await file.arrayBuffer())
+      },
+    },
+    readPhoto,
+  })
+  return reply(req, result.status, result.body)
 })

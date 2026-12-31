@@ -927,7 +927,7 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   operator. Formulir tidak mempertanyakan harga yang mustahil.
 - **Aturan** (`src/domain/priceCheck.ts`, `implausiblePrice(harga, tarif kamar untuk jenis yang sama, satuan)`): harga per
   malam/minggu/bulan **di bawah 10 %** tarif kamar ("jauh di bawah tarif kamar (Rp X). Kurang angka nol?"), **lebih dari 5×** tarif
-  kamar ("Kelebihan angka nol?"), atau **di bawah Rp 50.000** ("sangat kecil"; berlaku juga tanpa tarif kamar). Batasnya eksklusif.
+  kamar ("Kelebihan angka nol?"), atau **di bawah Rp 50.000** ("sangat kecil"; berlaku juga tanpa tarif kamar). Batas bawah kini inklusif (≤ 10 % dan ≤ Rp 50.000, lihat 7.36.3); batas 5× tetap eksklusif.
   Harga sewa nyata EG Kost (Rp 1,5–2,8 jt terhadap tarif 1,8 jt) tidak ditanya. Harga 0 tetap ditangani pemeriksaan "harus lebih
   dari 0" formulirnya.
 - **Tampilan** (`PriceConfirm` + `usePriceConfirm`): kotak kuning (`data-testid="price-confirm"`) di bawah isian harga dengan
@@ -1931,18 +1931,28 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
     tambahan (mis. extra bed) **tidak** ikut tersimpan: kartu mengingatkan untuk mencatatnya di halaman sewa. Kamar yang
     tidak cocok, atau bernama sama di dua kos, dipilih dulu di kartu.
   - **Check-out**: **Buka sewa untuk check-out** (check-out tetap dikerjakan di halaman sewa). Saat kembali dan sewa itu
-    sudah berakhir: "Tersimpan: check-out kamar …" dan kartunya hilang.
+    sudah berakhir: "Tersimpan: check-out kamar …" dan kartunya hilang. Kamar yang disebut adalah kamar yang dipilih di
+    kartu, dan yang hilang persis kartu yang dipakai, bukan kartu tanpa kamar yang pertama.
   - **Pengeluaran**: **Catat pengeluaran** membuka formulir terisi; kategori "Lain-lain" untuk dipilih ulang.
 - Sesudah disimpan, percakapan tetap di Catat (tidak pindah ke halaman sewa) dan asisten menulis "Tersimpan: …" dengan
   nilai yang benar-benar disimpan. Bila sewa tersimpan tetapi langkah berikutnya gagal, halaman sewanya dibuka seperti
   biasa dan percakapan menyebutnya.
-- **Foto**: setelah memilih foto, pilih **Bukti bayar** atau **KTP**. Bukti bayar disimpan di memori sampai dipakai
-  (bisa dihapus) dan sudah terpasang di formulir check-in; asisten menjawab "Foto bukti diterima. Akan diperiksa
-  setelah disimpan." Pemindai KTP di formulir tidak bisa diberi berkas dari luar, jadi foto KTP ditambahkan di formulir
+- **Foto**: setelah memilih foto, pilih **Bukti bayar** atau **KTP**. Asisten menjawab "Foto bukti diterima. Akan
+  diperiksa setelah disimpan." Pemindai KTP di formulir tidak bisa diberi berkas dari luar, jadi foto KTP ditambahkan di formulir
   lewat Scan KTP / Paspor (asisten mengatakannya). Foto tidak disimpan di riwayat: hanya baris "[foto bukti bayar]" /
   "[foto KTP]".
-- Untuk anggota "Hanya input", **Simpan check-in** pada draf berisi pembayaran mati sampai ada foto ("Kirim foto bukti
-  bayar dulu.").
+- **Satu foto bukti milik satu isian check-in**, supaya foto tamu A tidak tersimpan sebagai bukti tamu B:
+  - Draf hanya berisi satu check-in: foto langsung dipasang ke situ. Beberapa isian: setiap kartu check-in punya tombol
+    **Pakai foto ini**.
+  - Belum ada isian: foto menunggu (chip "belum dipasang", bisa dihapus) dan dipasang ke check-in berikutnya bila hanya
+    ada satu check-in; bila yang datang berikutnya bukan check-in, foto dilepas.
+  - Foto dilepas bila isiannya dibuang, disimpan, atau diganti isian lain (ada pemberitahuan); balasan yang hanya
+    melengkapi isian yang sama tidak melepasnya.
+  - Chip di bawah percakapan menyebut kamarnya. Menghapus atau mengganti foto di formulir juga menghapus chip.
+  - Formulir check-in hanya menerima foto isian itu. Tombol **Check-in cepat** menerima foto yang menunggu, atau foto
+    isian untuk kamar yang sama.
+- Untuk anggota "Hanya input", **Simpan check-in** pada draf berisi pembayaran mati sampai foto terpasang di kartu itu
+  ("Kirim foto bukti bayar dulu." / "Tekan “Pakai foto ini” dulu.").
 - Tanpa sinyal: aturan di perangkat yang menjawab, dengan catatan "Tanpa sinyal: dibaca tanpa AI, periksa lebih teliti."
   (Mode Demo dan saat AI tidak tersedia: "Dibaca tanpa AI, periksa lebih teliti.")
 
@@ -1953,6 +1963,28 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   Tempel. Belum masuk akun: sesudah masuk, aplikasi kembali ke alamat yang sama.
 
 #### 7.36.3 Pembacaan: fungsi `parse-intake` dan aturan di perangkat
+- **Aturan uang** (sama untuk AI dan aturan di perangkat): formulir tidak pernah diisi angka yang tidak jelas disebut
+  pesan, dan yang disebut belum lunas tidak pernah diisi "lunas". Bila ragu, isian dibiarkan seperti bawaan formulir,
+  alasannya ada di "yang belum jelas" **dan di dalam formulir**.
+  - **Yang diterima** (`paid_amount` pada isian check-in): kosong = sebesar sewa; 0 = belum ada / tidak jelas; selain itu
+    DP. Formulir: "Sudah dibayar lunas" tidak dicentang, "DP dibayar sekarang" terisi (7.4 mencatat pembayaran sebagian,
+    catatan "DP"). "bayar 500rb kurang 200rb" → sewa 700.000, diterima 500.000. "dp 100rb" → sewa mengikuti tarif,
+    diterima 100.000. "sewa 450rb belum bayar" → sewa 450.000, tanpa pembayaran. DP yang tidak lebih kecil dari Total
+    bayar ditahan di formulir sampai totalnya dibetulkan atau "Sudah dibayar lunas" dicentang.
+  - **Deposit**: "tanpa deposit / deposit tidak ada" = 0 dan tidak pernah mengambil angka di dekatnya; angka yang sudah
+    dipakai sebagai sewa tidak dipakai lagi sebagai deposit. "deposit belum" = belum diterima ("Deposit sudah diterima"
+    tidak dicentang). Deposit yang disebut bersama DP / kekurangan tanpa "sudah" juga dianggap belum diterima.
+  - **Sudah termasuk deposit** ("termasuk", "sudah sama", "incl"): "bayar 1150rb termasuk deposit 200rb" → sewa 950.000,
+    deposit 200.000. "sama deposit" tanpa "sudah": sewa dibiarkan, ditanya.
+  - **Per malam** ("/malam", "per hari", "semalam", "3 x 150rb"): dikalikan jumlah malam / minggu / bulan yang disebut;
+    bila tidak disebut, sewa tidak diisi. "1jt 200rb" = 1.200.000. Dua jumlah untuk hal yang sama: tidak diisi.
+  - Balasan susulan ("belum bayar", "dp 100rb", "kurang 200rb", "deposit belum") mengubah yang diterima pada draf, bukan
+    sewanya. Draf dengan beberapa check-in tanpa kamar disebut: tidak satu pun dicatat dibayar.
+  - Aplikasi memeriksa lagi balasan AI: pesan yang jelas menyebut DP / belum lunas tetapi dibaca tanpa jumlah diterima →
+    tidak ada pembayaran sewa yang diisi.
+  - **Cek harga** (7.14) kini juga bertanya **tepat di batas**: ≤ 10 % tarif kamar dan ≤ Rp 50.000 (mis. harga per malam
+    150.000 tersimpan sebagai total 3 malam). Batas atas 5× tetap eksklusif.
+- Server yang tidak menjawab dalam 20 detik: pesan dibaca dengan aturan di perangkat, dengan catatan.
 - Kontrak di `src/domain/intake.ts`. Edge Function `parse-intake` (anggota organisasi mana pun; kunci Claude hanya di
   server; `verify_jwt = false` seperti `scan-nota`) mengirim pesan, tanggal hari ini, daftar nama kamar, riwayat singkat,
   dan draf ke Claude dan mengembalikan isian gabungan serta balasan singkat (bahasa Indonesia; pesan di luar urusan kos
@@ -1972,11 +2004,13 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 - **Dijaga di database** (kebijakan restriktif, hanya mengurangi): tidak bisa membaca data historis; pengeluaran hanya
   yang ia catat sendiri ditambah semua pengembalian deposit dan pengembalian sewa (supaya check-out tidak menghitung
   deposit dua kali); tidak bisa menghapus penghuni atau add-on sewa; tidak bisa mengubah kamar atau organisasi.
-  Batasan staf yang lama tetap berlaku.
+  Batasan staf yang lama tetap berlaku. Di halaman sewa, tombol **Hapus add-on** tidak ditampilkan untuk mereka.
   Pembayaran yang dicatatnya wajib berfoto (7.36.6), dan ia hanya bisa menambah berkas di Storage: tidak bisa mengganti
   atau menghapus berkas di bucket mana pun.
 - **Belum dibatasi**: pembayaran dan tagihan masih terbaca lewat API (hanya layarnya yang disembunyikan), dan perangkat
   bisa menyimpan baris yang sudah diunduh sampai penyegaran berikutnya.
+
+- Foto di `receipts/<org>/bukti/` hanya bisa diganti, dipindah, atau dihapus pemilik/admin (staf biasa pun tidak); berkas receipts lain tidak berubah.
 
 #### 7.36.5 Riwayat percakapan, 60 hari
 - Tabel `intake_messages` (id dari perangkat, `org_id`, `user_id`, `role` 'user'/'assistant', `content` 1–4000 karakter,
@@ -1993,6 +2027,8 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   sedang berjalan), dikirim sekali (id dari perangkat). Pesan **tidak pernah ditahan** dan tidak menghentikan catatan di
   belakangnya: bila ditolak server, ia dicoba lagi dan dibuang dari antrean pada penolakan ketiga. Pesan yang gagal tidak
   ditampilkan sebagai galat. Waktu pesan offline di server adalah waktu kirim.
+
+- `created_at` pesan selalu jam server untuk anggota yang masuk; `payload` paling besar 20.000 byte. Pesan tidak pernah ditahan di antrean: id yang sudah ada di server dihitung terkirim; penolakan lain dicoba lagi dan dibuang pada penolakan ketiga.
 
 #### 7.36.6 Bukti bayar dan pemeriksaan AI
 - `payments.proof_path`, `proof_status` ('pending', 'match', 'mismatch', 'unreadable'), `proof_note`, `proof_checked_at`.
@@ -2012,6 +2048,14 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   lama yang dipakai ulang tidak bisa dideteksi. 'match' berarti angkanya sama, bukan uangnya sudah diterima: tetap
   cocokkan dengan mutasi rekening dan uang di tangan.
 
+- Pengetatan setelah uji-rusak (31 Des 2026), menggantikan kalimat di atas bila berbeda:
+  - `check-proof` hanya menulis baris yang dibacanya, dan hanya bila jumlahnya belum berubah. Permintaan dari bukan pemilik/admin hanya mengisi baris 'pending'; 'mismatch'/'unreadable' diperiksa ulang hanya atas permintaan pemilik/admin. Bila tidak ada yang akan ditulis, AI tidak dipanggil.
+  - Berkas foto yang tidak ada: 'unreadable', "Foto tidak ditemukan".
+  - Uang tunai 'match' hanya bila tulisan di kertas menyebut jumlah yang sama persis (950rb, 950 ribu, 950.000, 0,95jt, 1jt); nomor kamar tidak dihitung.
+  - Mengubah jumlah pembayaran berfoto mengembalikan statusnya ke 'pending' (kecuali pada saat yang sama pemilik/admin menetapkan status lain).
+  - `payments.created_at` dari anggota selain pemilik/admin selalu jam server; tanggal di masa depan dianggap sudah waktunya dicek.
+  - Foto yang gagal atau tetap 'pending' tidak ditanyakan lagi sampai aplikasi dibuka ulang.
+
 #### 7.36.7 Tanpa internet
 - Anggota "Hanya input" bisa mencatat check-in berbayar offline: catatan dan foto disimpan di antrean perangkat, foto
   diunggah lebih dulu, semuanya dikirim sekali saat tersambung lagi, lalu foto diperiksa. Pengeluaran dan pesan chat ikut
@@ -2022,5 +2066,6 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 
 - Uji: `domain/intake.test.ts`, `features/intake/{intakeModel,chatModel,parseIntake}.test.ts`, `features/proof/*.test.ts`,
   `lib/offline/{intakeMessages,uploadOutbox}.test.ts`, `functions/parse-intake/intake.test.ts`,
-  `functions/check-proof/proof.test.ts`, `e2e/catat.spec.ts`, `app/inputOnly.test.ts`, `app/InputOnlyGuard.test.tsx`,
+  `functions/check-proof/proof.test.ts`, `features/intake/checkInPrefill.test.tsx` (pesan → formulir → baris yang
+  ditulis), `domain/priceCheck.test.ts`, `e2e/catat.spec.ts`, `app/inputOnly.test.ts`, `app/InputOnlyGuard.test.tsx`,
   `supabase/tests/35-input-only.sql`, `supabase/tests/36-catat-bukti.sql`.

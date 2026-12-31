@@ -74,6 +74,7 @@ export function CheckInCard({
   pick,
   occupiedText,
   blocked,
+  photo,
   onContinue,
   onDismiss,
 }: {
@@ -82,6 +83,8 @@ export function CheckInCard({
   occupiedText: string | null
   /** why it cannot be saved yet, or null */
   blocked: string | null
+  /** the chat's proof photo: whether this card holds it, and how to move it here; null without one */
+  photo: { mine: boolean; onUse: () => void } | null
   onContinue: () => void
   onDismiss: () => void
 }) {
@@ -98,7 +101,8 @@ export function CheckInCard({
         ['Tanggal masuk', dateText(entry.start_date)],
         ['Lama', duration],
         ['Sewa', moneyText(entry.rent_total)],
-        ['Deposit', moneyText(entry.deposit)],
+        ...(entry.paid_amount !== null ? [['Dibayar', entry.paid_amount > 0 ? formatRupiah(entry.paid_amount) : 'belum dicatat'] as [string, ReactNode]] : []),
+        ['Deposit', `${moneyText(entry.deposit)}${entry.deposit_unpaid ? ' (belum diterima)' : ''}`],
         ['Tambahan', entry.extras.length ? entry.extras.map((x) => `${x.name} ${formatRupiah(x.amount)}`).join(', ') : 'tidak ada'],
         ['Cara bayar', methodText(entry.method)],
       ]}
@@ -108,6 +112,14 @@ export function CheckInCard({
       {entry.extras.map((x, i) => (
         <Warning key={i}>{extraReminder(x)}</Warning>
       ))}
+      {photo &&
+        (photo.mine ? (
+          <p className="text-xs text-emerald-800">Foto bukti dipakai untuk check-in ini.</p>
+        ) : (
+          <Button size="sm" variant="secondary" onClick={photo.onUse}>
+            Pakai foto ini
+          </Button>
+        ))}
       <Button onClick={onContinue} disabled={reason !== null}>
         Simpan check-in
       </Button>

@@ -108,12 +108,64 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', '
 const day = (iso: string) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`
 const rupiah = (n: number) => `Rp ${String(n).replace(/\B(?=(\d{3})+$)/g, '.')}`
 
+/** `before` a number: not glued to a letter or to the digits of a longer number ("D1", "1.000") */
+const AMOUNT_RE = /(?<![a-z\d])(?<!\d[.,])\d+(?:[.,]\d+)*/g
+
+/** the text without the room the model named, so that a room number is never taken for money */
+function withoutRoom(text: string, room: string | null): string {
+  const token = (room ?? '').trim().toLowerCase()
+  if (!token) return text
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return text.replace(new RegExp(`(?<![a-z\\d])(?<!\\d[.,])${escaped}(?![a-z\\d])(?![.,]\\d)`, 'g'), ' ')
+}
+
+/**
+ * The amounts of money a note states, in whole rupiah: "950rb", "950 ribu", "950.000", "0,95jt", "1jt", "1jt500",
+ * "1 juta 500 ribu". A bare short number ("950", "15") is not an amount, and neither is a "jt" figure followed by digits
+ * that could be a part of it: what cannot be read for certain is left out.
+ */
+export function statedAmounts(written: string | null, room: string | null = null): number[] {
+  const text = withoutRoom((written ?? '').toLowerCase().replace(/(?<![a-z])(rp|idr)\.?/g, ' '), room)
+  const amounts: number[] = []
+  let consumed = 0
+  for (const found of text.matchAll(AMOUNT_RE)) {
+    if (found.index < consumed) continue
+    const figure = found[0]
+    let rest = text.slice(found.index + figure.length)
+    const unit = /^\s*(jt|juta|rb|ribu|k)(?![a-z])/.exec(rest)
+    const grouped = /^(\d{1,3}(?:\.\d{3})+)(,\d{1,2})?$|^(\d{1,3}(?:,\d{3})+)$/.exec(figure)
+    const decimal = /^\d+(?:[.,]\d{1,2})?$/.test(figure) ? Number(figure.replace(',', '.')) : null
+    let value: number | null = null
+    if (!unit) {
+      if (grouped) value = Number((grouped[1] ?? grouped[3]).replace(/[.,]/g, ''))
+      else if (/^\d{4,}$/.test(figure)) value = Number(figure)
+    } else if (unit[1] === 'rb' || unit[1] === 'ribu' || unit[1] === 'k') {
+      if (grouped && !grouped[2]) value = Number(figure.replace(/[.,]/g, '')) * 1000
+      else if (decimal !== null) value = Math.round(decimal * 1000)
+    } else if (/^\d+(?:[.,]\d{1,3})?$/.test(figure)) {
+      value = Math.round(Number(figure.replace(',', '.')) * 1_000_000)
+      rest = rest.slice(unit[0].length)
+      // "1jt 500rb", "1 juta + 200 ribu", "1jt 500.000" and "1jt500" are one amount
+      const more =
+        /^\s*(?:(?:[,+&]|dan|lebih)\s*)?(\d{1,3})\s*(?:rb|ribu|k)(?![a-z])/.exec(rest) ??
+        /^\s*(?:(?:\+|dan|lebih)\s*)?(\d{1,3}(?:\.\d{3})+)(?![\d.,]\d)/.exec(rest) ??
+        /^(\d{3})(?![a-z\d])/.exec(rest)
+      if (more) {
+        value += more[1].includes('.') ? Number(more[1].replace(/\./g, '')) : Number(more[1]) * 1000
+        consumed = text.length - rest.length + more[0].length
+      } else if (/^\d|^\s*(?:\d{3}(?![\d.,/-])|setengah)/.test(rest)) value = null
+    }
+    if (value !== null && Number.isSafeInteger(value) && value > 0) amounts.push(value)
+  }
+  return amounts
+}
+
 /** how far apart the date on the proof and the recorded payment date may be before the note mentions it */
 const MAX_DAYS_APART = 3
 
 /**
  * `payments` are all the rows that share the photo (rent and deposit paid in one go): the photo has to show their sum.
- *  match      the amount equals the sum, and a transfer did not fail, or the amount is written on the note by the cash
+ *  match      the amount equals the sum, and a transfer did not fail, or the written text by the cash itself states it
  *  mismatch   an amount was read and differs, or a transfer shows that it failed
  *  unreadable anything else
  * A date far from every payment date keeps the status and is only mentioned.
@@ -132,8 +184,9 @@ export function decideProof(read: ProofRead, payments: readonly { amount: number
     status = 'mismatch'
     note = `Di bukti tertulis ${rupiah(amount)}, yang dicatat ${rupiah(expected)}`
   } else if (kind === 'other') note = `Foto ini bukan bukti transfer atau foto uang tunai, periksa sendiri (dicatat ${rupiah(expected)})`
-  else if (kind === 'cash' && (amount === null || !/\d/.test(read.written_text ?? ''))) {
-    note = `Di foto uang tunai tidak ada jumlah yang tertulis (dicatat ${rupiah(expected)})`
+  else if (kind === 'cash' && (amount === null || !statedAmounts(read.written_text, read.room_written).includes(expected))) {
+    // banknotes are never counted: only a written amount can confirm cash
+    note = `Jumlah uang tunai tidak bisa dipastikan dari foto, pemilik perlu memeriksa (dicatat ${rupiah(expected)})`
   } else if (amount === null) note = `Jumlah di bukti transfer tidak terbaca (dicatat ${rupiah(expected)})`
   else {
     status = 'match'
@@ -171,6 +224,108 @@ export function parseProofRequest(body: unknown): { orgId: string; proofPath: st
     throw new ProofRequestError('Foto bukti tidak valid.')
   }
   return { orgId, proofPath }
+}
+
+// ---------- one check: which payments it may write, and writing them ----------
+
+/** a payment that carries the photo, as read before the check */
+export interface SharedPayment {
+  id: string
+  amount: number
+  paid_at: string
+  proof_status: string | null
+  proof_note: string | null
+}
+
+/**
+ * The rows a check may write. 'match' stays as it is. A caller who is not owner/admin only gets the first verdict of a
+ * 'pending' row: asking again must not turn 'mismatch' or 'unreadable' into something else.
+ */
+export function writableRows<T extends Pick<SharedPayment, 'proof_status'>>(payments: readonly T[], isAdmin: boolean): T[] {
+  return payments.filter((p) => (isAdmin ? p.proof_status !== 'match' : p.proof_status === null || p.proof_status === 'pending'))
+}
+
+/** the part of the database client's update builder that is used here */
+export interface ProofUpdate extends PromiseLike<{ error: { code?: string; message: string } | null }> {
+  eq(column: string, value: string | number): ProofUpdate
+  or(filters: string): ProofUpdate
+}
+
+export interface ProofStore {
+  /** an update of `payments` with the project's secret key; every filter is added by checkSharedPhoto */
+  update(values: { proof_status: ProofResultStatus; proof_note: string; proof_checked_at: string }): ProofUpdate
+  /** the photo; 'missing' = storage has no such file, 'failed' = it could not be fetched this time */
+  download(): Promise<Uint8Array | 'missing' | 'failed'>
+}
+
+/** what reading the photo gave: the model's report, a reason it cannot be read, or an error to answer with */
+export type PhotoRead = { read: ProofRead } | { unreadable: string } | { failed: { status: number; error: string; message: string } }
+
+/** whether a storage download error says that the file is not there (not that storage could not be reached) */
+export function isMissingFile(error: unknown): boolean {
+  const e = (error ?? {}) as { status?: unknown; statusCode?: unknown; message?: unknown }
+  const message = String(e.message ?? '')
+  // a missing bucket is a set-up fault, not a lost photo
+  if (/bucket/i.test(message)) return false
+  return e.status === 404 || String(e.statusCode) === '404' || /object not found/i.test(message)
+}
+
+export const PHOTO_MISSING_NOTE = 'Foto tidak ditemukan, pemilik perlu memeriksa.'
+
+/**
+ * One check of the payments that share a photo (at least one). Only the rows read here are written, each only while its
+ * amount is still the one that was compared: a payment added or changed while the photo was read is not confirmed
+ * unchecked. When no row may be written the photo is not read at all (nothing to pay for).
+ */
+export async function checkSharedPhoto(input: {
+  orgId: string
+  proofPath: string
+  payments: readonly SharedPayment[]
+  isAdmin: boolean
+  store: ProofStore
+  readPhoto: (bytes: Uint8Array, mediaType: 'image/jpeg' | 'image/png' | 'image/webp') => Promise<PhotoRead>
+}): Promise<{ status: number; body: unknown }> {
+  const { orgId, proofPath, payments, isAdmin, store } = input
+  const total = payments.reduce((sum, p) => sum + Number(p.amount), 0)
+  const answer = (status: string, note: string, read: ProofRead | null = null) => ({ status: 200, body: { status, note, expected_total: total, read } })
+  const fail = (status: number, error: string, message: string) => ({ status, body: { error, message } })
+
+  const writable = writableRows(payments, isAdmin)
+  if (writable.length === 0) {
+    const standing = (['mismatch', 'unreadable', 'match'] as const).find((s) => payments.some((p) => p.proof_status === s)) ?? 'unreadable'
+    return answer(standing, payments.find((p) => p.proof_status === standing)?.proof_note ?? '')
+  }
+
+  const finish = async (status: ProofResultStatus, note: string, read: ProofRead | null = null) => {
+    const values = { proof_status: status, proof_note: note, proof_checked_at: new Date().toISOString() }
+    for (const row of writable) {
+      // the status is filtered too: an owner may have marked the row while the photo was read
+      const { error } = await store
+        .update(values)
+        .eq('org_id', orgId)
+        .eq('proof_path', proofPath)
+        .eq('id', row.id)
+        .eq('amount', row.amount)
+        .or(isAdmin ? 'proof_status.is.null,proof_status.neq.match' : 'proof_status.is.null,proof_status.eq.pending')
+      if (error) {
+        console.error('check-proof save', error.code ?? '', error.message)
+        return fail(502, 'upstream', 'Hasil cek tidak dapat disimpan. Coba lagi.')
+      }
+    }
+    return answer(status, note, read)
+  }
+
+  const file = await store.download()
+  if (file === 'failed') return fail(502, 'upstream', 'Foto bukti tidak dapat diambil. Coba lagi.')
+  if (file === 'missing') return finish('unreadable', PHOTO_MISSING_NOTE)
+  const mediaType = imageType(file)
+  if (!mediaType) return finish('unreadable', 'Berkas bukti bukan foto yang dapat dibaca, periksa sendiri.')
+
+  const result = await input.readPhoto(file, mediaType)
+  if ('failed' in result) return fail(result.failed.status, result.failed.error, result.failed.message)
+  if ('unreadable' in result) return finish('unreadable', result.unreadable)
+  const decision = decideProof(result.read, payments)
+  return finish(decision.status, decision.note, result.read)
 }
 
 /** the image type by its first bytes (the file name and the stored content type are the uploader's claim) */

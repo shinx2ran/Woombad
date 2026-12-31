@@ -1,6 +1,7 @@
 -- Catat stage 2 (SPEC 7.36): the chat history (intake_messages: who reads and adds, nobody changes or deletes, the
 -- 60-day purge) and the proof photo of a payment (the insert trigger, the update guard, the restrictive policy that makes
--- an input-only member attach one) plus the restrictive storage policies. All data is invented.
+-- an input-only member attach one) plus the restrictive storage policies. Server clock for created_at, the payload size,
+-- a result that goes with its amount, and proof photos only owners/admins replace or delete. All data is invented.
 \set ON_ERROR_STOP on
 select set_config('zz.suite', '36-catat-bukti', false);
 select zz.reset_data();
@@ -67,8 +68,8 @@ begin
   perform zz.ok('structure', 'authenticated: select and insert, not update or delete',
     has_table_privilege('authenticated', 'public.intake_messages', 'SELECT') and has_table_privilege('authenticated', 'public.intake_messages', 'INSERT')
     and not has_table_privilege('authenticated', 'public.intake_messages', 'UPDATE,DELETE'));
-  perform zz.eq('structure', 'no trigger on intake_messages: the chat text is not copied into the history', '0',
-    (select count(*)::text from pg_trigger where tgrelid = 'public.intake_messages'::regclass and not tgisinternal));
+  perform zz.eq('structure', 'the only trigger on intake_messages stamps the time: the chat text is not copied into the history', 'intake_messages_stamp',
+    (select string_agg(tgname, ',') from pg_trigger where tgrelid = 'public.intake_messages'::regclass and not tgisinternal));
   perform zz.ok('structure', 'the chat is not part of the database backup',
     position('intake_messages' in pg_get_functiondef('public.export_backup()'::regprocedure)) = 0);
   perform zz.ok('structure', 'purge: security definer, not executable by anon or authenticated',
@@ -78,7 +79,7 @@ begin
   perform zz.eq('structure', 'payments proof columns', 'proof_checked_at:timestamp with time zone,proof_note:text,proof_path:text,proof_status:text',
     (select string_agg(attname || ':' || format_type(atttypid, atttypmod), ',' order by attname)
        from pg_attribute where attrelid = 'public.payments'::regclass and attname like 'proof%' and not attisdropped and not attnotnull));
-  perform zz.eq('structure', 'the restrictive storage policies', 'storage_input_only_delete:DELETE,storage_input_only_update:UPDATE',
+  perform zz.eq('structure', 'the restrictive storage policies', 'storage_bukti_delete:DELETE,storage_bukti_update:UPDATE,storage_input_only_delete:DELETE,storage_input_only_update:UPDATE',
     (select string_agg(policyname || ':' || cmd, ',' order by policyname) from pg_policies where schemaname = 'storage' and permissive = 'RESTRICTIVE'));
 end $$;
 
@@ -137,6 +138,27 @@ begin
     perform zz.chk('chat-delete', who || ' cannot delete a message', '^err:42501', zz.att(zz.id(who), 'delete from public.intake_messages'));
   end loop;
   perform zz.eq('chat', 'nothing of the chat is in audit_log', '0', (select count(*)::text from public.audit_log where table_name = 'intake_messages'));
+end $$;
+
+-- intake_messages: the server's clock and the size of the payload
+do $$
+declare
+  org uuid := zz.id('org');
+  dated text := 'insert into public.intake_messages (org_id, role, content, created_at) values (%L, ''user'', ''x'', %L) returning (created_at = now())';
+  sized text := 'insert into public.intake_messages (org_id, role, content, payload) values (%L, ''assistant'', ''x'', jsonb_build_object(''a'', repeat(''b'', %s)))';
+  who text;
+begin
+  foreach who in array array['owner', 'staff', 'bibi'] loop
+    perform zz.eq('chat-time', who || ' cannot date a message ahead, past the purge', 'val:true', zz.val(zz.id(who), format(dated, org, '2126-01-01')));
+    perform zz.eq('chat-time', who || ' cannot date a message back into the purge', 'val:true', zz.val(zz.id(who), format(dated, org, '2000-01-01')));
+  end loop;
+  -- {"a": "…"} is 9 bytes around the text
+  perform zz.eq('chat-payload', '20000 bytes pass', 'ok:1', zz.att(zz.id('bibi'), format(sized, org, 19991)));
+  perform zz.chk('chat-payload', '20001 bytes are refused', '^err:23514', zz.att(zz.id('bibi'), format(sized, org, 19992)));
+  perform zz.chk('chat-payload', 'bytes, not characters', '^err:23514', zz.att(zz.id('bibi'), format(
+    'insert into public.intake_messages (org_id, role, content, payload) values (%L, ''assistant'', ''x'', to_jsonb(repeat(''é'', 10000)))', org)));
+  perform zz.eq('chat-payload', 'no payload passes', 'ok:1', zz.att(zz.id('bibi'), format(
+    'insert into public.intake_messages (org_id, role, content, payload) values (%L, ''user'', ''x'', null)', org)));
 end $$;
 
 -- the 60-day purge
@@ -250,6 +272,91 @@ begin
   end loop;
 end $$;
 
+-- payments: created_at is the server's for a member who is not owner/admin
+do $$
+declare
+  org uuid := zz.id('org');
+  dated text := 'insert into public.payments (org_id, property_id, lease_id, amount, paid_at, kind, proof_path, created_at) values (%L, %L, %L, 1000, current_date, ''deposit'', %L, %L) returning %s';
+  photo text := zz.id('org') || '/bukti/hilang.jpg';
+  who text;
+begin
+  foreach who in array array['staff', 'bibi'] loop
+    perform zz.eq('proof-time', who || ' cannot date a payment ahead', 'val:true', zz.val(zz.id(who),
+      format(dated, org, zz.id('prop'), zz.id('lease'), photo, '2126-01-01', '(created_at = now())')));
+    perform zz.eq('proof-time', who || ' cannot date a payment back', 'val:true', zz.val(zz.id(who),
+      format(dated, org, zz.id('prop'), zz.id('lease'), photo, '2000-01-01', '(created_at = now())')));
+  end loop;
+  foreach who in array array['owner', 'admin'] loop
+    perform zz.eq('proof-time', who || ' keeps the date of an imported payment', 'val:2024', zz.val(zz.id(who),
+      format(dated, org, zz.id('prop'), zz.id('lease'), photo, '2024-03-10', 'extract(year from created_at)::text')));
+  end loop;
+  perform zz.eq('proof-time', 'the operator too', 'val:2024', zz.su(
+    format(dated, org, zz.id('prop'), zz.id('lease'), photo, '2024-03-10', 'extract(year from created_at)::text')));
+end $$;
+
+-- payments: a result belongs to the amount it was compared with
+do $$
+declare
+  org uuid := zz.id('org');
+  checked text := 'update public.payments set proof_status = %L, proof_note = ''beda'', proof_checked_at = now() where id = %L returning 1';
+  upd text := 'update public.payments set %s where id = %L returning proof_status || '':'' || coalesce(proof_note, ''-'') || '':'' || (proof_checked_at is null)';
+  who text;
+  state text;
+begin
+  foreach state in array array['match', 'mismatch', 'unreadable'] loop
+    perform zz.su(format(checked, state, zz.id('pay_proof')), true);
+    foreach who in array array['owner', 'admin'] loop
+      perform zz.eq('proof-amount', who || ' changes the amount of a ' || state || ' payment: pending again', 'val:pending:-:true',
+        zz.val(zz.id(who), format(upd, 'amount = amount + 5000', zz.id('pay_proof'))));
+    end loop;
+    perform zz.eq('proof-amount', 'the operator changes the amount of a ' || state || ' payment: pending again', 'val:pending:-:true',
+      zz.su(format(upd, 'amount = amount + 5000', zz.id('pay_proof'))));
+    perform zz.eq('proof-amount', 'other edits leave a ' || state || ' result', 'val:' || state || ':beda:false',
+      zz.val(zz.id('owner'), format(upd, 'notes = ''y'', amount = amount', zz.id('pay_proof'))));
+  end loop;
+  perform zz.su(format(checked, 'mismatch', zz.id('pay_proof')), true);
+  perform zz.eq('proof-amount', 'the owner corrects the amount and marks it checked in one go', 'val:match:beda:false',
+    zz.val(zz.id('owner'), format(upd, 'amount = amount + 5000, proof_status = ''match''', zz.id('pay_proof'))));
+  perform zz.su(format('update public.payments set proof_path = null, proof_status = null where id = %L returning 1', zz.id('pay_plain')), true);
+  perform zz.eq('proof-amount', 'a payment without a photo gets no status', 'val:-', zz.val(zz.id('owner'), format(
+    'update public.payments set amount = amount + 1 where id = %L returning coalesce(proof_status, ''-'')', zz.id('pay_plain'))));
+  -- row-level security keeps staff from updating; past it, the change of amount still resets
+  perform set_config('request.jwt.claim.sub', zz.id('staff')::text, true);
+  perform zz.eq('proof-amount', 'trigger alone: a member''s new amount is pending', 'val:pending:-:true',
+    zz.su(format(upd, 'amount = amount + 1', zz.id('pay_proof'))));
+  perform set_config('request.jwt.claim.sub', '', true);
+end $$;
+
+-- storage: proof photos are replaced or deleted by owners/admins only
+do $$
+declare
+  org uuid := zz.id('org');
+  proof text := zz.id('org') || '/bukti/tetap.jpg';
+  nota text := zz.id('org') || '/nota.jpg';
+  repl text := 'update storage.objects set owner = %L where bucket_id = %L and name = %L';
+  del text := 'delete from storage.objects where bucket_id = %L and name = %L';
+  mv text := 'update storage.objects set name = %L where bucket_id = ''receipts'' and name = %L';
+  who text;
+begin
+  delete from storage.objects;
+  insert into storage.objects (bucket_id, name) values ('receipts', proof), ('receipts', nota), ('ktp', proof);
+  perform zz.eq('storage-bukti', 'staff uploads a proof', 'ok:1', zz.att(zz.id('staff'), format(
+    'insert into storage.objects (bucket_id, name) values (''receipts'', %L)', org || '/bukti/staff.jpg')));
+  perform zz.eq('storage-bukti', 'staff cannot replace one', 'ok:0', zz.att(zz.id('staff'), format(repl, zz.id('staff'), 'receipts', proof)));
+  perform zz.eq('storage-bukti', 'staff cannot delete one', 'ok:0', zz.att(zz.id('staff'), format(del, 'receipts', proof)));
+  perform zz.eq('storage-bukti', 'staff cannot move one out', 'ok:0', zz.att(zz.id('staff'), format(mv, org || '/pindah.jpg', proof)));
+  perform zz.chk('storage-bukti', 'staff cannot move another file in', '^err:42501', zz.att(zz.id('staff'), format(mv, org || '/bukti/palsu.jpg', nota)));
+  perform zz.eq('storage-bukti', 'staff still replaces other receipts', 'ok:1', zz.att(zz.id('staff'), format(repl, zz.id('staff'), 'receipts', nota)));
+  perform zz.eq('storage-bukti', 'staff still deletes other receipts', 'ok:1', zz.att(zz.id('staff'), format(del, 'receipts', nota)));
+  perform zz.eq('storage-bukti', 'another bucket is as before', 'ok:1', zz.att(zz.id('staff'), format(del, 'ktp', proof)));
+  foreach who in array array['owner', 'admin'] loop
+    perform zz.eq('storage-bukti', who || ' replaces a proof', 'ok:1', zz.att(zz.id(who), format(repl, zz.id(who), 'receipts', proof)));
+    perform zz.eq('storage-bukti', who || ' deletes a proof', 'ok:1', zz.att(zz.id(who), format(del, 'receipts', proof)));
+  end loop;
+  perform zz.eq('storage-bukti', 'the owner of another organisation does not', 'ok:0', zz.att(zz.id('o2owner'), format(del, 'receipts', proof)));
+  delete from storage.objects;
+end $$;
+
 -- storage: an input-only member uploads, and neither replaces nor deletes
 do $$
 declare
@@ -265,14 +372,15 @@ begin
     perform zz.eq('storage', 'bibi cannot replace it (' || bucket || ')', 'ok:0', zz.att(b, format('update storage.objects set owner = %L where bucket_id = %L', b, bucket)));
     perform zz.eq('storage', 'bibi cannot delete it (' || bucket || ')', 'ok:0', zz.att(b, format('delete from storage.objects where bucket_id = %L', bucket)));
   end loop;
-  insert into storage.objects (bucket_id, name) values ('logos', org || '/logo.png'), ('receipts', zz.id('org2') || '/bukti/dua.jpg');
+  insert into storage.objects (bucket_id, name) values ('logos', org || '/logo.png'), ('receipts', zz.id('org2') || '/dua.jpg');
   perform zz.eq('storage', 'bibi cannot delete a logo', 'ok:0', zz.att(b, 'delete from storage.objects where bucket_id = ''logos'''));
   perform zz.eq('storage', 'bibi (normal staff there) still replaces in the second organisation', 'ok:1',
-    zz.att(b, format('update storage.objects set owner = %L where name = %L', b, zz.id('org2') || '/bukti/dua.jpg')));
+    zz.att(b, format('update storage.objects set owner = %L where name = %L', b, zz.id('org2') || '/dua.jpg')));
   perform zz.chk('storage', 'but cannot move a file from there into this organisation', '^err:42501',
-    zz.att(b, format('update storage.objects set name = %L where name = %L', org || '/bukti/pindah.jpg', zz.id('org2') || '/bukti/dua.jpg')));
-  perform zz.eq('storage', 'bibi deletes in the second organisation', 'ok:1', zz.att(b, format('delete from storage.objects where name = %L', zz.id('org2') || '/bukti/dua.jpg')));
-  foreach who in array array['staff', 'admin', 'owner'] loop
+    zz.att(b, format('update storage.objects set name = %L where name = %L', org || '/bukti/pindah.jpg', zz.id('org2') || '/dua.jpg')));
+  perform zz.eq('storage', 'bibi deletes in the second organisation', 'ok:1', zz.att(b, format('delete from storage.objects where name = %L', zz.id('org2') || '/dua.jpg')));
+  -- proof photos: owners/admins only (above for the others)
+  foreach who in array array['admin', 'owner'] loop
     perform zz.eq('storage', who || ' replaces as before', 'ok:1', zz.att(zz.id(who), format('update storage.objects set owner = %L where bucket_id = ''receipts'' and name = %L', zz.id(who), org || '/bukti/bibi.jpg')));
     perform zz.eq('storage', who || ' deletes as before', 'ok:1', zz.att(zz.id(who), format('delete from storage.objects where bucket_id = ''receipts'' and name = %L', org || '/bukti/bibi.jpg')));
   end loop;

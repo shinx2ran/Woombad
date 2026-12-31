@@ -90,6 +90,23 @@ describe('a chat message without a connection', () => {
     ])
   })
 
+  it('that the server says it has already counts as delivered, without reading it back', async () => {
+    const { rawRepo, repo, server, outbox, sync, ctl } = await makeDevice()
+    setOnline(false)
+    const there = message('sudah sampai')
+    await rawRepo.insert('intake_messages', there)
+    await repo.insert('payments', payment('I1', 100_000))
+    // the answer of an earlier send was lost, and this account cannot read the row
+    await server.insert('intake_messages', there)
+    ctl.errors.push({ key: 'get:intake_messages', error: new Error('permission denied for table intake_messages') })
+    setOnline(true)
+
+    expect(await sync.run()).toMatchObject({ outcome: 'done', sent: 2 })
+    expect(await outbox.entries()).toEqual([])
+    expect(await server.list('payments')).toHaveLength(1)
+    expect(contents(await server.list('intake_messages'))).toEqual(['sudah sampai'])
+  })
+
   it('that the server refuses never holds up the payment behind it, and leaves the queue after three tries', async () => {
     const { rawRepo, repo, server, outbox, sync, ctl } = await makeDevice()
     setOnline(false)

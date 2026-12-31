@@ -18,9 +18,15 @@ export interface IntakeCheckIn {
   period_type: 'daily' | 'weekly' | 'monthly' | null
   quantity: number | null
   rent_total: number | null
+  /** what was received of the rent: null = as the rent (paid), 0 = nothing (or how much is not clear), else that part */
+  paid_amount: number | null
   deposit: number | null
+  /** set when the deposit is agreed but not (clearly) received */
+  deposit_unpaid?: true
   method: IntakeMethod | null
   extras: IntakeExtra[]
+  /** doubts about the money, shown on the card and in the form */
+  warnings?: string[]
 }
 export interface IntakeCheckOut {
   kind: 'checkout'
@@ -289,7 +295,7 @@ function take(state: { text: string }, pattern: string): number | null {
   return value
 }
 
-const DEPOSIT_WORD = '(?:deposito|deposit|depo|jaminan)(?![a-z])'
+const DEPOSIT_WORD = '(?:deposito|deposit|depo|jaminan)(?:\\s?(?:nya|nye|ny)(?![a-z]))?(?![a-z])'
 
 const EXTRA_KINDS: ReadonlyArray<readonly [string, string]> = [
   ['extra bed', '(?:ekstra|extra|exstra|ekstrak)\\s*(?:bed|bad|bet|kasur)'],
@@ -302,6 +308,505 @@ function readMethod(t: string): IntakeMethod | null {
   const cash = /\b(?:cash|cas|tunai|kontan)\b/.test(t)
   const transfer = /\b(?:transfer|trf|tfr|tf|qris)\b/.test(t)
   return cash === transfer ? null : cash ? 'cash' : 'transfer'
+}
+
+const rupiah = (n: number) => `Rp ${String(n).replace(/\B(?=(\d{3})+$)/g, '.')}`
+
+// ---------- the money of a check-in ----------
+//
+// The rule (SPEC 7.36): a form is never pre-filled with a figure the message does not clearly state, and nothing the
+// message calls partly paid or unpaid is pre-filled as paid. In doubt a figure is left out and a warning says why.
+
+const NEG = '(?:tidak|tdk|gak|ga|gk|nggak|ngga|enggak|engga)'
+const NOT_YET = '(?:belum|blm|belom|blom|blum)'
+const DONE = '(?:sudah|udah|udh|sdh|dah)'
+/** digits of a sum right after */
+const AMOUNT_NEXT = '\\s*(?:(?:sebesar|sejumlah|sudah|udah|udh|sdh|=|:)\\s*)*(?:rp\\.?\\s*)?\\d'
+const amountNext = (rest: string) => new RegExp(`^${AMOUNT_NEXT}`).test(rest)
+
+// 'tanpa deposit', 'deposit tidak ada': there is none, and no number around it is one
+const NO_DEPOSIT_RE = new RegExp(
+  `\\b(?:tanpa|no|${NEG}\\s+(?:pakai|pake|ada))\\s+(?:uang\\s+)?${DEPOSIT_WORD}|\\b${DEPOSIT_WORD}\\s*[:=]?\\s*${NEG}\\s+(?:ada|pakai|pake)(?![a-z])`,
+  'g',
+)
+// 'deposit belum (dibayar)', 'belum bayar deposit', 'deposit menyusul': agreed or not, it has not been received
+const DEPOSIT_UNPAID_RES = [
+  new RegExp(
+    `\\b${DEPOSIT_WORD}\\s*(?:masih\\s+)?(?:${NOT_YET}|nanti|besok|bsk|menyusul|nyusul)(?:\\s+(?:ada|di(?:bayar|byr|kasih|beri|terima)(?:kan|in)?|(?:bayar|byr|kasih)(?!${AMOUNT_NEXT})))?(?![a-z])`,
+    'g',
+  ),
+  new RegExp(`\\b(?:(?:${NOT_YET}|${NEG})\\s+(?:ada\\s+|(?:di)?(?:bayar|byr|kasih|beri|terima)(?:kan|in)?\\s+)|${NOT_YET}\\s+)(?:uang\\s+)?${DEPOSIT_WORD}`, 'g'),
+]
+// 'deposit 200rb belum (dibayar)': the sum is the deposit, and the 'belum' is about it, not about the rent
+const DEPOSIT_SUM_UNPAID_RE = new RegExp(
+  `(\\b${DEPOSIT_WORD}\\s*[:=]?\\s*(?:rp\\.?\\s*)?\\d[\\d.,]*\\s*(?:rb|ribu|k|jt|juta)?)\\s+(?:masih\\s+)?${NOT_YET}(?:\\s+(?:di)?(?:bayar|byr|kasih|terima)(?:kan|in)?)?(?![a-z])(?!\\s+(?:lunas|termasuk|${DEPOSIT_WORD}))`,
+  'g',
+)
+const DEPOSIT_RECEIVED_RE = new RegExp(`\\b${DEPOSIT_WORD}[^\\n;.,]{0,20}?\\b(?:${DONE}|(?<!(?:belum|blm) )lunas)(?![a-z])`)
+/** 'deposit kurang 100', 'dp deposit 100': part of a deposit, so the figure is not the deposit */
+const DEPOSIT_PART_RE = new RegExp(`(?:\\b${DEPOSIT_WORD}\\s*(?:masih\\s+)?(?:kurang|sisa|dp)|\\bdp\\s+(?:uang\\s+)?${DEPOSIT_WORD})\\s*[:=]?\\s*(?:rp\\.?\\s*)?$`)
+
+const INCLUDES = '(?:termasuk|trmsk|tmsk|include[sd]?|incl|inklusif|inclusive)'
+const INCLUSIVE_RE = new RegExp(
+  `(?<![a-z])(?:${DONE}\\s+(?:${INCLUDES}|sama|dengan|dg|dgn|plus)|${INCLUDES})(?![a-z])\\s*\\.?\\s*(?:uang\\s+)?(?=${DEPOSIT_WORD})` +
+    `|\\b${DEPOSIT_WORD}(?:\\s*(?:rp\\.?\\s*)?\\d[\\d.,]*\\s*(?:rb|ribu|k|jt|juta)?)?\\s+${DONE}\\s+${INCLUDES}(?![a-z])(?!\\s+(?:extra|ekstra|parkir|laundry|listrik|air|kasur|wifi))`,
+)
+/** 'sama deposit' alone can mean 'together with' or 'included' */
+const MAYBE_INCLUSIVE_RE = new RegExp(`(?<![a-z])(?:sama|dengan|dg|dgn)\\s+(?:uang\\s+)?${DEPOSIT_WORD}`)
+
+const UNPAID_WORDS =
+  `\\b(?:${NOT_YET}|${NEG})\\s+(?:(?:di)?bayar(?:kan|in)?|(?:di)?byr)(?:nya)?(?![a-z])` +
+  `|\\b(?:(?:di)?bayar|byr)(?:\\s?nya)?\\s+(?:nanti|besok|bsk|belakangan|menyusul|nyusul)(?![a-z])` +
+  `|\\b(?:(?:nanti|besok|bsk)(?:\\s+baru)?|mau|akan)\\s+(?:di)?(?:bayar|byr)(?:nya)?(?![a-z])`
+/** 'bayar 450rb besok' at the end of a line */
+const PAY_LATER = '(?:rb|ribu|k|jt|juta|\\d{3})\\s+(?:nanti|besok|bsk)(?=\\s*(?:[.,!\\n]|$))'
+const UNPAID_RE = new RegExp(`${UNPAID_WORDS}|${PAY_LATER}|\\b(?:hutang|utang|ngutang|ngebon)(?![a-z])`)
+const PARTIAL_RE = new RegExp(
+  `\\b(?:${NOT_YET}|${NEG})\\s+(?:lunas|penuh|semua(?:nya)?|full)\\b` +
+    // the rest comes later
+    `|\\b(?:kurangnya|(?:kurang|sisa)\\s+(?:nanti|besok|bsk|menyusul|nyusul|belakangan))(?![a-z])` +
+    `|\\b(?:bayar|byr)\\s+dulu(?![a-z])|(?:\\d\\s*(?:rb|ribu|k|jt|juta)|\\d{3})\\s+dulu(?![a-z])` +
+    `|\\b(?:dp(?:nya)?|uang muka|panjar|tanda jadi|cicil(?:an)?|nyicil|sebagian|separuh)(?![a-z])` +
+    `|(?<!(?:jt|juta) )\\bsetengah\\b(?!\\s*(?:juta|jt|hari))` +
+    `|\\b(?:kurang|sisa)(?:nya)?\\s*(?:(?:bayar|byr|lagi|uang)\\s*)?[:=]?\\s*(?:rp\\.?\\s*)?(?!0(?![.,]?\\d))\\d+(?!\\d*\\s*(?:hari|hr|malam|mlm|minggu|mgg|bulan|bln|jam|orang|org)(?![a-z]))` +
+    // 'sewa belum', 'uangnya belum', and a 'belum' that ends the sentence
+    `|\\b(?:sewa|uang|duit)(?:nya)?\\s+(?:masih\\s+)?${NOT_YET}(?![a-z])(?!\\s+(?:termasuk|trmsk|sama))|\\b${NOT_YET}(?=\\s*(?:[.,!\\n]|$))` +
+    `|\\bmasih\\s+kurang\\b(?!\\s+lebih)|\\bkurang\\s+(?:bayar|byr)\\b|\\bkekurangan|\\bsisanya\\b` +
+    `|(?<!(?:tamu|orang) )\\bbaru\\s+(?:di)?(?:bayar|byr)(?![a-z])` +
+    `|(?:\\d\\s*(?:rb|ribu|k|jt|juta)|\\d{3}),?\\s*(?:lagi\\s+)?${NOT_YET}(?![a-z])(?!\\s+(?:termasuk|trmsk|sama|ada|deposit|jaminan))`,
+)
+const PAID_OFF_RE = new RegExp(`(?<!(?:${NOT_YET}|${NEG}) )\\blunas\\b`)
+
+type MoneyRole = 'approx' | 'change' | 'either' | 'part' | 'deposit' | 'unpaid' | 'short' | 'dp' | 'total' | 'price' | 'paid'
+/** the words that say what a sum is; earlier in the list wins when several stand together ('bayar dp', 'bayar sewa') */
+const ROLE_WORDS: ReadonlyArray<readonly [MoneyRole, string]> = [
+  ['approx', 'kurang\\s+lebih|sekitar|kira[\\s-]*kira'],
+  ['change', '\\b(?:kembalian(?:nya)?|susuk)(?![a-z])'],
+  ['deposit', `\\b${DEPOSIT_WORD}`],
+  ['unpaid', UNPAID_WORDS],
+  ['short', '\\b(?:kurang(?:nya)?|kekurangan(?:nya)?|sisa(?:nya)?|hutang|utang)(?![a-z])'],
+  ['dp', '\\b(?:dp(?:nya)?|uang muka|panjar|tanda jadi|cicil(?:an)?|nyicil)(?![a-z])'],
+  ['total', '\\b(?:total(?:nya|nye|ny)?|jumlah(?:nya)?)(?![a-z])'],
+  ['price', '\\b(?:sewa(?:nya)?|harga(?:nya)?|tarif(?:nya)?|(?:kamar|kmr)(?:nya|nye|ny))(?![a-z])'],
+  ['paid', '\\b(?:bayar(?:nya|an)?|byr|dibayar|membayar|dibyr|(?:di)?terima)(?![a-z])'],
+]
+
+const LENGTH_WORD = 'malam|mlm|hari|hr|minggu|mgg|bulan|bln'
+/**
+ * One sum as written: an optional multiplier ('3 x 150rb'), the number and unit, an optional trailing multiplier
+ * ('150rb x 3') and what it is for ('/malam', 'per hari', 'semalam'). Captures (times, number, unit, times, per, se).
+ */
+const FIGURE =
+  '(?<![a-z\\d.,])(?:(\\d{1,3})\\s*(?:x|×|kali)\\s*@?\\s*)?(?:rp\\.?\\s*)?(\\d+(?:[.,]\\d+)*)\\s*(rb|ribu|k|jt|juta)?(?![a-z0-9])' +
+  `(?:\\s*[x×]\\s*(\\d{1,3})(?![a-z0-9.,])(?!\\s*(?:${LENGTH_WORD})(?![a-z])))?` +
+  `(?:\\s*(?:\\/|per(?![a-z]))\\s*(${LENGTH_WORD})(?![a-z])|\\s*(semalam|sehari|seminggu|sebulan)(?![a-z]))?`
+
+const periodOfWord = (w: string): NonNullable<IntakeCheckIn['period_type']> =>
+  /minggu|mgg/.test(w) ? 'weekly' : /bulan|bln/.test(w) ? 'monthly' : 'daily'
+type Per = NonNullable<IntakeCheckIn['period_type']> | 'unit' | null
+
+interface Figure {
+  value: number
+  role: MoneyRole | null
+  /** stated per night / week / month ('unit': per the stay's own unit) */
+  per: Per
+  /** 'semalam 150rb', '150rb semalam': per night only beside a written number of nights */
+  se: Per
+  /** 'tf 500rb', '500rb cash': money handed over */
+  viaMethod: boolean
+  times: number | null
+  start: number
+  end: number
+}
+
+interface MoneyScan {
+  text: string
+  extras: IntakeExtra[]
+  figures: Figure[]
+  noDeposit: boolean
+  depositUnpaid: boolean
+  depositReceived: boolean
+  /** where 'sudah termasuk deposit' stands, else null */
+  inclusiveAt: number | null
+  maybeInclusiveAt: number | null
+  unpaid: boolean
+  partial: boolean
+  paidOff: boolean
+  /** a sum that cannot be told apart, e.g. '1jt 200' */
+  garbled: boolean
+}
+
+function roleBefore(segment: string): MoneyRole | null {
+  const found = ROLE_WORDS.flatMap(([role, words], rank) => [...segment.matchAll(new RegExp(words, 'g'))].map((m) => ({ role, rank, start: m.index, end: m.index + m[0].length })))
+  if (found.length === 0) return null
+  found.sort((a, b) => a.start - b.start || a.end - b.end)
+  let best = found[found.length - 1]
+  let start = best.start
+  for (let i = found.length - 2; i >= 0; i--) {
+    const before = found[i]
+    if (before.end < start && !/^[\s:=]*(?:nya)?[\s:=]*$/.test(segment.slice(before.end, start))) break
+    start = Math.min(start, before.start)
+    if (before.rank < best.rank) best = before
+  }
+  return best.role
+}
+
+/** every sum of the message with what the words around it make of it; the extras are taken out first */
+function scanMoney(message: string): MoneyScan {
+  let text = message
+  const noDeposit = new RegExp(NO_DEPOSIT_RE.source).test(text)
+  text = text.replace(NO_DEPOSIT_RE, ' ; ')
+  let depositUnpaid = false
+  text = text.replace(DEPOSIT_SUM_UNPAID_RE, (_, sum: string) => {
+    depositUnpaid = true
+    return `${sum} ; `
+  })
+  for (const re of DEPOSIT_UNPAID_RES) {
+    text = text.replace(re, (whole: string, ...args: unknown[]) => {
+      depositUnpaid = true
+      const all = args[args.length - 1] as string
+      const offset = args[args.length - 2] as number
+      // 'deposit belum dibayar 200rb': the sum after it is still the deposit
+      return amountNext(all.slice(offset + whole.length)) ? ' deposit ' : ' ; '
+    })
+  }
+  const depositReceived = !depositUnpaid && DEPOSIT_RECEIVED_RE.test(text)
+
+  const state = { text }
+  const extras: IntakeExtra[] = []
+  for (const [name, words] of EXTRA_KINDS) {
+    const amount = take(state, `(?:\\+\\s*)?\\b${words}(?![a-z])\\s*(?:nya)?(?:\\s*\\d{1,2}\\s*(?:x|=|:))?\\s*[=:+]?\\s*\\(?\\s*${MONEY}\\s*\\)?`)
+    if (amount !== null) extras.push({ name, amount })
+  }
+
+  // '1jt 200rb' is one sum; '1jt 200' and '1jt setengah' are left for the person
+  let garbled = false
+  text = state.text
+    .replace(
+      /(?<![a-z\d.,])(\d{1,3})\s*(?:jt|juta)\s*(\d{1,3})\s*(?:rb|ribu|k)(?![a-z0-9])(?!\s*(?:(?:untuk|buat)\s+)?(?:deposito|deposit|depo|jaminan))/g,
+      (_, millions: string, thousands: string) => `${Number(millions) * 1_000 + Number(thousands)}.000`.replace(/^(\d+)(\d{3})\./, '$1.$2.'),
+    )
+    .replace(/(?<![a-z\d.,])\d+\s*(?:jt|juta)\s+(?:\d{3}(?![a-z0-9.,])|setengah(?![a-z]))/g, () => {
+      garbled = true
+      return ' ; '
+    })
+
+  let inclusiveAt: number | null = null
+  const inclusive = INCLUSIVE_RE.exec(text)
+  if (inclusive) {
+    const before = text.slice(0, inclusive.index)
+    const negated = new RegExp(`\\b(?:(${NOT_YET})|${NEG}|di\\s*luar)\\s*$`).exec(before)
+    if (!negated) inclusiveAt = inclusive.index
+    // 'belum termasuk deposit': the deposit is on top, and nothing says it was handed over
+    else if (negated[1]) depositUnpaid = true
+  }
+  const maybe = inclusive ? null : MAYBE_INCLUSIVE_RE.exec(text)
+
+  const figures: Figure[] = []
+  let last = 0
+  for (const m of text.matchAll(new RegExp(FIGURE, 'g'))) {
+    const [whole, timesBefore, num, unit, timesAfter, perWord, seWord] = m
+    const start = m.index
+    let end = start + whole.length
+    const value = toRupiah(num, unit)
+    if (value === null) continue
+    // the words since the sum before, without lengths of stay
+    const segment = text
+      .slice(last, start)
+      .replace(new RegExp(`(\\d{1,3})\\s*(?:${LENGTH_WORD})(?![a-z])(?!\\s*[x×@])`, 'g'), ' ')
+      .split(';')
+      .pop()!
+      .slice(-40)
+    const rest = text.slice(end)
+    const bare = !unit && !/[.,]\d{3}$/.test(num)
+    if (!unit && /^\s*(?:%|persen)/.test(rest)) continue
+    if (bare && !perWord) {
+      // a number that is a length, a head count, a room, a time or a part of a date is no sum
+      if (num.length <= 2 && /^\s*(?:kamar|kmr|unit)(?![a-z])/.test(rest)) continue
+      if (/\b(?:jam|pukul|lantai|lt|umur|hp|wa|nik|ktp|plat)\.?\s*$/.test(segment)) continue
+      if (/^\s*(?:malam|mlm|minggu|mgg|bulan|bln|org|orang)(?![a-z])/.test(rest)) continue
+      if (/^\s*(?:hari|hr)(?![a-z])/.test(rest) && (num.length <= 2 || !/^\s*(?:hari|hr)\s+ini(?![a-z])/.test(rest))) continue
+      if (/\b(?:kamar|kmr|kamr|kmar|km|room|nomor|no|tgl|tanggal)\.?\s*$/.test(segment)) continue
+      if (/\d\s*[-/]\s*$/.test(segment) || /^\s*[-/]\s*\d/.test(rest) || new RegExp(`^\\s*${MONTH}`).test(rest)) continue
+    }
+    let role = roleBefore(segment)
+    // '200rb dari 500rb'
+    if (!role && figures.length > 0 && /\bdari\s*$/.test(segment)) role = 'total'
+    // 'sisa 0' owes nothing
+    if (value === 0 && (role === 'short' || role === 'unpaid')) continue
+    const viaMethod = /\b(?:cash|cas|tunai|kontan|transfer|trf|tfr|tf|qris|kasih)\s*[:=]?\s*$/.test(segment) || /^\s*(?:cash|cas|tunai|kontan|transfer|trf|tfr|tf|qris)(?![a-z])/.test(rest)
+    // a bare number counts only beside a word that says what it is
+    if (bare && !role && !perWord && !timesBefore && !/(?:cash|tunai|transfer|tf)\s*$/.test(segment)) continue
+    let per: Per = perWord ? periodOfWord(perWord) : null
+    let se: Per = seWord ? periodOfWord(seWord) : null
+    const perBefore = new RegExp(`(?:\\/|\\bper)\\s*(${LENGTH_WORD})\\s*[:=]?\\s*$`).exec(segment)
+    const seBefore = /(?<!(?:masuk|datang|tadi|in)\s)\b(semalam|sehari|seminggu|sebulan)\s*[:=]?\s*$/.exec(segment)
+    const nightsTimes = new RegExp(`\\d{1,3}\\s*(${LENGTH_WORD})\\s*[x×@]\\s*$`).exec(segment)
+    const timesNights = new RegExp(`^\\s*[x×]\\s*\\d{1,3}\\s*(${LENGTH_WORD})(?![a-z])`).exec(rest)
+    if (perBefore) per = periodOfWord(perBefore[1])
+    else if (nightsTimes) per = periodOfWord(nightsTimes[1])
+    else if (timesNights) per = periodOfWord(timesNights[1])
+    else if (!per && /@\s*$/.test(segment)) per = 'unit'
+    if (!per && seBefore) se = periodOfWord(seBefore[1])
+
+    // words after the sum: '200rb deposit', '450rb belum', '100rb dp'
+    const forDeposit = new RegExp(`^\\s*(?:(?:untuk|buat|utk)\\s+)?(?:uang\\s+)?${DEPOSIT_WORD}`).exec(rest)
+    const depositFollows = forDeposit !== null && !amountNext(rest.slice(forDeposit[0].length))
+    if (!role) {
+      if (depositFollows) role = 'deposit'
+      else if (new RegExp(`^\\s*(?:lagi\\s+)?${NOT_YET}(?![a-z])(?!\\s+(?:termasuk|trmsk|sama))`).test(rest)) role = 'unpaid'
+      else if (/^\s*dp(?![a-z])(?!\s*[:=]?\s*\d)/.test(rest)) role = 'dp'
+      else if (/^\s*(?:lagi\s+)?kurang(?![a-z])(?!\s*(?:lebih|[:=]?\s*\d))/.test(rest)) role = 'short'
+    } else if (role === 'paid' && /^\s*(?:nanti|besok|bsk|menyusul|nyusul)(?=\s*(?:[.,!\n]|$))/.test(rest)) role = 'unpaid'
+    else if (role === 'paid' && /^\s*dp(?![a-z])(?!\s*[:=]?\s*\d)/.test(rest)) role = 'dp'
+    else if (role === 'deposit' && new RegExp(`^\\s*${NOT_YET}(?![a-z])`).test(rest)) depositUnpaid = true
+    // 'bayar 200rb deposit': rent or deposit? Neither, then.
+    else if ((role === 'paid' || role === 'price') && depositFollows) role = 'either'
+    if (role === 'deposit' && DEPOSIT_PART_RE.test(segment)) role = 'part'
+    figures.push({ value, role, per, se, viaMethod, times: timesBefore || timesAfter ? Number(timesBefore || timesAfter) : null, start, end })
+    last = end
+  }
+
+  return {
+    text,
+    extras,
+    figures,
+    noDeposit,
+    depositUnpaid,
+    depositReceived,
+    inclusiveAt,
+    maybeInclusiveAt: maybe ? maybe.index : null,
+    unpaid: UNPAID_RE.test(text),
+    partial: PARTIAL_RE.test(text),
+    paidOff: PAID_OFF_RE.test(text),
+    garbled,
+  }
+}
+
+/** the message without the sums and their '/malam', so those are not read as the length of the stay */
+function withoutSums(scan: MoneyScan): string {
+  let out = scan.text
+  for (const f of [...scan.figures].reverse()) {
+    const keep = f.se ? (/(?:semalam|sehari|seminggu|sebulan)$/.exec(out.slice(f.start, f.end))?.[0] ?? '') : ''
+    out = `${out.slice(0, f.start)} ; ${keep} ${out.slice(f.end)}`
+  }
+  return out
+}
+
+const PARTIAL_LINE = 'Ada DP atau kekurangan bayar'
+export const UNPAID_WARNING = 'Disebut belum dibayar: tidak ada pembayaran sewa yang disimpan. Uang yang sudah diterima dicatat di halaman sewa.'
+export const PAID_UNCLEAR_WARNING = `${PARTIAL_LINE}, tetapi jumlah yang sudah diterima tidak jelas: tidak ada pembayaran sewa yang disimpan. Catat di halaman sewa sesudah check-in.`
+export const DEPOSIT_UNPAID_WARNING = 'Deposit dicatat belum diterima. Centang “Deposit sudah diterima” bila uangnya sudah ada.'
+const dpWarning = (paid: number) => `${PARTIAL_LINE}: yang dicatat diterima hanya ${rupiah(paid)}, periksa harga sewa penuh.`
+
+interface Stay {
+  period: IntakeCheckIn['period_type']
+  /** the written number of nights / weeks / months, else null */
+  quantity: number | null
+  /** what an earlier message already gave */
+  rent?: number | null
+  deposit?: number | null
+}
+
+interface Money {
+  rent: number | null
+  paid: number | null
+  deposit: number | null
+  depositUnpaid: boolean
+  warnings: string[]
+}
+
+/** what the scanned sums make of the rent, what was received of it, and the deposit */
+function settleMoney(scan: MoneyScan, stay: Stay): Money {
+  const warnings: string[] = []
+  const warn = (line: string) => void (warnings.includes(line) || warnings.push(line))
+  const extraSum = scan.extras.reduce((s, e) => s + e.amount, 0)
+  if (scan.garbled) warn('Jumlah uang ditulis tidak jelas. Isi sendiri.')
+
+  // ---- every sum for the whole stay ----
+  const broken = new Set<MoneyRole | null>()
+  const figures = scan.figures.map((f) => ({ ...f }))
+  for (const f of figures) {
+    const per = f.per ?? (f.se && stay.quantity !== null ? f.se : null)
+    if (per) {
+      const unit = per === 'unit' ? (stay.period ?? 'daily') : per
+      const word = PERIOD_UNIT[unit]
+      if ((stay.period && unit !== stay.period) || (f.times !== null && stay.quantity !== null && f.times !== stay.quantity)) {
+        warn(`Harga ${rupiah(f.value)} per ${word} tidak cocok dengan lama menginap. Isi sendiri.`)
+        broken.add('price')
+      } else if (stay.quantity === null && f.times === null) {
+        warn(`Harga ${rupiah(f.value)} per ${word}, tetapi jumlah ${word} tidak disebut.`)
+        broken.add('price')
+      } else f.value *= f.times ?? stay.quantity!
+      // a price per night is a price, also after 'bayar'; a DP or a deposit per night is nothing we know
+      if (f.role === 'dp' || f.role === 'short' || f.role === 'deposit') broken.add(f.role)
+      else if (f.role !== 'approx' && f.role !== 'either') f.role = 'price'
+    } else if (f.times !== null) {
+      if (stay.quantity !== null && f.times !== stay.quantity) {
+        warn(`"${f.times} x ${rupiah(f.value)}" tidak cocok dengan lama menginap. Isi sendiri.`)
+        broken.add(f.role ?? 'price')
+      }
+      f.value *= f.times
+    }
+  }
+  if (figures.some((f) => f.role === 'approx')) {
+    warn('Ada jumlah perkiraan (kurang lebih). Isi sendiri.')
+    broken.add('price')
+  }
+  const either = figures.find((f) => f.role === 'either')
+  if (either) {
+    warn(`${rupiah(either.value)} disebut bersama kata deposit: tidak jelas sewa atau deposit. Tidak ada pembayaran yang disimpan, isi sendiri.`)
+    broken.add('price')
+  }
+  const part = figures.some((f) => f.role === 'part')
+  if (part) warn('Deposit disebut kurang atau baru sebagian: isi deposit dan yang sudah diterima sendiri.')
+  if (figures.some((f) => f.role === 'change')) {
+    warn('Ada uang kembalian: periksa harga sewa.')
+    for (const f of figures) if (f.role === 'paid') f.role = 'change'
+  }
+
+  const of = (role: MoneyRole | null) => figures.filter((f) => f.role === role)
+  const one = (role: MoneyRole, what: string) => {
+    const list = of(role)
+    if (list.length > 1) {
+      warn(`Ada lebih dari satu jumlah ${what}. Isi sendiri.`)
+      broken.add(role)
+    }
+    return list.length === 1 && !broken.has(role) ? list[0] : null
+  }
+
+  // ---- the deposit ----
+  const depositFigure = one('deposit', 'deposit')
+  let deposit: number | null = scan.noDeposit ? 0 : part || either ? null : (depositFigure?.value ?? (of('deposit').length === 0 ? (stay.deposit ?? null) : null))
+  if (scan.noDeposit && depositFigure && depositFigure.value > 0) {
+    warn('Pesan menyebut tanpa deposit dan juga jumlah deposit. Isi sendiri.')
+    deposit = null
+  }
+  const held = deposit ?? 0
+
+  // ---- 'termasuk deposit' ----
+  const inclusiveAt = scan.inclusiveAt ?? scan.maybeInclusiveAt
+  let inclusive = false
+  if (inclusiveAt !== null) {
+    const others = figures.filter((f) => f.role !== 'deposit')
+    const target = [...others].reverse().find((f) => f.start < inclusiveAt) ?? others[0]
+    if (target) {
+      const whole = target.value
+      const same = others.filter((f) => f.value === whole)
+      if (scan.inclusiveAt !== null && held > 0 && whole > held) {
+        for (const f of same) f.value -= held
+        inclusive = true
+      } else if (!(scan.noDeposit || deposit === 0)) {
+        warn(
+          scan.inclusiveAt === null
+            ? 'Tidak jelas apakah jumlahnya sudah termasuk deposit. Isi harga sewa sendiri.'
+            : 'Disebut termasuk deposit, tetapi jumlah depositnya tidak cocok atau tidak disebut. Isi harga sewa sendiri.',
+        )
+        for (const f of same) broken.add(f.role)
+      }
+    }
+  }
+  const value = (role: MoneyRole, what: string) => {
+    const f = one(role, what)
+    return f && !broken.has(role) ? f.value : null
+  }
+
+  // ---- the sums without a word that says what they are ----
+  let price = value('price', 'harga sewa')
+  const total = value('total', 'total')
+  let paid = value('paid', 'yang dibayar')
+  let dp = value('dp', 'DP')
+  const short = value('short', 'kekurangan')
+  const owedUnpaid = value('unpaid', 'yang belum dibayar')
+  let loose = of(null)
+  const said = figures.some((f) => f.role !== null && f.role !== 'deposit')
+  const unpaidSaid = scan.unpaid || of('unpaid').length > 0
+  const partialSaid = scan.partial || unpaidSaid || of('dp').length > 0 || of('short').length > 0
+  // 'sewa 700rb, tf 500rb' / '500rb cash kurang 200rb': the sum handed over beside the price is what was paid
+  if (loose.length === 1 && loose[0].viaMethod && (said || partialSaid) && !unpaidSaid && of('paid').length === 0 && of('dp').length === 0 && !broken.has(null)) {
+    paid = loose[0].value
+    loose = []
+  }
+  if (loose.length > 0) {
+    if (!said && loose.length === 1 && (!partialSaid || unpaidSaid) && !broken.has('price') && !broken.has(null)) price = loose[0].value
+    else {
+      warn(`Ada jumlah uang yang tidak jelas untuk apa (${loose.map((f) => rupiah(f.value)).join(', ')}).`)
+      // two sums side by side: neither can be trusted
+      for (const f of loose) {
+        const beside = figures.find(
+          (g) => g !== f && g.role !== null && g.role !== 'deposit' && /^(?:[\s,+&.()]|dan(?![a-z]))*$/.test(scan.text.slice(Math.min(f.end, g.end), Math.max(f.start, g.start))),
+        )
+        if (beside) {
+          broken.add(beside.role)
+          if (beside.role === 'price') price = null
+          if (beside.role === 'paid') paid = null
+          if (beside.role === 'dp') dp = null
+        }
+      }
+    }
+  }
+
+  // ---- the rent ----
+  let rentBroken = broken.has('price') || broken.has('total') || broken.has(null)
+  if (price !== null && total !== null && total !== price + extraSum && total !== price + extraSum + held) {
+    warn('Total tidak cocok dengan rincian harga.')
+    price = null
+    rentBroken = true
+  }
+  if (!rentBroken && price === null) price = stay.rent ?? null
+  const totalHasDeposit = held > 0 && !inclusive
+  let rent = rentBroken ? null : (price ?? (total !== null && !totalHasDeposit && total >= extraSum ? total - extraSum : null))
+
+  // ---- what was received of it ----
+  const paidTwice = of('paid').length > 1 || of('dp').length > 1 || (dp !== null && paid !== null)
+  if (dp !== null && paid !== null) warn('Ada DP dan jumlah bayar. Isi jumlah yang diterima sendiri.')
+  const got = paidTwice ? null : (dp ?? paid)
+  const owes = short ?? (got !== null ? owedUnpaid : null)
+  if (rent === null && !rentBroken && got === null && owedUnpaid !== null && short === null) rent = owedUnpaid
+  const partial = partialSaid || paidTwice
+  const depositTalk = !scan.noDeposit && (of('deposit').length > 0 || scan.depositUnpaid || held > 0)
+  const fits = (sum: number, base: number) => [base, base + extraSum, base + held, base + extraSum + held].includes(sum)
+
+  if (rent === null && total !== null && totalHasDeposit && got === null) warn('Total disebut, tetapi tidak jelas apakah sudah termasuk deposit')
+
+  let received: number | null = null
+  if (either) received = 0
+  else if (!partial) {
+    if (got !== null) {
+      if (rent === null && !rentBroken) {
+        rent = got
+        if (total !== null && !fits(total, got)) {
+          warn('Total tidak cocok dengan rincian harga.')
+          rent = null
+        }
+      } else if (rent !== null && got < rent) received = got
+      else if (rent !== null && !fits(got, rent)) warn('Jumlah yang dibayar berbeda dengan harga sewa. Periksa.')
+    }
+  } else if (got !== null) {
+    received = got
+    if (owes !== null) {
+      if (rent === null && !rentBroken && total === null && !depositTalk && extraSum === 0) rent = got + owes
+      else if (rent === null || !fits(got + owes, rent)) warn('DP dan kekurangannya tidak cocok dengan harga sewa. Periksa harga sewa penuh.')
+    }
+  } else if (!unpaidSaid && !paidTwice && rent !== null && owes !== null && owes < rent && !depositTalk && extraSum === 0) received = rent - owes
+  else received = 0
+
+  if (received !== null && received > 0 && rent !== null && received >= rent) {
+    warn('Pesan menyebut belum lunas, tetapi jumlah yang dibayar tidak lebih kecil dari sewa.')
+    received = 0
+  }
+  if (received !== null && !either) {
+    if (partial && scan.paidOff) warn('Pesan menyebut lunas dan juga DP atau kekurangan: periksa berapa yang sudah diterima.')
+    warn(received > 0 ? dpWarning(received) : unpaidSaid && got === null && !paidTwice ? UNPAID_WARNING : PAID_UNCLEAR_WARNING)
+  }
+
+  // ---- was the deposit handed over? ----
+  const depositKeyword = depositFigure !== null && /(?:kurang|sisa|belum|blm)\s*(?:bayar\s*)?(?:uang\s*)?(?:deposit|depo|jaminan)/.test(scan.text)
+  const depositUnpaid = held > 0 && (scan.depositUnpaid || depositKeyword || (received !== null && !inclusive && !scan.depositReceived))
+  if (depositUnpaid) warn(DEPOSIT_UNPAID_WARNING)
+  if (scan.depositUnpaid && deposit === null) warn('Deposit disebut belum diterima dan jumlahnya tidak disebut.')
+
+  return { rent, paid: received, deposit, depositUnpaid, warnings }
 }
 
 // ---------- the message ----------
@@ -404,59 +909,34 @@ function readCheckIn(t: string, today: number, roomNames: string[]): BlockRead {
   const room = readRoom(t, roomNames)
   if (room.several) return severalRooms()
   const unclear: string[] = []
-  const state = { text: t }
+  const scan = scanMoney(t)
+  const rest = withoutSums(scan)
 
-  const deposit = /\b(?:tanpa|tidak pakai|ga pakai|gak pakai|ga pake|gak pake)\s+(?:deposit|jaminan)\b/.test(t)
-    ? 0
-    : (take(state, `\\b${DEPOSIT_WORD}[^\\d\\n;]{0,15}?${MONEY}`) ?? take(state, `${MONEY}\\s*(?:untuk\\s+|buat\\s+)?${DEPOSIT_WORD}`))
-
-  const extras: IntakeExtra[] = []
-  for (const [name, words] of EXTRA_KINDS) {
-    const amount = take(state, `(?:\\+\\s*)?\\b${words}(?![a-z])\\s*(?:nya)?(?:\\s*\\d{1,2}\\s*(?:x|=|:))?\\s*[=:+]?\\s*\\(?\\s*${MONEY}\\s*\\)?`)
-    if (amount !== null) extras.push({ name, amount })
-  }
-  const extraSum = extras.reduce((s, e) => s + e.amount, 0)
-
-  let rent =
-    take(state, `\\b(?:sewa|harga|(?:kamar|kmr)(?:nya|nye|ny))(?![a-z])\\s*(?:(?:kamar|kmr)\\s*)?[:=]?\\s*${MONEY}`) ??
-    take(state, `\\b(?:bayar|byr|dibayar|membayar)(?![a-z])\\s*(?:(?:sewa|nya|kamar|kmr|cash|tunai|transfer|tf)(?![a-z])\\s*)*[:=]?\\s*${MONEY}`)
-  const total = take(state, `\\btotal\\s*(?:nya|nye|ny)?(?![a-z])\\s*[:=]?\\s*${MONEY}`)
-
-  if (total !== null) {
-    if (rent === null) {
-      if (deposit) unclear.push('Total disebut, tetapi tidak jelas apakah sudah termasuk deposit')
-      else if (total >= extraSum) rent = total - extraSum
-    } else if (total !== rent + extraSum && total !== rent + extraSum + (deposit ?? 0)) {
-      unclear.push('Total tidak cocok dengan rincian harga')
-    }
-  }
-  // 'bayar 500 kurang 200', 'dp 100': what was paid may not be the whole rent
-  if (/\b(?:kurang|sisa|dp)\b\D{0,10}\d/.test(t)) unclear.push('Ada DP atau kekurangan bayar: periksa harga sewa penuh')
-  if (total === null && rent === null) {
-    // one sum with a unit ('250rb') and nothing else it could be
-    const rest = [...state.text.matchAll(new RegExp(MONEY, 'g'))].filter((m) => m[2])
-    if (rest.length === 1) rent = toRupiah(rest[0][1], rest[0][2])
-  }
-
-  const dates = readDates(t, today)
+  const dates = readDates(rest, today)
   const nights = dates.start !== null && dates.end !== null ? Math.round((dates.end - dates.start) / DAY_MS) : null
 
   let period: IntakeCheckIn['period_type'] = null
   let quantity: number | null = null
-  const duration = /(?<![\d.,])(\d{1,3})\s*(hari|hr|malam|mlm|minggu|mgg|bulan|bln)(?![a-z])(?!\s*ini\b)/.exec(t)
+  const duration = /(?<![\d.,])(\d{1,3})\s*(hari|hr|malam|mlm|minggu|mgg|bulan|bln)(?![a-z])(?!\s*ini\b)/.exec(rest)
   if (duration) {
-    period = /^(?:hari|hr|malam|mlm)$/.test(duration[2]) ? 'daily' : /^(?:minggu|mgg)$/.test(duration[2]) ? 'weekly' : 'monthly'
+    period = periodOfWord(duration[2])
     quantity = Number(duration[1]) || null
-  } else if (/\b(?:sehari|semalam)\b/.test(t)) [period, quantity] = ['daily', 1]
-  else if (/\bseminggu\b/.test(t)) [period, quantity] = ['weekly', 1]
-  else if (/\bsebulan\b/.test(t)) [period, quantity] = ['monthly', 1]
-  else if (/\bbulanan\b/.test(t)) period = 'monthly'
-  else if (/\bmingguan\b/.test(t)) period = 'weekly'
-  else if (/\bharian\b/.test(t)) [period, quantity] = ['daily', nights]
+  } else if (/\b(?:sehari|semalam)\b/.test(rest)) [period, quantity] = ['daily', 1]
+  else if (/\bseminggu\b/.test(rest)) [period, quantity] = ['weekly', 1]
+  else if (/\bsebulan\b/.test(rest)) [period, quantity] = ['monthly', 1]
+  else if (/\bbulanan\b/.test(rest)) period = 'monthly'
+  else if (/\bmingguan\b/.test(rest)) period = 'weekly'
+  else if (/\bharian\b/.test(rest)) [period, quantity] = ['daily', nights]
   else if (nights !== null && nights <= 27) [period, quantity] = ['daily', nights]
   if (period === 'daily' && quantity !== null && nights !== null && nights !== quantity) {
     unclear.push(`Tanggal (${nights} malam) tidak cocok dengan lama menginap (${quantity} hari)`)
   }
+  // 'harga 150rb/malam' alone says the kind of stay, not how long
+  if (!period) {
+    const per = scan.figures.find((f) => f.per && f.per !== 'unit')?.per
+    if (per && per !== 'unit') period = per
+  }
+  const money = settleMoney(scan, { period, quantity })
 
   const entry: IntakeCheckIn = {
     kind: 'checkin',
@@ -465,13 +945,21 @@ function readCheckIn(t: string, today: number, roomNames: string[]): BlockRead {
     start_date: dates.start === null ? null : isoOf(dates.start),
     period_type: period,
     quantity,
-    rent_total: rent,
-    deposit,
+    rent_total: money.rent,
+    paid_amount: money.paid,
+    deposit: money.deposit,
+    ...(money.depositUnpaid ? { deposit_unpaid: true as const } : {}),
     method: readMethod(t),
-    extras,
+    extras: scan.extras,
+    ...(money.warnings.length > 0 ? { warnings: money.warnings } : {}),
   }
   return { entry, unclear: [...unclear, ...missingLines(entry, roomUnclear(room))] }
 }
+
+/** a deposit that is received together with this check-in */
+const takesDeposit = (e: IntakeCheckIn) => (e.deposit ?? 0) > 0 && !e.deposit_unpaid
+/** false when the check-in writes no payment at all, so there is no method to ask */
+const mayPay = (e: IntakeCheckIn) => e.paid_amount !== 0 || takesDeposit(e)
 
 /** what an entry still lacks, one line each; `roomLine` says why there is no room */
 function missingLines(entry: IntakeEntry, roomLine: string): string[] {
@@ -484,7 +972,8 @@ function missingLines(entry: IntakeEntry, roomLine: string): string[] {
           (!entry.period_type || entry.quantity === null) && 'Lama menginap tidak disebut',
           entry.rent_total === null && 'Harga sewa tidak disebut',
           entry.deposit === null && 'Deposit tidak disebut',
-          !entry.method && 'Cara bayar tidak disebut',
+          !entry.method && mayPay(entry) && 'Cara bayar tidak disebut',
+          ...(entry.warnings ?? []),
         ]
       : entry.kind === 'checkout'
         ? [
@@ -601,6 +1090,8 @@ interface FollowUp {
   room: string | null
   amount: number | null
   deposit: number | null
+  /** the sum was called a payment ('bayar 100rb') */
+  paid?: boolean
 }
 
 /**
@@ -642,7 +1133,8 @@ function readFollowUp(all: string, roomNames: string[], roomMissing: boolean): F
   }
   if (forDeposit && deposit === null) return null
   if (rest.replace(FOLLOW_UP_FILLER_RE, ' ').replace(/[\s=+-]+/g, '') !== '') return null
-  return method || room || amount !== null || deposit !== null ? { method, room, amount, deposit } : null
+  const paid = /\b(?:bayar|byr|dibayar|membayar)\b/.test(all)
+  return method || room || amount !== null || deposit !== null ? { method, room, amount, deposit, paid } : null
 }
 
 /** the first entry that lacks the value, else the only one that has such a field at all */
@@ -675,16 +1167,129 @@ function applyFollowUp(draft: IntakeEntry[], answer: FollowUp): { entries: Intak
   }
   if (answer.amount !== null) {
     const entry = entries.find(sumLacking)
+    const checkIns = entries.filter((e): e is IntakeCheckIn => e.kind === 'checkin')
+    const [only] = checkIns
     if (entry?.kind === 'checkin') entry.rent_total = answer.amount
     else if (entry?.kind === 'expense') entry.amount = answer.amount
-    else elsewhere('Jumlah uang')
+    // 'bayar 500rb' against a rent of 700rb: part of it was paid
+    else if (answer.paid && checkIns.length === 1 && only.paid_amount === null && only.rent_total !== null && answer.amount < only.rent_total) {
+      only.paid_amount = answer.amount
+      if ((only.deposit ?? 0) > 0) only.deposit_unpaid = true
+      only.warnings = [...new Set([...(only.warnings ?? []), dpWarning(answer.amount), ...(only.deposit_unpaid ? [DEPOSIT_UNPAID_WARNING] : [])])]
+    } else elsewhere('Jumlah uang')
   }
   if (answer.deposit !== null) {
     const entry = entries.find((e): e is IntakeCheckIn => e.kind === 'checkin' && e.deposit === null)
-    if (entry) entry.deposit = answer.deposit
-    else elsewhere('Deposit')
+    if (entry) {
+      entry.deposit = answer.deposit
+      // beside a part payment, nothing says the deposit came with it
+      if (entry.paid_amount !== null && answer.deposit > 0) {
+        entry.deposit_unpaid = true
+        entry.warnings = [...new Set([...(entry.warnings ?? []), DEPOSIT_UNPAID_WARNING])]
+      }
+    } else elsewhere('Deposit')
   }
   return { entries, unclear: [...notes, ...entries.flatMap((e) => missingLines(e, 'Kamar tidak disebut'))] }
+}
+
+/**
+ * A follow-up about what has or has not been paid ('belum bayar', 'dp 100rb', 'kurang 200rb', 'deposit belum') put into
+ * the draft's check-in; null when the message says nothing of the kind.
+ */
+function followUpPayment(draft: IntakeEntry[], all: string, roomNames: string[]): { entries: IntakeEntry[]; unclear: string[] } | null {
+  const scan = scanMoney(all)
+  const rentPart = scan.unpaid || scan.partial
+  if (!rentPart && !scan.depositUnpaid && !scan.noDeposit) return null
+  const entries = draft.map((e) => ({ ...e }))
+  const room = readRoom(all, roomNames).room
+  const checkIns = entries.filter((e): e is IntakeCheckIn => e.kind === 'checkin')
+  const named = room ? checkIns.filter((e) => e.room === room) : []
+  const targets = named.length > 0 ? named : checkIns
+  if (targets.length === 0) return null
+  // which guest is meant is not said: nothing is taken as paid for any of them
+  if (targets.length > 1) {
+    for (const e of targets) {
+      if (rentPart) e.paid_amount = 0
+      if ((e.deposit ?? 0) > 0) e.deposit_unpaid = true
+      e.warnings = [...new Set([...(e.warnings ?? []), PAID_UNCLEAR_WARNING])]
+    }
+  } else {
+    const [e] = targets
+    const money = settleMoney(scan, { period: e.period_type, quantity: e.quantity, rent: e.rent_total, deposit: e.deposit })
+    e.room ??= room
+    e.method ??= readMethod(all)
+    e.rent_total ??= money.rent
+    if (rentPart) e.paid_amount = money.paid ?? 0
+    if (scan.noDeposit || e.deposit === null) e.deposit = money.deposit
+    if ((e.deposit ?? 0) > 0 && (scan.depositUnpaid || (rentPart && !scan.depositReceived))) e.deposit_unpaid = true
+    else if (e.deposit === 0) delete e.deposit_unpaid
+    const warnings = [...new Set([...(rentPart ? [] : (e.warnings ?? [])), ...money.warnings, ...(e.deposit_unpaid ? [DEPOSIT_UNPAID_WARNING] : [])])]
+    if (warnings.length > 0) e.warnings = warnings
+    else delete e.warnings
+  }
+  return { entries, unclear: entries.flatMap((e) => missingLines(e, 'Kamar tidak disebut')) }
+}
+
+/** the same event, perhaps with more filled in: nothing it already says about who and when has become something else */
+export function continuesEntry(before: IntakeEntry, after: IntakeEntry): boolean {
+  const kept = (a: unknown, b: unknown) => a === null || a === b
+  if (before.kind === 'checkin') {
+    return after.kind === 'checkin' && kept(before.room, after.room) && kept(before.tenant_name?.toLowerCase() ?? null, after.tenant_name?.toLowerCase() ?? null) && kept(before.start_date, after.start_date)
+  }
+  if (before.kind === 'checkout') return after.kind === 'checkout' && kept(before.room, after.room) && kept(before.tenant_name, after.tenant_name)
+  return after.kind === 'expense' && kept(before.amount, after.amount) && kept(before.description, after.description)
+}
+
+/** the same guest's check-in, also when the newer reading leaves out what the older one said */
+function sameGuest(before: IntakeEntry, after: IntakeEntry): boolean {
+  if (before.kind !== 'checkin' || after.kind !== 'checkin') return false
+  const room = [before.room, after.room]
+  const name = [before.tenant_name?.toLowerCase() ?? null, after.tenant_name?.toLowerCase() ?? null]
+  const agrees = ([a, b]: (string | null)[]) => a === null || b === null || a === b
+  const shared = ([a, b]: (string | null)[]) => a !== null && a === b
+  return agrees(room) && agrees(name) && (shared(room) || shared(name) || (before.room === null && before.tenant_name === null))
+}
+
+/** a check-in said again without a word about payment keeps what the draft knew was not paid */
+function keepUnpaid(before: IntakeEntry | undefined, after: IntakeEntry): IntakeEntry {
+  if (before?.kind !== 'checkin' || after.kind !== 'checkin' || !sameGuest(before, after)) return after
+  if (after.paid_amount !== null || (before.paid_amount === null && !before.deposit_unpaid)) return after
+  const warnings = [...new Set([...(before.warnings ?? []), ...(after.warnings ?? [])])]
+  return {
+    ...after,
+    paid_amount: before.paid_amount,
+    ...(before.deposit_unpaid && (after.deposit ?? 0) > 0 ? { deposit_unpaid: true as const } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  }
+}
+
+/**
+ * The server's reading held to the same money rule as the rules reader: a message that says something is partly paid or
+ * unpaid never leaves every check-in paid in full, and what the draft knew was unpaid stays so until a message says
+ * 'lunas'.
+ */
+export function guardPayments<T extends Pick<IntakeResult, 'entries' | 'unclear'>>(result: T, text: string, draft: IntakeEntry[] = []): T {
+  const scan = scanMoney(tidyMessage(text))
+  let entries = scan.paidOff ? result.entries : result.entries.map((e) => keepUnpaid(draft.find((d) => sameGuest(d, e)), e))
+  const added: string[] = []
+  const checkIns = entries.filter((e): e is IntakeCheckIn => e.kind === 'checkin')
+  const rentPart = scan.unpaid || scan.partial
+  const ignored = rentPart && checkIns.every((e) => e.paid_amount === null)
+  const depositMissed = scan.depositUnpaid && checkIns.length === 1 && (checkIns[0].deposit ?? 0) > 0 && !checkIns[0].deposit_unpaid
+  if (ignored || depositMissed) {
+    entries = entries.map((e) => {
+      if (e.kind !== 'checkin') return e
+      const lines = [...(ignored ? [PAID_UNCLEAR_WARNING] : []), ...((e.deposit ?? 0) > 0 ? [DEPOSIT_UNPAID_WARNING] : [])]
+      added.push(...lines)
+      return {
+        ...e,
+        ...(ignored ? { paid_amount: 0 } : {}),
+        ...((e.deposit ?? 0) > 0 ? { deposit_unpaid: true as const } : {}),
+        ...(lines.length > 0 ? { warnings: [...new Set([...(e.warnings ?? []), ...lines])] } : {}),
+      }
+    })
+  }
+  return { ...result, entries, unclear: [...new Set([...result.unclear, ...added])] }
 }
 
 /** a newly read event that says again what a draft entry says: it takes that entry's place */
@@ -707,6 +1312,8 @@ export function parseIntakeByRules(text: string, opts: { today: string; roomName
   const draft = (opts.draft ?? []).slice(0, MAX_INTAKE_ENTRIES)
   const all = tidyMessage(text)
   if (draft.length > 0 && parseIso(opts.today) !== null && actionOf(all) === null) {
+    const payment = followUpPayment(draft, all, opts.roomNames)
+    if (payment) return result(payment.entries, payment.unclear)
     const answer = readFollowUp(all, opts.roomNames, draft.some((e) => e.kind !== 'expense' && !e.room))
     if (answer) {
       const merged = applyFollowUp(draft, answer)
@@ -724,7 +1331,7 @@ export function parseIntakeByRules(text: string, opts: { today: string; roomName
   const unclear = [...read.unclear]
   for (const entry of read.entries) {
     const at = entries.findIndex((e) => sameEvent(e, entry))
-    if (at >= 0) entries[at] = entry
+    if (at >= 0) entries[at] = scanMoney(all).paidOff ? entry : keepUnpaid(entries[at], entry)
     else if (entries.length < MAX_INTAKE_ENTRIES) entries.push(entry)
     else unclear.push(`Hanya ${MAX_INTAKE_ENTRIES} kejadian yang bisa ditampung. Simpan dulu yang sudah ada.`)
   }
@@ -735,7 +1342,6 @@ export function parseIntakeByRules(text: string, opts: { today: string; roomName
 
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
 const shortDay = (iso: string) => `${Number(iso.slice(8, 10))} ${SHORT_MONTHS[Number(iso.slice(5, 7)) - 1]}`
-const rupiah = (n: number) => `Rp ${String(n).replace(/\B(?=(\d{3})+$)/g, '.')}`
 const PERIOD_UNIT = { daily: 'malam', weekly: 'minggu', monthly: 'bulan' } as const
 const METHOD_WORD = { cash: 'tunai', transfer: 'transfer' } as const
 
@@ -749,8 +1355,9 @@ export function entrySummary(e: IntakeEntry): string {
           e.start_date && `masuk ${shortDay(e.start_date)}`,
           e.period_type && e.quantity !== null && `${e.quantity} ${PERIOD_UNIT[e.period_type]}`,
           e.rent_total !== null && `sewa ${rupiah(e.rent_total)}`,
+          e.paid_amount !== null && (e.paid_amount > 0 ? `DP ${rupiah(e.paid_amount)}` : 'sewa belum dicatat dibayar'),
           ...e.extras.map((x) => `${x.name} ${rupiah(x.amount)}`),
-          e.deposit !== null && (e.deposit === 0 ? 'tanpa deposit' : `deposit ${rupiah(e.deposit)}`),
+          e.deposit !== null && (e.deposit === 0 ? 'tanpa deposit' : `deposit ${rupiah(e.deposit)}${e.deposit_unpaid ? ' (belum diterima)' : ''}`),
           e.method && METHOD_WORD[e.method],
         ]
       : e.kind === 'checkout'
@@ -769,8 +1376,12 @@ export function entrySummary(e: IntakeEntry): string {
   return parts.filter(Boolean).join(', ')
 }
 
-/** a check-in that says something about money is one that will record a payment */
-export const hasPayment = (e: IntakeEntry) => e.kind === 'checkin' && ((e.rent_total ?? 0) > 0 || (e.deposit ?? 0) > 0 || e.method !== null)
+/** a check-in that says something about money received is one that will record a payment */
+export const hasPayment = (e: IntakeEntry) => {
+  if (e.kind !== 'checkin') return false
+  if (e.paid_amount !== null) return e.paid_amount > 0 || takesDeposit(e)
+  return (e.rent_total ?? 0) > 0 || takesDeposit(e) || e.method !== null
+}
 
 /** one question about the most important thing still missing: room, then dates, then the sum, then the payment method */
 function question(entries: IntakeEntry[]): string {
@@ -784,7 +1395,7 @@ function question(entries: IntakeEntry[]): string {
     (e) => e.kind === 'checkin' && e.rent_total === null && `Berapa harga sewanya${of(e)}?`,
     (e) => e.kind === 'expense' && e.amount === null && `Berapa jumlah uangnya${of(e)}?`,
     // only a payment keeps the method (the expense form has no field for it)
-    (e) => e.kind === 'checkin' && !e.method && `Bayarnya${of(e)} tunai atau transfer?`,
+    (e) => e.kind === 'checkin' && !e.method && mayPay(e) && `Bayarnya${of(e)} tunai atau transfer?`,
   ]
   for (const ask of asks) {
     for (const entry of entries) {
@@ -885,6 +1496,10 @@ export function normalizeIntakeResult(raw: unknown, opts: { roomNames: string[] 
         const amount = cleanAmount(x.amount)
         if (name && amount !== null) extras.push({ name, amount })
       }
+      const warnings = (Array.isArray(e.warnings) ? e.warnings : [])
+        .map((w) => cleanText(w, 200))
+        .filter((w): w is string => w !== null)
+        .slice(0, MAX_EXTRAS)
       entries.push({
         kind: 'checkin',
         room: room(e.room),
@@ -893,9 +1508,12 @@ export function normalizeIntakeResult(raw: unknown, opts: { roomNames: string[] 
         period_type: e.period_type === 'daily' || e.period_type === 'weekly' || e.period_type === 'monthly' ? e.period_type : null,
         quantity,
         rent_total: cleanAmount(e.rent_total),
+        paid_amount: cleanAmount(e.paid_amount),
         deposit: cleanAmount(e.deposit),
+        ...(e.deposit_unpaid === true ? { deposit_unpaid: true as const } : {}),
         method: cleanMethod(e.method),
         extras,
+        ...(warnings.length > 0 ? { warnings } : {}),
       })
     } else if (e.kind === 'checkout') {
       entries.push({

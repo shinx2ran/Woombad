@@ -10,12 +10,12 @@ vi.mock('../../lib/supabase', () => ({
   getSupabase: () => ({ functions: { invoke } }),
 }))
 
-import { ParseIntakeError, parseIntake } from './parseIntake'
+import { ParseIntakeError, PARSE_TIMEOUT_MS, parseIntake, SLOW_NOTE } from './parseIntake'
 
 // Pesan bibi, the app side. Invented data only.
 const args = { orgId: 'org-1', text: 'check in kmr 1d bayar 250rb', today: '2026-12-31', roomNames: ['D1', 'D2'] }
 const httpError = (status: number, body: unknown) => ({ data: null, error: new FunctionsHttpError(new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })) })
-const checkin = { kind: 'checkin', room: '2d', tenant_name: 'Sari', start_date: '2026-12-31', period_type: 'daily', quantity: 1, rent_total: 250000, deposit: null, method: null, extras: [] }
+const checkin = { kind: 'checkin', room: '2d', tenant_name: 'Sari', start_date: '2026-12-31', period_type: 'daily', quantity: 1, rent_total: 250000, paid_amount: null, deposit: null, method: null, extras: [] }
 
 beforeEach(() => {
   mode.configured = true
@@ -35,7 +35,7 @@ describe('parseIntake', () => {
     const out = await parseIntake({ ...args, roomNames: ['D1', 'D2', 'D2', 'Kamar dengan nama yang sangat panjang'] })
     // the server sent no chat answer: the app writes its own
     expect(out).toEqual({ engine: 'ai', entries: [{ ...checkin, room: 'D2' }], unclear: ['Deposit tidak disebut'], notes: '', reply: expect.stringContaining('Terbaca: check-in kamar D2') })
-    expect(invoke).toHaveBeenCalledWith('parse-intake', { body: { orgId: 'org-1', text: args.text, today: '2026-12-31', rooms: ['D1', 'D2'] }, signal: undefined })
+    expect(invoke).toHaveBeenCalledWith('parse-intake', { body: { orgId: 'org-1', text: args.text, today: '2026-12-31', rooms: ['D1', 'D2'] }, signal: expect.any(AbortSignal) })
   })
 
   it('sends the earlier messages and the draft along, within the limits, and keeps the answer', async () => {
@@ -91,6 +91,35 @@ describe('parseIntake', () => {
       expect(err).toBeInstanceOf(ParseIntakeError)
       expect((err as ParseIntakeError).code).toBe('upstream')
     }
+  })
+
+  it('reads on the device when the server has not answered after 20 seconds, and gives up the call', async () => {
+    vi.useFakeTimers()
+    try {
+      let sent: AbortSignal | undefined
+      invoke.mockImplementation((_name, opts: { signal: AbortSignal }) => {
+        sent = opts.signal
+        return new Promise(() => {})
+      })
+      let done: Awaited<ReturnType<typeof parseIntake>> | undefined
+      void parseIntake(args).then((r) => (done = r))
+      await vi.advanceTimersByTimeAsync(PARSE_TIMEOUT_MS - 1)
+      expect(done).toBeUndefined()
+      expect(sent?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(done).toMatchObject({ engine: 'rules', notes: SLOW_NOTE, entries: [{ kind: 'checkin', room: 'D1', rent_total: 250000 }] })
+      expect(sent?.aborted).toBe(true)
+      expect(PARSE_TIMEOUT_MS).toBe(20_000)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a reading without the DP the message states is not left as paid in full', async () => {
+    invoke.mockResolvedValue({ data: { result: { entries: [{ ...checkin, rent_total: 700_000, deposit: 200_000 }], unclear: [], notes: '' } }, error: null })
+    const out = await parseIntake({ ...args, text: 'check in kmr 2d dp 100rb dari 700rb, deposit 200rb' })
+    expect(out.entries[0]).toMatchObject({ rent_total: 700_000, paid_amount: 0, deposit_unpaid: true })
+    expect(out.unclear.join(' ')).toContain('jumlah yang sudah diterima tidak jelas')
   })
 
   it('an aborted request gives neither a result nor a fallback', async () => {

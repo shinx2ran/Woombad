@@ -65,11 +65,20 @@ export interface QuickCheckInInitial {
   quantity?: number
   /** "Total bayar"; 0 leaves it empty for the person to type */
   total?: number
+  /** rent received: unticks "Sudah dibayar lunas" and fills "DP dibayar sekarang" (0 = nothing) */
+  paidAmount?: number
   deposit?: number
+  /** false unticks "Deposit sudah diterima" */
+  depositNow?: boolean
   method?: 'cash' | 'transfer'
   /** shown above the form, e.g. where the values come from */
   note?: string
+  /** doubts about the values, shown with the note */
+  warnings?: string[]
 }
+
+/** A DP from a message that says "not paid off" must not add up to the whole rent without the person saying so. */
+export const NOT_PAID_OFF_MESSAGE = 'Pesan menyebut belum lunas: isi Total bayar yang benar, atau centang Sudah dibayar lunas bila memang sudah lunas.'
 
 /** What a check-in that stayed on the calling page saved (Catat, SPEC 7.36). */
 export interface QuickCheckInSaved {
@@ -106,12 +115,15 @@ export function QuickCheckInModal({
   onClose,
   initial,
   initialPhoto,
+  onPhotoRemoved,
   onSaved,
 }: {
   room: Room
   onClose: () => void
   initial?: QuickCheckInInitial
   initialPhoto?: File | null
+  /** `initialPhoto` was taken out of the form's field (removed or replaced) */
+  onPhotoRemoved?: () => void
   onSaved?: (saved: QuickCheckInSaved) => void
 }) {
   const data = useBoardData()
@@ -145,10 +157,10 @@ export function QuickCheckInModal({
   const [bonus, setBonus] = useState(0)
   /** an agreed total typed by the user; until then the total follows the room's rate x quantity */
   const [typedTotal, setTypedTotal] = useState<number | null>(initial?.total ?? null)
-  const [paidFull, setPaidFull] = useState(true)
-  const [dp, setDp] = useState(0)
+  const [paidFull, setPaidFull] = useState(initial?.paidAmount === undefined)
+  const [dp, setDp] = useState(initial?.paidAmount ?? 0)
   const [depositAmount, setDepositAmount] = useState(initial?.deposit ?? 0)
-  const [depositNow, setDepositNow] = useState(true)
+  const [depositNow, setDepositNow] = useState(initial?.depositNow ?? true)
   const [method, setMethod] = useState<PaymentMethod>(initial?.method ?? 'cash')
   /** SPEC 7.36: one proof photo for what is paid now (rent and deposit) */
   const [photo, setPhoto] = useState<File | null>(initialPhoto ?? null)
@@ -277,6 +289,8 @@ export function QuickCheckInModal({
     tenantPrefill: existing ? null : card,
   }
   const errors = validateStayBooking(input, data.leases, today)
+  const notPaidOff = initial?.paidAmount !== undefined && !paidFull && dp > 0 && total > 0 && dp >= total
+  if (notPaidOff) errors.paid ??= NOT_PAID_OFF_MESSAGE
   // the NIK field is optional; a number typed into it must be one the tenant form would accept
   const idError = identity.error
   // SPEC 7.20: the room may be booked for later: it is let until that guest arrives (a booking ahead of today, not a
@@ -292,6 +306,11 @@ export function QuickCheckInModal({
   const collects = paidAmount > 0 || (deposit?.paidNow ?? false)
   // SPEC 7.14: the price per night / week / month the total works out to, against the room's rate
   const priceCheck = usePriceConfirm(plan?.pricePerPeriod ?? 0, rate, unit)
+
+  const changePhoto = (file: File | null) => {
+    if (initialPhoto && photo === initialPhoto && file !== initialPhoto) onPhotoRemoved?.()
+    setPhoto(file)
+  }
 
   const pickKind = (next: StayKind) => {
     // re-tapping the selected kind (to close the keyboard, a mis-tap) keeps what was typed
@@ -394,10 +413,15 @@ export function QuickCheckInModal({
         <LoadingState />
       ) : (
         <div className="space-y-4">
-          {initial?.note && (
-            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="quick-checkin-note">
-              {initial.note}
-            </p>
+          {(initial?.note || initial?.warnings?.length) && (
+            <div className="space-y-1 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="quick-checkin-note">
+              {initial.note && <p>{initial.note}</p>}
+              {initial.warnings?.map((w) => (
+                <p key={w} className="flex items-start gap-1.5 font-medium">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> {w}
+                </p>
+              ))}
+            </div>
           )}
           {errors.room && (
             <p role="alert" className="flex items-start gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
@@ -543,7 +567,7 @@ export function QuickCheckInModal({
             <input type="checkbox" checked={paidFull} onChange={(e) => setPaidFull(e.target.checked)} />
             Sudah dibayar lunas
           </label>
-          {!paidFull && <MoneyInput label="DP dibayar sekarang" value={dp} onChange={setDp} error={touched ? errors.paid : undefined} hint="0 bila belum bayar sama sekali." />}
+          {!paidFull && <MoneyInput label="DP dibayar sekarang" value={dp} onChange={setDp} error={touched || notPaidOff ? errors.paid : undefined} hint="0 bila belum bayar sama sekali." />}
           {/* SPEC 7.26: every rent type, daily and weekly too */}
           <MoneyInput label="Uang jaminan (deposit)" value={depositAmount} onChange={setDepositAmount} error={touched ? errors.deposit : undefined} hint="0 bila tanpa deposit. Dikembalikan saat check-out." />
           {depositAmount > 0 && (
@@ -553,7 +577,7 @@ export function QuickCheckInModal({
             </label>
           )}
           {collects && <Select label="Metode" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />}
-          {collects && <ProofPhotoField value={photo} onChange={setPhoto} required={inputOnly} error={touched && inputOnly ? PROOF_REQUIRED_MESSAGE : undefined} />}
+          {collects && <ProofPhotoField value={photo} onChange={changePhoto} required={inputOnly} error={touched && inputOnly ? PROOF_REQUIRED_MESSAGE : undefined} />}
           {plan && (
             <div className="space-y-0.5 rounded-lg bg-slate-50 p-3 text-sm text-slate-700" data-testid="quick-checkin-summary">
               <p>

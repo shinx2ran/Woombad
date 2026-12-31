@@ -765,6 +765,27 @@ create table if not exists public.intake_messages (
   created_at timestamptz not null default now()
 );
 create index if not exists intake_messages_org_idx on public.intake_messages (org_id, created_at);
+do $$
+begin
+  -- the payload (the assistant's cards) is bounded like the text
+  if not exists (select 1 from pg_constraint where conrelid = 'public.intake_messages'::regclass and conname = 'intake_messages_payload_check') then
+    alter table public.intake_messages add constraint intake_messages_payload_check check (octet_length(payload::text) <= 20000);
+  end if;
+end $$;
+
+-- the age of a message is what the purge goes by, so a signed-in member cannot choose it: the server's clock does
+create or replace function public.intake_messages_stamp()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is not null then
+    new.created_at := now();
+  end if;
+  return new;
+end $$;
+drop trigger if exists intake_messages_stamp on public.intake_messages;
+create trigger intake_messages_stamp
+  before insert on public.intake_messages
+  for each row execute function public.intake_messages_stamp();
 
 -- the daily job (end of this file) and the operator only: no API role may run it
 create or replace function public.purge_old_intake_messages()
@@ -967,6 +988,9 @@ create trigger leases_terms_guard
 -- Bukti bayar (SPEC 7.36): the result of checking a proof photo is never the client's to claim. A new row with a photo
 -- is 'pending' whatever was sent; afterwards the photo cannot be swapped, and only owners/admins may change the result
 -- (they mark it checked with proof_status = 'match'). check-proof writes it with the secret key (auth.uid() is null).
+-- A result belongs to the amount it was compared with: a new amount is 'pending' again.
+-- created_at is the server's clock for everyone but owners/admins (who import and restore): a payment dated far ahead
+-- would never turn up among the unchecked proofs.
 create or replace function public.payments_proof_insert()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
@@ -974,6 +998,9 @@ begin
     new.proof_status := case when new.proof_path is not null then 'pending' end;
     new.proof_note := null;
     new.proof_checked_at := null;
+    if not public.is_org_admin(new.org_id) then
+      new.created_at := now();
+    end if;
   end if;
   return new;
 end $$;
@@ -981,18 +1008,26 @@ end $$;
 create or replace function public.payments_proof_guard()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
-  if auth.uid() is null then return new; end if;
-  if old.proof_path is not null and new.proof_path is distinct from old.proof_path then
-    raise exception 'Foto bukti pembayaran tidak dapat diganti atau dihapus.';
+  if auth.uid() is not null then
+    if old.proof_path is not null and new.proof_path is distinct from old.proof_path then
+      raise exception 'Foto bukti pembayaran tidak dapat diganti atau dihapus.';
+    end if;
+    if (new.proof_status is distinct from old.proof_status
+         or new.proof_note is distinct from old.proof_note
+         or new.proof_checked_at is distinct from old.proof_checked_at)
+       and not public.is_org_admin(old.org_id) then
+      raise exception 'Hanya pemilik/admin yang dapat menandai bukti bayar sudah dicek.';
+    end if;
+    -- a photo added to an older payment has not been checked yet
+    if old.proof_path is null and new.proof_path is not null then
+      new.proof_status := 'pending';
+      new.proof_note := null;
+      new.proof_checked_at := null;
+    end if;
   end if;
-  if (new.proof_status is distinct from old.proof_status
-       or new.proof_note is distinct from old.proof_note
-       or new.proof_checked_at is distinct from old.proof_checked_at)
-     and not public.is_org_admin(old.org_id) then
-    raise exception 'Hanya pemilik/admin yang dapat menandai bukti bayar sudah dicek.';
-  end if;
-  -- a photo added to an older payment has not been checked yet
-  if old.proof_path is null and new.proof_path is not null then
+  -- another amount has not been compared with the photo, whoever changed it; unless the same update sets the result
+  -- (only owners/admins and the operator get here with a changed one)
+  if new.amount is distinct from old.amount and new.proof_path is not null and new.proof_status is not distinct from old.proof_status then
     new.proof_status := 'pending';
     new.proof_note := null;
     new.proof_checked_at := null;
@@ -1536,6 +1571,21 @@ begin
   if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_input_only_delete') then
     create policy storage_input_only_delete on storage.objects as restrictive for delete to authenticated
       using (not public.is_input_only(public.path_org_id(name)));
+  end if;
+end $$;
+
+-- A proof photo ('<org_id>/bukti/…' in receipts) is evidence of a payment: only owners/admins replace, move or delete
+-- one, whatever a staff member may do with other receipts. RESTRICTIVE, created once.
+do $$
+begin
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_bukti_update') then
+    create policy storage_bukti_update on storage.objects as restrictive for update to authenticated
+      using (bucket_id <> 'receipts' or (storage.foldername(name))[2] is distinct from 'bukti' or public.is_org_admin(public.path_org_id(name)))
+      with check (bucket_id <> 'receipts' or (storage.foldername(name))[2] is distinct from 'bukti' or public.is_org_admin(public.path_org_id(name)));
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_bukti_delete') then
+    create policy storage_bukti_delete on storage.objects as restrictive for delete to authenticated
+      using (bucket_id <> 'receipts' or (storage.foldername(name))[2] is distinct from 'bukti' or public.is_org_admin(public.path_org_id(name)));
   end if;
 end $$;
 

@@ -12,6 +12,7 @@ const checkin: IntakeCheckIn = {
   period_type: 'daily',
   quantity: 2,
   rent_total: 300_000,
+  paid_amount: null,
   deposit: 200_000,
   method: 'cash',
   extras: [],
@@ -42,6 +43,20 @@ describe('checkInInitial', () => {
     })
     expect(Object.keys(initial)).toEqual(['note'])
     expect(initial.note).toContain('mengikuti tarif kamar')
+  })
+
+  it('passes a part payment, an unpaid deposit and the warnings on to the form', () => {
+    expect(checkInInitial({ ...checkin, paid_amount: 0, deposit_unpaid: true, warnings: ['Disebut belum dibayar'] }, ['Disebut belum dibayar', 'Baris lain'])).toMatchObject({
+      total: 300_000,
+      paidAmount: 0,
+      deposit: 200_000,
+      depositNow: false,
+      warnings: ['Disebut belum dibayar', 'Baris lain'],
+    })
+    const paid = checkInInitial(checkin)
+    expect(paid.paidAmount).toBeUndefined()
+    expect(paid.depositNow).toBeUndefined()
+    expect(paid.warnings).toBeUndefined()
   })
 
   it('never adds extras to the rent', () => {

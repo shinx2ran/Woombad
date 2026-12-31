@@ -23,7 +23,12 @@ const blank = {
   period_type: 'unknown',
   quantity: -1,
   rent_total: -1,
+  rent_per_period: -1,
+  paid_amount: -1,
+  amount_owed: -1,
   deposit: -1,
+  deposit_included: 'unknown',
+  deposit_paid: 'unknown',
   method: 'unknown',
   extras: [] as unknown[],
   deposit_returned: 'unknown',
@@ -114,6 +119,7 @@ describe('parseIntakeOutput', () => {
           period_type: 'daily',
           quantity: 1,
           rent_total: 300000,
+          paid_amount: null,
           deposit: null,
           method: null,
           extras: [{ name: 'extra bed', amount: 100000 }],
@@ -166,6 +172,7 @@ describe('version 2: the chat', () => {
     period_type: 'daily',
     quantity: 1,
     rent_total: 250000,
+    paid_amount: null,
     deposit: 0,
     method: null,
     extras: [],
@@ -218,6 +225,62 @@ describe('version 2: the chat', () => {
     // the draft was cancelled: the model says so in its own words
     expect(parseIntakeOutput(reply([], { reply: 'Baik, dibatalkan.' }), ROOMS, kept).entries).toEqual([])
     expect(parseIntakeOutput(reply([], { reply: 'x'.repeat(900) }), ROOMS).reply).toHaveLength(600)
+  })
+})
+
+// SPEC 7.36, money: the AI path comes out as the rules reader does for the same sentences
+describe('the money of a check-in Claude read', () => {
+  const stay = { room: 'd1', period_type: 'daily', quantity: 3 }
+  const read = (over: Record<string, unknown>, draft: Parameters<typeof parseIntakeOutput>[2] = []) =>
+    parseIntakeOutput(reply([entry('checkin', { ...stay, ...over })]), ROOMS, draft)
+  const money = (over: Record<string, unknown>) => {
+    const [e] = read(over).entries
+    if (e.kind !== 'checkin') throw new Error('not a check-in')
+    return { rent: e.rent_total, paid: e.paid_amount, deposit: e.deposit, depositUnpaid: e.deposit_unpaid === true }
+  }
+  const m = (rent: number | null, paid: number | null, deposit: number | null, depositUnpaid = false) => ({ rent, paid, deposit, depositUnpaid })
+
+  it.each([
+    ['bayar 500rb kurang 200rb', { paid_amount: 500_000, amount_owed: 200_000 }, m(700_000, 500_000, null)],
+    ['dp 100rb', { paid_amount: 100_000 }, m(null, 100_000, null)],
+    ['sewa 450rb belum bayar', { rent_total: 450_000, paid_amount: 0 }, m(450_000, 0, null)],
+    ['sewa 700rb kurang 200rb', { rent_total: 700_000, amount_owed: 200_000 }, m(700_000, 500_000, null)],
+    ['kurang 200rb', { amount_owed: 200_000 }, m(null, 0, null)],
+    ['sewa 950rb deposit tidak ada', { rent_total: 950_000, deposit: 0 }, m(950_000, null, 0)],
+    ['bayar 450rb deposit belum', { rent_total: 450_000, deposit_paid: 'no' }, m(450_000, null, null)],
+    ['bayar 1150rb termasuk deposit 200rb', { rent_total: 1_150_000, deposit: 200_000, deposit_included: 'yes' }, m(950_000, null, 200_000)],
+    ['the same with the sum repeated as paid', { rent_total: 1_150_000, paid_amount: 1_150_000, deposit: 200_000, deposit_included: 'yes' }, m(950_000, null, 200_000)],
+    ['termasuk deposit, sum not said', { rent_total: 700_000, deposit_included: 'yes' }, m(null, null, null)],
+    ['150rb/malam', { rent_per_period: 150_000 }, m(450_000, null, null)],
+    ['3 x 150rb, total 450rb', { rent_per_period: 150_000, rent_total: 450_000 }, m(450_000, null, null)],
+    ['150rb/malam, total 500rb', { rent_per_period: 150_000, rent_total: 500_000 }, m(null, null, null)],
+    ['150rb/malam, how long not said', { rent_per_period: 150_000, quantity: -1 }, m(null, null, null)],
+    ['dp 100rb deposit 200rb', { rent_total: 450_000, paid_amount: 100_000, deposit: 200_000 }, m(450_000, 100_000, 200_000, true)],
+    ['paid more than the rent', { rent_total: 400_000, paid_amount: 500_000 }, m(400_000, 0, null)],
+    ['paid as much as the rent', { rent_total: 400_000, paid_amount: 400_000 }, m(400_000, null, null)],
+    ['the paid sum also given as the rent, with a shortfall', { rent_total: 500_000, paid_amount: 500_000, amount_owed: 200_000 }, m(null, 500_000, null)],
+  ])('%s', (_words, fields, expected) => {
+    expect(money(fields)).toEqual(expected)
+  })
+
+  it('a doubt is in the entry and in unclear, and survives the app check', () => {
+    const out = read({ rent_total: 450_000, paid_amount: 100_000 })
+    expect(out.unclear.join(' ')).toContain('Ada DP atau kekurangan bayar')
+    expect(normalizeIntakeResult(JSON.parse(JSON.stringify(out)), { roomNames: ROOMS }).entries).toEqual(out.entries)
+  })
+
+  it('a draft entry goes to the model and back without its figures being taken apart again', () => {
+    const before = read({ rent_total: 1_150_000, deposit: 200_000, deposit_included: 'yes' }).entries
+    const [again] = read({ rent_total: 950_000, deposit: 200_000, deposit_included: 'yes' }, before).entries
+    expect(again).toMatchObject({ rent_total: 950_000, deposit: 200_000 })
+
+    const part = read({ rent_total: 450_000, paid_amount: 100_000, deposit: 200_000 }).entries
+    const asked = parseIntakeRequest({ orgId: ORG, text: 'tunai', today: '2026-12-31', rooms: ROOMS, draft: part })
+    expect(asked.draft).toEqual(part)
+    const sent = intakeUserText(asked)
+    expect(sent).toContain('"paid_amount":100000,"deposit":200000,"deposit_paid":"no"')
+    expect(sent).not.toContain('warnings')
+    expect(sent).not.toContain('Ada DP')
   })
 })
 

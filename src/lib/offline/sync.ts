@@ -23,8 +23,9 @@
  *     the server already (a lost response): it is read back and counted as delivered. "Nomor tagihan sudah dipakai":
  *     the next free number of that invoice's month is worked out from the server's invoices and the insert is tried
  *     again (at most 3 times); the change is recorded.
- *   - a chat message (intake_messages, SPEC 7.36) is never held: it must not stop the records behind it. A refused one
- *     waits (with the messages after it) for a later run, and leaves the queue at its MAX_MESSAGE_REFUSALS'th refusal
+ *   - a chat message (intake_messages, SPEC 7.36) is never held: it must not stop the records behind it. "Duplicate
+ *     primary key" = delivered (not read back); any other refusal makes it wait (with the messages after it) for a later
+ *     run, and it leaves the queue at its MAX_MESSAGE_REFUSALS'th refusal
  *   - a rent payment is first checked against the server: its invoice must still exist (not void) and the rent payments
  *     the server already holds for it (made from another device meanwhile) plus this one must not exceed the total,
  *     otherwise the entry is held ("hold and ask", the owner's rule) and nothing is sent. After a payment was delivered
@@ -580,6 +581,11 @@ export class OutboxSync {
     } catch (err) {
       if (isFetchFailure(err)) return { kind: 'network' }
       const message = messageOf(err)
+      // a chat message is never held, so it leaves here: whatever its refusal says, the records behind it go on
+      if (entry.table === 'intake_messages') {
+        // the id is the device's, so a repeat means the server has it (a lost response)
+        return isDuplicateKey(message, entry.table) ? this.finish(entry, null, generation) : this.refusedMessage(entry, generation)
+      }
       try {
         if (isDuplicateKey(message, entry.table)) return await this.alreadyThere(entry, generation)
         if (entry.table === 'invoices' && NUMBER_TAKEN_RE.test(message)) return await this.renumberAndSend(entry, generation)
@@ -587,7 +593,6 @@ export class OutboxSync {
         if (isFetchFailure(inner)) return { kind: 'network' }
         return this.hold(entry, messageOf(inner), generation)
       }
-      if (entry.table === 'intake_messages') return this.refusedMessage(entry, generation)
       return this.hold(entry, message, generation)
     }
   }
