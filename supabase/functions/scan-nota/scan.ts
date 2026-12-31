@@ -183,6 +183,7 @@ export interface ModelPrice {
  * missing here is priced at the dearest entry and marked priced: false, so the estimate errs toward less credit left.
  */
 export const SCAN_PRICES: Readonly<Record<string, ModelPrice>> = {
+  'claude-opus-5-6': { input: 4, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20 },
   'claude-opus-5-5': { input: 4, cacheWrite5m: 5, cacheWrite1h: 8, cacheRead: 0.2, output: 20 },
   'claude-opus-5': { input: 5, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25 },
   'claude-opus-4-8': { input: 5, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheRead: 0.5, output: 25 },
