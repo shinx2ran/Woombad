@@ -1963,6 +1963,21 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   Tempel. Belum masuk akun: sesudah masuk, aplikasi kembali ke alamat yang sama.
 
 #### 7.36.3 Pembacaan: fungsi `parse-intake` dan aturan di perangkat
+- **Pembaca hanya mengusulkan; orang yang menyatakan uangnya diterima.** Daftar kata tidak bisa lengkap, jadi penjaga
+  terakhir adalah centang di formulir yang dibuka dari percakapan:
+  - **Check-in**: bila isian saat itu mencatat uang diterima (Z > 0, sewa dan/atau deposit), tepat di atas Simpan ada
+    kotak **"Uang Rp Z sudah saya terima tunai (sewa Rp X, deposit Rp Y)"** (cara bayar dengan kata: tunai, transfer,
+    QRIS, ...). Selalu mulai kosong, dan kosong lagi setiap kali Z, cara bayar, atau salah satu bagiannya berubah, juga
+    bila dikembalikan ke angka semula. Selama kosong, Simpan tidak menyimpan apa pun dan di sampingnya tertulis "Centang
+    dulu bahwa uangnya sudah diterima." Z = 0: tanpa kotak, "Belum ada uang diterima", tidak ada baris pembayaran. Kotak
+    ini menggantikan "Sudah saya periksa".
+  - **Pengeluaran** yang jumlahnya terisi dari pesan: kotak **"Pengeluaran Rp N sudah benar"** dengan aturan yang sama.
+  - Formulir yang dibuka dari papan kamar, tombol "Check-in cepat", atau halaman Pengeluaran tidak berubah. Check-out dari
+    percakapan hanya membuka halaman sewa, tanpa uang yang terisi.
+- **Yang tidak dipakai disebut**: bagian pesan yang tidak menjadi kamar, tanggal, nama, harga, atau cara bayar, dan frasa
+  berpenanda ragu yang disisihkan `hideOffTopic`, dikutip dalam satu peringatan: "Bagian pesan ini tidak dipakai: "…";
+  pastikan uangnya sudah diterima." Rentang tanggal tanpa penanda ragu hanya disamarkan agar angkanya tidak dibaca sebagai
+  uang, jadi tidak dikutip. Satu atau dua kata tepat sesudah kamar dianggap nama tamu.
 - **Aturan uang** (sama untuk AI dan aturan di perangkat) **gagal aman**: uang dicatat diterima hanya bila pesannya
   **menyatakannya**. Formulir tidak pernah diisi angka yang tidak jelas disebut pesan. Daftar kata tidak akan pernah
   lengkap, karena itu bawaannya "belum diterima".
@@ -1982,6 +1997,16 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
     uang ("titip 100rb", "uang masuk besok", "bayar belum"). Bila sewanya disebut lunas / sudah bayar di klausa yang sama
     dengan jumlahnya, klausa lain tentang ktp, kunci, motor, kamar, atau tamu tidak membuat ragu; "nanti tambah lagi" hanya
     dilepas oleh "lunas".
+  - **Aturan umum per klausa**: frasa hanya boleh dianggap soal menginap atau hal lain bila klausanya tidak memuat kata bayar
+    atau uang lain (bayar, dibayar, lunas, dilunasi, tf, transfer, setor, kasih, serah, uang, duit, dp, bank, rekening, bca,
+    bri, bni, mandiri, qris, dana, gopay, ovo) selain yang menempel pada jumlahnya. Jadi "keluar besok" = menginap, "keluar
+    besok langsung bayar" = ragu. "masuk besok" sesudah tf / transfer / qris = uangnya yang masuk. Kata bayar tanpa jumlah,
+    cara, atau "sudah" ("ktp ditahan sampai dibayar") = ragu; begitu juga janji, izin, maksimal, tenggang, telat, refund,
+    dan pertanyaan ("lunas?").
+  - **Tanda terima lain**: "uang sudah saya terima", "uangnya sudah masuk", "sudah masuk rekening", dan "bayar 400rb tgl 31"
+    bila tanggal itu hari ini atau hari pertama menginap yang tidak di masa depan.
+  - **Jumlah yang cocok membuktikan angkanya, bukan penerimaannya**: "400rb deposit 100rb total 500rb, cash depositnya" →
+    sewa 400.000 diterima 0, deposit 100.000 diterima, dengan peringatan.
   - **Tanpa harga sewa tidak pernah lunas** (AI dan aturan di perangkat). Satu-satunya jumlah yang dinyatakan diterima ("bayar
     500rb cash") menjadi sewanya; bila ada jumlah lain, jumlah yang dibayar menjadi DP dengan peringatan bahwa tagihan
     mengikuti tarif kamar; selain itu 0 dengan peringatan. Satu jumlah untuk beberapa kamar ("1a dan 3b semua lunas total
@@ -1990,8 +2015,8 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   - Sewa tidak dinyatakan lunas: bila ada bagian yang jelas ("baru 300", "dp 100rb", "bayar 500rb kurang 200rb") diisi
     sebagai DP, selain itu `paid_amount` = 0. Selalu ada baris peringatan; bila karena penanda, penandanya disebut.
     Formulir: "Sudah dibayar lunas" tidak dicentang, "DP dibayar sekarang" terisi (7.4, catatan "DP"). DP yang tidak
-    lebih kecil dari Total bayar ditahan sampai totalnya dibetulkan, "Sudah dibayar lunas" dicentang, atau **Sudah saya
-    periksa** dicentang.
+    lebih kecil dari Total bayar disebut di samping Simpan dan, seperti semua uang, baru tersimpan sesudah kotak
+    "sudah saya terima" dicentang.
   - **Deposit** diterima hanya bila jumlahnya disebut, tidak ada penanda ragu pada bagian deposit (nyusul, kurang,
     belum, nanti, besok, "bulan depan", "tgl N", cicil), **sewanya lunas**, dan bila disebut jumlah total / transfer,
     jumlah itu sama dengan sewa + deposit (transfer sebesar sewa saja = deposit belum diterima). Selain itu "Deposit
@@ -2004,7 +2029,8 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   - **Jumlah tanpa nama di samping deposit** ("450rb deposit 100rb total 550rb lunas", "450rb deposit 100rb tf 550rb") = sewa
     hanya bila sewa + deposit (+ biaya tambahan) persis sama dengan total atau uang yang diserahkan.
   - **"kamar 300"** di samping kamar lain yang ada di daftar = harga 300.000, bukan kamar kedua (tiga angka berakhiran 0 atau
-    5 yang bukan nama kamar; tidak sesudah "dan").
+    5 yang bukan nama kamar; tidak sesudah "dan"), hanya bila pesan memuat jumlah uang lain. Bila itu satu-satunya jumlah,
+    atau sesudah sebelah / depan / samping / teman / dekat, itu kamar lain: sewa tidak diisi, dengan peringatan.
   - **Per malam / minggu / bulan** di posisi mana pun (permalam, per malam, /malam, semalam, semalamnya, "satu malam",
     "1 malam" bila menginap lebih lama, tiap/setiap malam, perhari, harian, mingguan, bulanan, "3 x 150rb"): harga ×
     lama menginap. "bayar semalam X" / "bayar X malam pertama" pada menginap lebih lama = X sudah dibayar dari X × jumlah
@@ -2017,9 +2043,11 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
     "sewa 600rb baru 300" → 300.000. "bayar 300rb, besok lagi" → sewa tidak diisi (tarif kamar), diterima 300.000.
   - Balasan susulan ("belum bayar", "dp 100rb", "kurang 200rb", "deposit belum") mengubah yang diterima pada draf, bukan
     sewanya; "sudah lunas" / "bayar 600rb" / "250rb cash" / "250rb lunas" mengisi draf yang hanya belum menyebut uangnya
-    diterima, dan "250rb" melengkapi draf "lunas" yang belum berharga. "belum bayar" atau DP pada draf hanya diganti oleh
+    diterima, dan "250rb" melengkapi draf "lunas" yang belum berharga. "belum bayar" pada draf hanya diganti oleh
     "250rb lunas"; pada bacaan AI juga oleh "lunas" / "sudah bayar" saja bila harga sewanya sudah diketahui. DP pada draf tidak
-    hilang karena balasan yang tidak menyebutnya, kecuali pesan baru menyatakan sewa lunas. Draf dengan beberapa check-in
+    hilang karena balasan yang tidak menyebutnya, kecuali pesan baru menyatakan sewa lunas. **"300rb lunas" pada draf ber-DP**
+    (jumlahnya bukan sewa draf) tidak mengubah sewa maupun DP: "Pelunasan disebut: periksa jumlah yang diterima". **Balasan
+    yang berakhir "?"** tidak mengubah apa pun dan dijawab bahwa itu terbaca sebagai pertanyaan. Draf dengan beberapa check-in
     tanpa kamar disebut: tidak satu pun dicatat dibayar.
   - Aplikasi memeriksa lagi balasan AI (`guardPayments`) dengan aturan yang sama, **per check-in terhadap bagian pesannya
     sendiri** (dipisah per paragraf, baris, koma / titik koma, lalu "dan kamar"; tiap klausa ikut kamar yang disebutnya);
@@ -2041,8 +2069,11 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 - **Aturan di perangkat** (`parseIntakeByRules`) dipakai di Mode Demo, saat server tidak terjangkau, bila fungsinya belum
   dipasang, atau belum aktif / kredit habis (pesan server ikut ditampilkan). Sifatnya perkiraan: nilai yang tidak
   terbaca dibiarkan kosong dan disebut, dan dua kejadian dalam satu paragraf tidak dibaca. Kamar dari daftar + lama menginap +
-  jumlah uang dibaca sebagai check-in juga tanpa kata "check in", kecuali ada kata keluar, belanja, atau perpanjangan
-  ("2 malam lagi", "perpanjang").
+  jumlah uang diusulkan sebagai check-in juga tanpa kata "check in", tetapi **selalu dengan uang diterima 0** (juga
+  deposit) dan peringatan "Tidak ada kata check-in: pastikan ini tamu masuk". Tidak menjadi isian bila ada kata uang keluar
+  (refund, dikembalikan, balikin, kembali), pekerjaan (tukang, servis, cuci, cat, perbaikan, ganti, beli, laundry), keluar
+  (out, keluar, checkout), perpanjangan (perpanjang, nambah, tambah, lanjut, "2 malam lagi"), atau "?". "a15 masuk" dihitung
+  sebagai kata check-in.
 
 #### 7.36.4 Anggota "Hanya input"
 - Saklar **Hanya input** per anggota **staf** di Pengaturan (`organization_members.input_only`, diubah pemilik/admin

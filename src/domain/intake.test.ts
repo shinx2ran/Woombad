@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { composeReply, guardPayments, hasPayment, matchRoomName, normalizeIntakeResult, OFF_TOPIC_REPLY, parseIntakeByRules, type IntakeCheckIn, type IntakeCheckOut, type IntakeEntry, type IntakeExpense } from './intake'
+import { composeReply, guardPayments, hasPayment, matchRoomName, NO_CHECK_IN_WORD_WARNING, normalizeIntakeResult, OFF_TOPIC_REPLY, parseIntakeByRules, type IntakeCheckIn, type IntakeCheckOut, type IntakeEntry, type IntakeExpense } from './intake'
 
 // Pesan bibi -> isian form. Invented names and figures only.
 const ROOMS = ['A15', 'D1', 'D2', 'D08', 'B3', '101']
@@ -660,14 +660,20 @@ describe('parseIntakeByRules: "kamar 300" beside a known room is a price', () =>
   it('counts in the check of a server reading too', () => {
     const entry = { ...checkIn('check in 1d 1 malam hari ini'), rent_total: 300_000, paid_amount: null }
     delete entry.warnings
-    expect(guardPayments({ entries: [entry], unclear: [] }, 'check in 1d kamar 300 1 malam cash').entries).toEqual([entry])
+    expect(guardPayments({ entries: [entry], unclear: [] }, 'check in 1d kamar 300 1 malam extra bed 100 cash').entries).toEqual([entry])
+    // the only number of the message names a room, not a price (SPEC 7.36.3): no rent, nothing received
+    const [alone] = guardPayments({ entries: [entry], unclear: [] }, 'check in 1d kamar 300 1 malam cash').entries as IntakeCheckIn[]
+    expect(alone).toMatchObject({ rent_total: null, paid_amount: 0 })
+    expect(alone.warnings?.[0]).toBe('Disebut "kamar 300": dibaca sebagai kamar lain, bukan harga sewa.')
   })
 })
 
 describe('parseIntakeByRules: a check-in without the words "check in"', () => {
   it.each([
-    ['kamar 15a 1 malam 250rb tf', { room: 'A15', quantity: 1, rent_total: 250_000, paid_amount: null, method: 'transfer' }],
-    ['a15 3 malam 28 sampai 31 bayar 840rb', { room: 'A15', quantity: 3, start_date: '2026-12-28', rent_total: 840_000, paid_amount: null }],
+    ['kamar 15a 1 malam 250rb tf', { room: 'A15', quantity: 1, rent_total: 250_000, paid_amount: 0, method: 'transfer', warnings: [NO_CHECK_IN_WORD_WARNING] }],
+    ['a15 3 malam 28 sampai 31 bayar 840rb', { room: 'A15', quantity: 3, start_date: '2026-12-28', rent_total: 840_000, paid_amount: 0 }],
+    // 'masuk' beside the room says it: paid as written
+    ['a15 masuk semalam 250rb cash', { room: 'A15', quantity: 1, rent_total: 250_000, paid_amount: null }],
     ['kamar 15a 1 malam 250rb', { room: 'A15', rent_total: 250_000, paid_amount: 0 }],
     ['kamar 15a 1 malam 250rb belum bayar', { room: 'A15', rent_total: 250_000, paid_amount: 0 }],
   ])('%s', (text, expected) => {

@@ -42,7 +42,12 @@ export interface ExpenseFormModalProps {
   onSaved?: (expenseDate: string, saved: ExpenseDraft) => void
   /** "Scan nota" instead (SPEC 7.16): the page closes this form and opens the scan sheet */
   onScan?: () => void
+  /** the amount was filled from a chat message (SPEC 7.36.3): it is saved only after a tick, asked again when it changes */
+  confirmAmount?: boolean
 }
+
+/** why Save waits when the amount came from a chat message */
+export const AMOUNT_UNTICKED_MESSAGE = 'Centang dulu bahwa jumlahnya sudah benar.'
 
 // Same limit as the `receipts` bucket (supabase/schema.sql): a bigger photo would be refused by Storage.
 const MAX_RECEIPT_BYTES = 5 * 1024 * 1024
@@ -58,7 +63,7 @@ function initialPropertyValue(initial: ExpenseDraft, mode: ExpenseFormMode, sele
  * Create / edit / duplicate form. Mounted fresh for every open (the page gives it a new `key`),
  * so state can be initialised from props without sync effects.
  */
-export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onSaved, onScan }: ExpenseFormModalProps) {
+export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onSaved, onScan, confirmAmount = false }: ExpenseFormModalProps) {
   const { repo, role, properties, selectedPropertyId, isLocalMode } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
@@ -73,6 +78,10 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const [category, setCategory] = useState<ExpenseCategory>(initial.category)
   const [leaseId, setLeaseId] = useState(initial.lease_id ?? '')
   const [amount, setAmount] = useState(initial.amount)
+  /** the amount the person ticked, null while unticked */
+  const [confirmedAmount, setConfirmedAmount] = useState<number | null>(null)
+  if (confirmedAmount !== null && confirmedAmount !== amount) setConfirmedAmount(null)
+  const amountUnconfirmed = confirmAmount && amount > 0 && confirmedAmount !== amount
   const [description, setDescription] = useState(initial.description)
   const [vendor, setVendor] = useState(initial.vendor ?? '')
   const [split, setSplit] = useState(false)
@@ -167,7 +176,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
     const values = { expense_date: expenseDate, property, category, lease_id: isRefund ? leaseId : '', amount, description }
     const nextErrors = validateExpenseForm(values)
     setErrors(nextErrors)
-    if (Object.keys(nextErrors).length > 0) return
+    if (Object.keys(nextErrors).length > 0 || amountUnconfirmed) return
 
     setSaving(true)
     try {
@@ -225,6 +234,16 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   }
 
   const splitParts = canSplit && split ? splitEvenly(amount, properties.length) : null
+  const buttons = (
+    <>
+      <Button variant="ghost" onClick={onClose} disabled={saving}>
+        Batal
+      </Button>
+      <Button type="submit" form="expense-form" loading={saving || preparingPhoto}>
+        {isEdit ? 'Simpan perubahan' : 'Simpan'}
+      </Button>
+    </>
+  )
   const hasStoredReceipt = Boolean(initial.receipt_path) && !removeReceipt && !file
 
   return (
@@ -233,14 +252,24 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
       onClose={onClose}
       title={title}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={saving}>
-            Batal
-          </Button>
-          <Button type="submit" form="expense-form" loading={saving || preparingPhoto}>
-            {isEdit ? 'Simpan perubahan' : 'Simpan'}
-          </Button>
-        </>
+        confirmAmount && amount > 0 ? (
+          <div className="flex w-full flex-col gap-2">
+            <label className="flex items-start gap-2 text-sm font-medium text-slate-900">
+              <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-brand-700" checked={!amountUnconfirmed} onChange={(e) => setConfirmedAmount(e.target.checked ? amount : null)} />
+              {`Pengeluaran ${formatRupiah(amount)} sudah benar`}
+            </label>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {amountUnconfirmed && (
+                <p className="order-last w-full text-right text-xs text-red-700 sm:order-first sm:mr-auto sm:w-auto" role="status" data-testid="expense-unticked">
+                  {AMOUNT_UNTICKED_MESSAGE}
+                </p>
+              )}
+              {buttons}
+            </div>
+          </div>
+        ) : (
+          buttons
+        )
       }
     >
       <form id="expense-form" onSubmit={submit} className="space-y-4" noValidate>

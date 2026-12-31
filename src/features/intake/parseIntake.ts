@@ -123,6 +123,6 @@ export async function parseIntake(args: {
     throw new ParseIntakeError('upstream', 'Hasil baca tidak lengkap. Coba lagi.')
   }
   // the message's own words about part payment hold, also against a reading that left them out
-  const checked = guardPayments(normalizeIntakeResult(result, { roomNames }), text, draft)
+  const checked = guardPayments(normalizeIntakeResult(result, { roomNames }), text, draft, today)
   return { ...checked, reply: checked.reply || composeReply(checked), engine: 'ai' }
 }

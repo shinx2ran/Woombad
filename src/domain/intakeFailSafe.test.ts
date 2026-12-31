@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { guardPayments, NOT_AFFIRMED_WARNING, PAID_NO_PRICE_WARNING, parseIntakeByRules, RENT_BY_RATE_WARNING, type IntakeCheckIn, type IntakeEntry } from './intake'
-import { findPaymentDoubts, PAYMENT_DOUBT_MARKERS } from './paymentDoubts'
+import {
+  DEPOSIT_ONLY_WARNING,
+  DEPOSIT_UNPAID_WARNING,
+  guardPayments,
+  NO_CHECK_IN_WORD_WARNING,
+  NOT_AFFIRMED_WARNING,
+  PAID_OFF_AFTER_DP_WARNING,
+  QUESTION_REPLY,
+  PAID_NO_PRICE_WARNING, parseIntakeByRules, RENT_BY_RATE_WARNING, type IntakeCheckIn, type IntakeEntry } from './intake'
+import { findPaymentDoubts, hideOffTopic, PAYMENT_DOUBT_MARKERS } from './paymentDoubts'
 
 // SPEC 7.36, money fails safe: money is recorded as received only when the message affirms it. Invented names.
 
@@ -334,9 +342,11 @@ const reading = (over: Partial<IntakeCheckIn> = {}): IntakeCheckIn => ({
   extras: [],
   ...over,
 })
-const guarded = (text: string, entries: IntakeCheckIn[], draft: IntakeEntry[] = []) => guardPayments({ entries, unclear: [] }, text, draft).entries as IntakeCheckIn[]
+const guarded = (text: string, entries: IntakeCheckIn[], draft: IntakeEntry[] = []) => guardPayments({ entries, unclear: [] }, text, draft, '2026-12-31').entries as IntakeCheckIn[]
 const sums = (e: IntakeCheckIn) => ({ rent: e.rent_total, paid: e.paid_amount })
 const warned = (e: IntakeCheckIn) => (e.warnings ?? []).join(' ')
+/** only the line that quotes the words of the message that were not used, or were hidden */
+const quotes = (words: string) => [`Bagian pesan ini tidak dipakai: ${words}; pastikan uangnya sudah diterima.`]
 
 describe('a check-in without a rent is never paid in full', () => {
   const none = { rent_total: null }
@@ -384,21 +394,22 @@ describe('a check-in without a rent is never paid in full', () => {
 
 describe('the days of the stay are not the day of a payment', () => {
   it.each([
-    ['masuk kamar a15 2 malam hari ini dan besok bayar 500rb transfer', { room: 'A15', rent_total: 500_000, start_date: '2026-12-31', quantity: 2 }],
-    ['check in kamar 1a budi 1 malam sampai besok bayar 250rb cash', { room: 'A1', rent_total: 250_000, start_date: '2026-12-31', quantity: 1 }],
-    ['check in kamar 1a bayar 840rb cash tgl 28 sampai 31', { room: 'A1', rent_total: 840_000, start_date: '2026-12-28', quantity: 3 }],
-    ['check in kamar 1a bayar 840rb cash tgl 28-31', { room: 'A1', rent_total: 840_000, start_date: '2026-12-28', quantity: 3 }],
-    ['check in kamar 1a 2 malam sudah bayar 500rb cash sampai hari jumat', { room: 'A1', rent_total: 500_000, quantity: 2 }],
-    ['check in kamar 1a 1 malam bayar 250rb cash masuk besok', { rent_total: 250_000, start_date: '2027-01-01' }],
-    ['check in kamar 1a 1 malam bayar 250rb cash keluar tgl 31', { rent_total: 250_000, start_date: '2026-12-30' }],
-    ['check in kamar 1a 1 malam bayar 250rb cash nanti keluar tgl 31', { rent_total: 250_000, start_date: '2026-12-30' }],
-  ])('%s', (text, expected) => {
+    ['masuk kamar a15 2 malam hari ini dan besok bayar 500rb transfer', { room: 'A15', rent_total: 500_000, start_date: '2026-12-31', quantity: 2 }, '"hari ini dan besok"'],
+    ['check in kamar 1a budi 1 malam sampai besok bayar 250rb cash', { room: 'A1', rent_total: 250_000, start_date: '2026-12-31', quantity: 1 }, '"sampai besok"'],
+    ['check in kamar 1a bayar 840rb cash tgl 28 sampai 31', { room: 'A1', rent_total: 840_000, start_date: '2026-12-28', quantity: 3 }, '"tgl 28 sampai 31"'],
+    ['check in kamar 1a bayar 840rb cash tgl 28-31', { room: 'A1', rent_total: 840_000, start_date: '2026-12-28', quantity: 3 }, '"tgl 28-31"'],
+    ['check in kamar 1a 2 malam sudah bayar 500rb cash sampai hari jumat', { room: 'A1', rent_total: 500_000, quantity: 2 }, '"sampai hari jumat"'],
+    ['check in kamar 1a 1 malam bayar 250rb cash masuk besok', { rent_total: 250_000, start_date: '2027-01-01' }, '"masuk besok"'],
+    ['check in kamar 1a 1 malam bayar 250rb cash keluar tgl 31', { rent_total: 250_000, start_date: '2026-12-30' }, null],
+    ['check in kamar 1a 1 malam bayar 250rb cash nanti keluar tgl 31', { rent_total: 250_000, start_date: '2026-12-30' }, '"nanti keluar tgl 31"'],
+    // the last column: a phrase with a doubt word in it is taken for the stay, and quoted; 'keluar tgl 31' has none
+  ])('%s', (text, expected, quoted) => {
     const e = ruled(text)
     expect(e).toMatchObject({ ...expected, paid_amount: null })
-    expect(e.warnings).toBeUndefined()
+    expect(e.warnings).toEqual(quoted ? quotes(quoted) : undefined)
     const [ai] = guarded(text, [reading({ ...expected, tenant_name: null })])
     expect(sums(ai)).toEqual({ rent: expected.rent_total, paid: null })
-    expect(ai.warnings).toBeUndefined()
+    expect(ai.warnings).toEqual(quoted ? quotes(quoted) : undefined)
   })
 
   it.each([
@@ -491,8 +502,12 @@ describe('the price that answers the question about it', () => {
         expect(sums(ruled(text, draft(words))), `${words} / ${text}`).toEqual({ rent: 250_000, paid })
         expect(sums(guarded(text, [reading()], draft(words))[0]), `AI ${words} / ${text}`).toEqual({ rent: 250_000, paid })
       }
-      expect(sums(ruled('250rb lunas', draft(words))), words).toEqual({ rent: 250_000, paid: null })
-      expect(sums(guarded('250rb lunas', [reading()], draft(words))[0]), words).toEqual({ rent: 250_000, paid: null })
+      // after a DP '250rb lunas' may be the rest or the whole: the draft keeps its figures, with a line about it
+      const settled = words === 'dp 100rb' ? { rent: null, paid: 100_000 } : { rent: 250_000, paid: null }
+      for (const e of [ruled('250rb lunas', draft(words)), guarded('250rb lunas', [reading()], draft(words))[0]]) {
+        expect(sums(e), words).toEqual(settled)
+        if (settled.paid) expect(e.warnings, words).toContain(PAID_OFF_AFTER_DP_WARNING)
+      }
     }
   })
 })
@@ -519,7 +534,12 @@ describe('ordinary words are not doubts about the money', () => {
       const text = `check in kamar 1a 1 malam 250rb lunas cash${joint}${words}`
       for (const e of [ruled(text), guarded(text, [reading()])[0]]) {
         expect(sums(e), text).toEqual({ rent: 250_000, paid: null })
-        expect(e.warnings, text).toBeUndefined()
+        // no doubt about the money, but not silent either
+        if (words.startsWith('tf ')) expect(e.warnings, text).toBeUndefined()
+        else {
+          expect(e.warnings, text).toHaveLength(1)
+          expect(warned(e), text).toMatch(/^Bagian pesan ini tidak dipakai: ".+; pastikan uangnya sudah diterima\.$/)
+        }
       }
     }
   })
@@ -597,5 +617,192 @@ describe('two rooms on one line: each clause goes to the room it names', () => {
     const same = [reading(), reading({ room: 'B3' })]
     expect(guarded('kamar 1a dan 3b 250rb lunas', same).map((e) => e.paid_amount)).toEqual([0, 0])
     expect(guarded('kamar 1a dan 3b masing masing 250rb lunas', same).map((e) => e.paid_amount)).toEqual([null, null])
+  })
+})
+
+// ---- SPEC 7.36.3, the reader only proposes: what it does not use is quoted, and nothing in doubt is received ----
+
+const IN = 'check in d2 2 malam'
+/** rent, rent received and deposit received, as a plain Save would record them */
+const proposed = (e: IntakeCheckIn) => [e.rent_total, e.paid_amount ?? e.rent_total, e.deposit_unpaid ? 0 : (e.deposit ?? 0)]
+const both = (text: string, over: Partial<IntakeCheckIn> = {}) => [ruled(text), guarded(text, [reading({ room: 'D2', quantity: 2, rent_total: 400_000, ...over })])[0]]
+
+describe('words that were hidden or not used are quoted', () => {
+  it('hideOffTopic hands back each hidden phrase that carried a doubt', () => {
+    expect(hideOffTopic('250rb lunas cash, ktp belum difoto').quoted).toEqual(['ktp belum difoto'])
+    // a plain range of days hides no doubt: only its numbers are kept from being read as sums
+    expect(hideOffTopic('tanggal 28 des sampai tanggal 4 bayar 950rb').quoted).toEqual([])
+  })
+
+  it('does not hide a phrase whose clause speaks of money', () => {
+    for (const words of ['keluar besok langsung bayar', 'sampai besok dibayar', 'uang sama ktp nyusul', 'tamu batal']) expect(hideOffTopic(`400rb cash, ${words}`).quoted, words).toEqual([])
+  })
+
+  it.each([
+    ['400rb cash, orangnya kabur', '"kabur"'],
+    ['400rb lunas, katanya', '"katanya"'],
+    ['400rb cash, uangnya di bapak', '"bapak"'],
+    ['400rb cash senin', '"cash senin"'],
+    ['400rb cash, tamu ke atm', '"ke atm"'],
+    ['400rb cash, temannya yang bawa', '"temannya yang bawa"'],
+  ])('%s', (words, quoted) => {
+    for (const e of both(`${IN} ${words}`)) {
+      expect(proposed(e)).toEqual([400_000, 400_000, 0])
+      expect(e.warnings).toEqual(quotes(quoted))
+    }
+  })
+
+  it('an ordinary message stays without a line', () => {
+    for (const words of ['400rb cash', 'sudah bayar 400rb via tf bca', '400rb lunas, makasih bu', 'keluar tgl 2, 400rb tunai']) for (const e of both(`${IN} ${words}`)) expect(e.warnings, words).toBeUndefined()
+  })
+
+  it('stays short enough to come back from the server whole', () => {
+    const e = ruled(`${IN} 400rb cash, ${Array.from({ length: 30 }, (_, i) => `aneh${'x'.repeat(i)} sekali`).join(', ')}`)
+    for (const w of e.warnings ?? []) expect(w.length).toBeLessThanOrEqual(200)
+    expect(warned(e)).toContain('…')
+  })
+})
+
+describe('a room, a length and a sum without a check-in word', () => {
+  it.each([
+    'a15 refund 1 malam 250rb cash',
+    'a15 dikembalikan 1 malam 250rb tf',
+    'a15 balikin 1 malam 250rb cash',
+    'tukang ac a15 1 hari 250rb lunas',
+    'cuci ac a15 sehari 75rb cash',
+    'cat kamar a15 2 hari 300rb cash',
+    'a15 out 2 malam 250rb cash',
+    'a15 diperpanjang 1 malam 250rb cash',
+    'a15 nambah semalam 250rb cash',
+    'a15 laundry 2 hari 50rb cash',
+    'a15 1 malam 250rb cash ada kosong?',
+  ])('no entry: %s', (text) => {
+    expect(rules(text).entries.filter((e) => e.kind === 'checkin')).toEqual([])
+  })
+
+  it('is proposed with nothing received, deposit included', () => {
+    const e = ruled('kamar 15a 1 malam 250rb tf')
+    expect(proposed(e)).toEqual([250_000, 0, 0])
+    expect(e.warnings).toEqual([NO_CHECK_IN_WORD_WARNING])
+    const held = ruled('kamar 15a 1 malam 250rb deposit 100rb cash')
+    expect(proposed(held)).toEqual([250_000, 0, 0])
+    expect(held).toMatchObject({ deposit: 100_000, deposit_unpaid: true, warnings: [NO_CHECK_IN_WORD_WARNING, DEPOSIT_UNPAID_WARNING] })
+  })
+})
+
+describe('"kamar 200" beside the room of the message is a room, not a price', () => {
+  it.each(['sebelah kamar 200 cash', 'depan kamar 100 lunas', 'samping kamar 205 lunas', 'teman kamar 200 lunas', 'dekat kamar 200 cash', 'kamar 200 lunas'])('%s', (words) => {
+    const price = Number(/\d+/.exec(words)![0]) * 1_000
+    for (const e of both(`${IN} ${words}`, { rent_total: price })) {
+      expect(sums(e)).toEqual({ rent: null, paid: 0 })
+      expect(warned(e)).toContain('dibaca sebagai kamar lain, bukan harga sewa.')
+    }
+  })
+
+  it('a price written beside it is still the price', () => {
+    expect(proposed(ruled(`${IN} depan kamar 100 400rb cash`))).toEqual([400_000, 400_000, 0])
+  })
+})
+
+describe('a clause that speaks of paying, or of something put off, is a doubt', () => {
+  it.each([
+    '400rb cash, keluar besok langsung bayar',
+    '400rb cash, pulang besok sekalian bayar',
+    '400rb cash, sampai besok dibayar',
+    '400rb cash, nanti keluar dikasih',
+    '400rb cash, nanti keluar dilunasi',
+    '400rb cash, besok datang setor',
+    '400rb cash, izin sampai besok',
+    '400rb cash maksimal sampai besok',
+    '400rb cash janji untuk besok',
+    '400rb lunas, tamu belum kasih',
+    '400rb sudah bayar, orangnya belum kasih',
+    '400rb sudah tf, tamu gagal',
+    '400rb lunas, tamu batal',
+    '400rb tf bca masuk besok',
+    '400rb qris masuk besok',
+    'sudah tf 400rb beda bank masuk besok',
+    '400rb transfer antar bank masuk besok pagi',
+    '400rb cash, uang sama ktp nyusul',
+    '400rb cash, uang dan ktp belum',
+    '400rb cash, kunci belum dikasih sebelum bayar',
+    '400rb cash, titip motor sampai dibayar',
+    '400rb cash, motor dititip jaminan bayar',
+    '400rb cash orangnya belum datang bayar',
+    '400rb cash, ktp ditahan sampai dibayar',
+    '400rb cash, sampai tgl 2 bayar',
+    // of the same kind, not in the list that was reported
+    '400rb cash, besok temannya serahkan',
+    '400rb lunas, telat',
+    '400rb cash ya?',
+    '400rb cash refund',
+  ])('%s', (words) => {
+    for (const e of both(`${IN} ${words}`)) {
+      expect(proposed(e)).toEqual([400_000, 0, 0])
+      expect(warned(e)).toContain('Pesan memuat "')
+    }
+  })
+})
+
+describe('sums that add up prove the sums, not the receipt', () => {
+  it.each(['cash depositnya', 'deposit cash', 'depositnya tf'])('400rb deposit 100rb total 500rb, %s: only the deposit', (words) => {
+    for (const e of both(`${IN} 400rb deposit 100rb total 500rb, ${words}`, { deposit: 100_000 })) {
+      expect(proposed(e)).toEqual([400_000, 0, 100_000])
+      expect(e.warnings).toEqual([DEPOSIT_ONLY_WARNING])
+    }
+  })
+
+  it('a method for everything still counts for both', () => {
+    for (const e of both(`${IN} 400rb deposit 100rb total 500rb cash`, { deposit: 100_000 })) expect(proposed(e)).toEqual([400_000, 400_000, 100_000])
+  })
+})
+
+describe('"lunas" and a question after a draft with a DP', () => {
+  const dp = () => [reading({ room: 'D2', quantity: 2, rent_total: 400_000, paid_amount: 100_000, warnings: ['Ada DP atau kekurangan bayar: contoh'] })]
+
+  it.each(['300rb lunas', '100rb lunas'])('%s keeps the rent and the DP', (text) => {
+    for (const e of [ruled(text, dp()), guarded(text, [reading({ room: 'D2', quantity: 2, rent_total: 300_000 })], dp())[0]]) {
+      expect(proposed(e)).toEqual([400_000, 100_000, 0])
+      expect(e.warnings).toContain(PAID_OFF_AFTER_DP_WARNING)
+    }
+  })
+
+  it('the rent of the draft with "lunas" settles it; a room without a rent beside another guest keeps its DP', () => {
+    expect(proposed(ruled('400rb lunas', dp()))).toEqual([400_000, 400_000, 0])
+    const two = [{ ...dp()[0], rent_total: null }, reading({ room: 'B3' })]
+    const out = rules('300rb lunas', two).entries as IntakeCheckIn[]
+    expect(out.map(sums)).toEqual([{ rent: null, paid: 100_000 }, { rent: 250_000, paid: null }])
+    expect(out[0].warnings).toContain(PAID_OFF_AFTER_DP_WARNING)
+  })
+
+  it.each(['400rb lunas?', 'sudah lunas?', '300rb cash?'])('%s changes nothing and is answered as a question', (text) => {
+    const out = rules(text, dp())
+    expect(out.entries).toEqual(dp())
+    expect(out.reply).toBe(QUESTION_REPLY)
+    const [ai] = guarded(text, [reading({ room: 'D2', quantity: 2, rent_total: 300_000 })], dp())
+    expect(ai).toEqual(dp()[0])
+  })
+})
+
+describe('plain words of receipt', () => {
+  it.each(['400rb uang sudah saya terima', '400rb uangnya sudah masuk', '400rb sudah masuk rekening', 'bayar 400rb tgl 31'])('%s: paid in full, no line', (words) => {
+    for (const e of both(`${IN} ${words}`)) {
+      expect(proposed(e)).toEqual([400_000, 400_000, 0])
+      expect(e.warnings).toBeUndefined()
+    }
+  })
+
+  it('"400rb lunas deposit belum": the rent is paid, the deposit is not', () => {
+    for (const e of both(`${IN} 400rb lunas deposit belum`)) expect(proposed(e)).toEqual([400_000, 400_000, 0])
+    expect(rules(`${IN} 400rb lunas deposit belum`).unclear.join(' ')).toContain('Deposit disebut belum diterima')
+  })
+
+  it('a payment on the first day of the stay counts once that day has come', () => {
+    expect(proposed(ruled(`${IN} tgl 30 bayar 400rb tgl 30`))).toEqual([400_000, 400_000, 0])
+    for (const words of ['tgl 2 bayar 400rb tgl 2', 'bayar 400rb tgl 5', 'bayar 400rb tgl 29']) {
+      const e = ruled(`${IN} ${words}`)
+      expect(e.paid_amount, words).toBe(0)
+      expect(e.warnings?.length, words).toBeGreaterThan(0)
+    }
   })
 })

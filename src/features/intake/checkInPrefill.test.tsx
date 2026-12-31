@@ -9,7 +9,8 @@ import { formatRupiah } from '../../lib/format'
 import { LocalRepo, emptyLocalDb } from '../../lib/repo/localRepo'
 import { bindOrg, type OrgRepo } from '../../lib/repo/types'
 import type { Room } from '../../types/db'
-import { NOT_PAID_OFF_MESSAGE, QuickCheckInModal } from '../quick/QuickCheckInModal'
+import { NOT_PAID_OFF_MESSAGE, QuickCheckInModal, RECEIPT_UNTICKED_MESSAGE } from '../quick/QuickCheckInModal'
+import { AMOUNT_UNTICKED_MESSAGE, ExpenseFormModal } from '../expenses/ExpenseFormModal'
 import { checkInInitial } from './intakeModel'
 
 // SPEC 7.36, money: a message -> the form it opens -> the rows a plain "Simpan check-in" writes. Invented names.
@@ -24,6 +25,7 @@ vi.mock('../../hooks/useOrg', () => ({
     inputOnly: false,
     isLocalMode: true,
     properties: [{ id: 'P1', org_id: ORG, name: 'Kos Contoh' }],
+    selectedPropertyId: 'P1',
     propertyFilterIds: [],
     financePropertyIds: [],
   }),
@@ -58,6 +60,12 @@ afterEach(() => {
 
 const readEntry = (words: string) => parseIntakeByRules(`check in kamar 2d imran 3 hari ${words}`, { today: '2026-12-31', roomNames: ['D2'] }).entries[0] as IntakeCheckIn
 
+/** the box above Save: a person attests the money. Absent when nothing is recorded as received. */
+const receiptBox = () => screen.queryByRole('checkbox', { name: /sudah saya terima/ }) as HTMLInputElement | null
+const press = () => fireEvent.click(screen.getByRole('button', { name: /^Simpan · terima/ }))
+/** a moment for a save that should not happen */
+const settle = () => new Promise((r) => setTimeout(r, 30))
+
 async function open(words: string, entry = readEntry(words)) {
   render(
     <QueryClientProvider client={new QueryClient()}>
@@ -85,7 +93,12 @@ async function open(words: string, entry = readEntry(words)) {
       depositReceived: (screen.queryByLabelText('Deposit sudah diterima') as HTMLInputElement | null)?.checked ?? null,
     }),
     note: () => [screen.getByTestId('quick-checkin-note'), screen.queryByTestId('quick-checkin-warnings')].map((n) => n?.textContent ?? '').join(' '),
-    save: () => fireEvent.click(screen.getByRole('button', { name: /^Simpan · terima Rp/ })),
+    /** ticks that the money was received, when any is recorded, and saves */
+    save: () => {
+      const box = receiptBox()
+      if (box && !box.checked) fireEvent.click(box)
+      press()
+    },
   }
 }
 
@@ -155,8 +168,8 @@ describe('a check-in message, the form it fills and the rows a plain Save writes
     const sheet = await open('dp 600rb')
     expect(sheet.form()).toMatchObject({ total: 600_000, full: false, dp: 600_000 })
     expect(screen.getByText(NOT_PAID_OFF_MESSAGE)).toBeTruthy()
-    sheet.save()
-    await new Promise((r) => setTimeout(r, 30))
+    press()
+    await settle()
     expect(await repo.list('leases')).toEqual([])
     // saying it is paid off is the person's own call
     fireEvent.click(screen.getByLabelText('Sudah dibayar lunas'))
@@ -228,13 +241,134 @@ describe('money that is not affirmed is not written', () => {
     expect(screen.getByRole('button', { name: 'Simpan · terima Rp 950.000' })).toBeTruthy()
   })
 
-  it('saves a DP that equals the rent only after "Sudah saya periksa"', async () => {
+  it('saves a DP that equals the rent only after the one box, which has replaced "Sudah saya periksa"', async () => {
     const sheet = await open('dp 600rb')
-    sheet.save()
-    await new Promise((r) => setTimeout(r, 30))
+    press()
+    await settle()
     expect(await repo.list('leases')).toEqual([])
-    fireEvent.click(screen.getByLabelText('Sudah saya periksa'))
+    expect(screen.queryByLabelText('Sudah saya periksa')).toBeNull()
+    expect(screen.getAllByRole('checkbox', { name: /sudah saya/i })).toHaveLength(1)
     sheet.save()
     expect(await written()).toEqual({ deposit: 0, invoice: '600000 paid', payments: ['rent 600000'] })
+  })
+})
+
+// SPEC 7.36.3: the reader only proposes, a person attests that the money was received
+describe('the receipt box above Save', () => {
+  const type = (label: RegExp, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+
+  it('Save does nothing while unticked, and says why; ticked, it writes the rows', async () => {
+    await open('bayar 950rb deposit 200rb cash')
+    const box = screen.getByRole('checkbox', { name: 'Uang Rp 1.150.000 sudah saya terima tunai (sewa Rp 950.000, deposit Rp 200.000)' }) as HTMLInputElement
+    expect(box.checked).toBe(false)
+    expect(screen.getByTestId('quick-checkin-unticked').textContent).toBe(RECEIPT_UNTICKED_MESSAGE)
+    press()
+    await settle()
+    expect(await repo.list('leases')).toEqual([])
+    expect(await repo.list('payments')).toEqual([])
+    fireEvent.click(box)
+    expect(screen.queryByTestId('quick-checkin-unticked')).toBeNull()
+    press()
+    expect(await written()).toEqual({ deposit: 200_000, invoice: '950000 paid', payments: ['deposit 200000', 'rent 950000'] })
+  })
+
+  it.each([
+    ['the total', 'bayar 950rb deposit 200rb cash', () => type(/^Total bayar/, '900000'), 'Uang Rp 1.100.000 sudah saya terima tunai (sewa Rp 900.000, deposit Rp 200.000)'],
+    ['the paid part', 'sewa 600rb dp 100rb cash', () => type(/^DP dibayar sekarang/, '150000'), 'Uang Rp 150.000 sudah saya terima tunai (sewa Rp 150.000, deposit Rp 0)'],
+    ['the deposit tick', 'bayar 950rb deposit 200rb cash', () => fireEvent.click(screen.getByLabelText('Deposit sudah diterima')), 'Uang Rp 950.000 sudah saya terima tunai (sewa Rp 950.000, deposit Rp 0)'],
+    ['the method', 'bayar 600rb cash', () => type(/^Metode/, 'transfer'), 'Uang Rp 600.000 sudah saya terima transfer (sewa Rp 600.000, deposit Rp 0)'],
+  ])('changing %s after ticking unticks it', async (_, words, change, label) => {
+    await open(words)
+    fireEvent.click(receiptBox()!)
+    expect(receiptBox()!.checked).toBe(true)
+    change()
+    expect((screen.getByRole('checkbox', { name: label }) as HTMLInputElement).checked).toBe(false)
+    press()
+    await settle()
+    expect(await repo.list('leases')).toEqual([])
+  })
+
+  it('the same sum in other parts, or a change that is taken back, needs a new tick', async () => {
+    await open('bayar 600rb cash')
+    fireEvent.click(receiptBox()!)
+    type(/^Metode/, 'transfer')
+    type(/^Metode/, 'cash')
+    expect(receiptBox()!.checked).toBe(false)
+  })
+
+  it('without money received there is no box, and Save writes no payment', async () => {
+    await open('sewa 600rb belum bayar')
+    expect(receiptBox()).toBeNull()
+    expect(screen.getByTestId('quick-checkin-received').textContent).toContain('Belum ada uang diterima')
+    press()
+    expect(await written()).toEqual({ deposit: 0, invoice: '600000 unpaid', payments: [] })
+  })
+
+  it('a check-in without a check-in word opens with nothing received', async () => {
+    const entry = parseIntakeByRules('kamar 2d 3 malam 600rb tf', { today: '2026-12-31', roomNames: ['D2'] }).entries[0] as IntakeCheckIn
+    const sheet = await open('', entry)
+    expect(sheet.form()).toMatchObject({ total: 600_000, full: false, dp: 0 })
+    expect(sheet.note()).toContain('Tidak ada kata check-in: pastikan ini tamu masuk')
+    press()
+    expect(await written()).toEqual({ deposit: 0, invoice: '600000 unpaid', payments: [] })
+  })
+
+  it('the room-board check-in has no such box and saves as before', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ToastProvider>
+            <QuickCheckInModal room={room} onClose={() => {}} onSaved={() => {}} />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    fireEvent.change(await screen.findByLabelText(/^Nama penyewa/), { target: { value: 'Imran' } })
+    expect(receiptBox()).toBeNull()
+    expect(screen.queryByTestId('quick-checkin-unticked')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /^Simpan/ }))
+    expect((await written()).payments).toEqual(['rent 200000'])
+  })
+})
+
+describe('an expense opened from the chat', () => {
+  const openExpense = (confirmAmount: boolean) =>
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <ToastProvider>
+            <ExpenseFormModal
+              mode="create"
+              title="Catat pengeluaran"
+              onClose={() => {}}
+              initial={{ amount: 25_000, description: 'Beli sabun', expense_date: '2026-12-31', property_id: 'P1', lease_id: null, category: 'supplies', vendor: null, receipt_path: null }}
+              confirmAmount={confirmAmount}
+            />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+  const saveExpense = () => fireEvent.click(screen.getByRole('button', { name: 'Simpan' }))
+
+  it('is saved only after the tick, which a changed amount takes away', async () => {
+    openExpense(true)
+    const box = (sum: string) => screen.getByRole('checkbox', { name: `Pengeluaran ${sum} sudah benar` }) as HTMLInputElement
+    expect(screen.getByTestId('expense-unticked').textContent).toBe(AMOUNT_UNTICKED_MESSAGE)
+    saveExpense()
+    await settle()
+    expect(await repo.list('expenses')).toEqual([])
+    fireEvent.click(box('Rp 25.000'))
+    fireEvent.change(screen.getByLabelText(/^Jumlah/), { target: { value: '30000' } })
+    expect(box('Rp 30.000').checked).toBe(false)
+    fireEvent.click(box('Rp 30.000'))
+    saveExpense()
+    await waitFor(async () => expect((await repo.list('expenses')).map((e) => e.amount)).toEqual([30_000]))
+  })
+
+  it('opened elsewhere it has no box', async () => {
+    openExpense(false)
+    expect(screen.queryByRole('checkbox', { name: /sudah benar/ })).toBeNull()
+    saveExpense()
+    await waitFor(async () => expect((await repo.list('expenses')).map((e) => e.amount)).toEqual([25_000]))
   })
 })

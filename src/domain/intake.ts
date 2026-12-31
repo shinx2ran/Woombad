@@ -5,7 +5,7 @@
  * server cannot be reached). Pure functions, no I/O.
  */
 
-import { findPaymentDoubts, hideOffTopic, showHidden, type DoubtHit } from './paymentDoubts'
+import { doubtIn, findPayAlone, findPaymentDoubts, hideOffTopic, showHidden, type DoubtHit } from './paymentDoubts'
 
 export type IntakeMethod = 'cash' | 'transfer'
 export interface IntakeExtra {
@@ -320,7 +320,8 @@ const rupiah = (n: number) => `Rp ${String(n).replace(/\B(?=(\d{3})+$)/g, '.')}`
 // a figure the message does not clearly state. A rent counts as paid in full only when a sum is placed as the rent or
 // total, the message says it was received (lunas, "sudah bayar", a pay or method word with the sum) and no doubt marker
 // stands in it (paymentDoubts.ts). Otherwise only a part the message clearly states is filled in, else nothing, and a
-// warning says why. In doubt a figure is left out.
+// warning says why. In doubt a figure is left out. Words the reader did not use, and doubts it took for something else,
+// are quoted in a warning; and whatever is read here is only a proposal: the form asks the person to attest it.
 
 const NEG = '(?:tidak|tdk|gak|ga|gk|nggak|ngga|enggak|engga)'
 const NOT_YET = '(?:belum|blm|belom|blom|blum|belun|blon|lom|lum)'
@@ -392,6 +393,11 @@ const PARTIAL_RE = new RegExp(
     `|(?<!(?:tamu|orang) )\\bbaru\\s+(?:di)?(?:bayar|byr)(?![a-z])` +
     `|(?:\\d\\s*(?:rb|ribu|k|jt|juta)|\\d{3}),?\\s*(?:lagi\\s+)?${NOT_YET}(?![a-z])(?!\\s+(?:termasuk|trmsk|sama|ada|deposit|jaminan))`,
 )
+/** words that make a sum a part of the rent ('titip motor' is no such word) */
+const PART_WORD_RE = new RegExp(
+  `\\b(?:${NOT_YET}|${NEG})\\s+(?:lunas|penuh|semua|full)|\\b(?:dulu|dlu|baru|kurang[a-z]*|kekurangan|sisa[a-z]*|sebagian|separuh|separo|setengah)(?![a-z])` +
+    `|\\b(?!titip)${DP_WORDS}(?![a-z])|\\btitip(?:an)?(?![a-z])(?!\\s+(?:motor|mobil|sepeda|helm|kunci|barang|koper|tas|ktp)(?![a-z]))`,
+)
 const PAID_OFF_RE = new RegExp(`(?<!(?:${NOT_YET}|${NEG}) )\\blunas\\b`)
 
 // ---------- what affirms a payment ----------
@@ -405,8 +411,10 @@ const DIRECT_BEFORE_RE = new RegExp(`(?<![a-z])(?:${PAID_WORD}|${HAND_WORD})(?![
 const DIRECT_AFTER_RE = new RegExp(`^\\s*(?:${DONE}\\s+)?(?:${PAID_WORD}|${HAND_WORD})(?![a-z])`)
 /** a word that says money moves, not only how ('cash' alone does not): 'bayar semalam 250rb' */
 const PAY_BEFORE_RE = new RegExp(`(?<![a-z])${PAID_WORD}(?![a-z])(?:[\\s:=.]*${SUM_FILLER})*[\\s:=.]*$`)
+/** 'uang sudah saya terima', 'uangnya sudah masuk', 'sudah masuk rekening' */
+const ARRIVED = `${DONE}\\s+(?:saya|sy|kami|aku)\\s+(?:di)?terima|(?<=\\b(?:uang|duit)(?:nya)?\\s+)${DONE}\\s+(?:(?:di)?terima|masuk)|${DONE}\\s+masuk\\s+(?:ke\\s+)?(?:rek|rekening|bank|atm|bca|bri|bni|mandiri|dana|gopay|ovo)`
 /** 'sudah bayar', 'udah ditransfer': said of the rent unless a deposit word follows */
-const DONE_PAY_RE = new RegExp(`\\b${DONE}\\s+(?:${PAID_WORD}|lunas)(?![a-z])(?!\\s+(?:uang\\s+)?${DEPOSIT_WORD})`)
+const DONE_PAY_RE = new RegExp(`\\b(?:${DONE}\\s+(?:${PAID_WORD}|lunas)|${ARRIVED})(?:nya)?(?![a-z])(?!\\s+(?:uang\\s+)?${DEPOSIT_WORD})`)
 
 const DEPOSIT_SUM = `\\b${DEPOSIT_WORD}(?:\\s*[:=]?\\s*(?:rp\\.?\\s*)?\\d[\\d.,]*\\s*(?:rb|ribu|k|jt|juta)?)?`
 /** words that say the deposit was paid: they say nothing about the rent ('depositnya sudah lunas') */
@@ -414,7 +422,14 @@ const DEPOSIT_PAID_RES = [
   new RegExp(`${DEPOSIT_SUM}\\s+(?:${DONE}\\s+)?(?:(?:di)?(?:bayar|byr|terima)(?:kan)?\\s+)?lunas(?![a-z])`, 'g'),
   new RegExp(`${DEPOSIT_SUM}\\s+${DONE}\\s+(?:${PAID_WORD}|kasih)(?![a-z])`, 'g'),
   new RegExp(`\\b${DONE}\\s+(?:lunas\\s+)?${PAID_WORD}\\s+(?:uang\\s+)?${DEPOSIT_WORD}`, 'g'),
-  new RegExp(`\\blunas\\s+(?:uang\\s+)?${DEPOSIT_WORD}(?!\\s*[:=]?\\s*(?:rp\\.?\\s*)?\\d)`, 'g'),
+  // not 'lunas deposit belum': there the rent is paid and the deposit is not
+  new RegExp(`\\blunas\\s+(?:uang\\s+)?${DEPOSIT_WORD}(?!\\s*[:=]?\\s*(?:rp\\.?\\s*)?\\d)(?!\\s*(?:masih\\s+)?(?:${NOT_YET}|${NEG}|(?:me)?nyusul|nanti|besok|bsk|lusa)(?![a-z]))`, 'g'),
+]
+const HOW_WORD = '(?:cash|cas|tunai|kontan|transfer|trf|tfr|tf|qris)'
+/** 'cash depositnya', ', deposit cash': how the deposit came, which says nothing about the rent. With a sum beside it ('deposit 100rb cash') the method is about everything. */
+const DEPOSIT_METHOD_RES = [
+  new RegExp(`(?<!\\d\\s*(?:rb|ribu|k|jt|juta)?\\s+)\\b${DEPOSIT_WORD}\\s+(?:${DONE}\\s+)?(?:(?:di)?bayar\\s+)?${HOW_WORD}(?![a-z])(?!\\s*[:=]?\\s*(?:rp\\.?\\s*)?\\d)`, 'g'),
+  new RegExp(`(?:\\b${HOW_WORD}\\s+(?:uang\\s+)?(?:deposito|deposit|depo|jaminan)\\s?(?:nya|nye|ny)|(?<=(?:^|[,;.\\n])\\s*)${HOW_WORD}\\s+(?:uang\\s+)?${DEPOSIT_WORD})(?![a-z])(?!\\s*[:=]?\\s*(?:rp\\.?\\s*)?\\d)(?!\\s+(?:${NOT_YET}|${NEG}|nanti|besok|bsk|(?:me)?nyusul)(?![a-z]))`, 'g'),
 ]
 /** without the words that say the deposit was paid: what is left speaks of the rent */
 const withoutDepositPaid = (text: string) => DEPOSIT_PAID_RES.reduce((t, re) => t.replace(re, ' ; '), text)
@@ -522,11 +537,15 @@ interface MoneyScan {
   text: string
   /** the phrases of the message that are not about money, taken out of all three texts (paymentDoubts.ts) */
   hidden: string[]
+  /** those of them that carried a doubt marker: shown to the person */
+  quoted: string[]
   extras: IntakeExtra[]
   figures: Figure[]
   noDeposit: boolean
   depositUnpaid: boolean
   depositReceived: boolean
+  /** a method is named for the deposit alone: 'cash depositnya' */
+  depositMethod: boolean
   /** where 'sudah termasuk deposit' stands, else null */
   inclusiveAt: number | null
   maybeInclusiveAt: number | null
@@ -562,14 +581,15 @@ function roleBefore(segment: string): MoneyRole | null {
 
 const methodOfWord = (word: string): IntakeMethod => (/^(?:cash|cas|tunai|kontan)$/.test(word) ? 'cash' : 'transfer')
 
-/** every sum of the message with what the words around it make of it; the extras are taken out first */
-function scanMoney(message: string): MoneyScan {
+/** every sum of the message with what the words around it make of it; the extras are taken out first. `paidDay`: see hideOffTopic. */
+function scanMoney(message: string, paidDay?: (written: string) => boolean): MoneyScan {
   const idHeld = new RegExp(ID_HELD_RE.source).test(message)
   const spoken = message.replace(ID_HELD_RE, ' ')
-  const { text: onTopic, hidden } = hideOffTopic(spoken, withoutDepositPaid(spoken))
+  const { text: onTopic, hidden, quoted } = hideOffTopic(spoken, withoutDepositPaid(spoken), paidDay)
   const { text: source, firstNight } = perUnitWords(onTopic)
-  const signalText = withoutDepositPaid(source)
-  let text = source
+  const depositMethod = DEPOSIT_METHOD_RES.some((re) => new RegExp(re.source).test(source))
+  let text = DEPOSIT_METHOD_RES.reduce((t, re) => t.replace(re, ' ; '), source)
+  const signalText = withoutDepositPaid(text)
   const noDeposit = new RegExp(NO_DEPOSIT_RE.source).test(text)
   text = text.replace(NO_DEPOSIT_RE, ' ; ')
   let depositUnpaid = false
@@ -706,11 +726,13 @@ function scanMoney(message: string): MoneyScan {
     signalText,
     text,
     hidden,
+    quoted,
     extras,
     figures,
     noDeposit,
     depositUnpaid,
     depositReceived,
+    depositMethod,
     inclusiveAt,
     maybeInclusiveAt: maybe ? maybe.index : null,
     unpaid: UNPAID_RE.test(text),
@@ -739,7 +761,7 @@ function doubtsOf(scan: MoneyScan, source: string = scan.source): { rent: DoubtH
       })
     }
   }
-  return { rent: findPaymentDoubts(text), deposit }
+  return { rent: [...findPaymentDoubts(text), ...findPayAlone(text)], deposit }
 }
 
 const DOUBT_LINE = 'Pesan memuat '
@@ -776,6 +798,12 @@ export const PAID_NO_PRICE_WARNING = 'Disebut sudah dibayar, tetapi harga sewany
 /** beside a part payment whose rent the message does not say */
 export const RENT_BY_RATE_WARNING = 'Harga sewa tidak disebut: tagihan mengikuti tarif kamar, periksa Total bayar.'
 export const DEPOSIT_UNPAID_WARNING = 'Deposit dicatat belum diterima. Centang “Deposit sudah diterima” bila uangnya sudah ada.'
+/** the method was named for the deposit alone */
+export const DEPOSIT_ONLY_WARNING = 'Hanya deposit yang disebut diterima: tidak ada pembayaran sewa yang disimpan. Centang “Sudah dibayar lunas” bila uang sewanya sudah ada.'
+/** a room, a length and a sum, without a word that a guest came in */
+export const NO_CHECK_IN_WORD_WARNING = 'Tidak ada kata check-in: pastikan ini tamu masuk'
+/** 'lunas' with a sum on a draft that holds a DP: the rest, or the whole? */
+export const PAID_OFF_AFTER_DP_WARNING = 'Pelunasan disebut: periksa jumlah yang diterima'
 const DEPOSIT_MISMATCH_WARNING = 'Uang yang diserahkan tidak sama dengan sewa ditambah deposit: periksa depositnya.'
 const dpWarning = (paid: number) => `${PARTIAL_LINE}: yang dicatat diterima hanya ${rupiah(paid)}, periksa harga sewa penuh.`
 
@@ -793,6 +821,8 @@ interface Money {
   paid: number | null
   deposit: number | null
   depositUnpaid: boolean
+  /** the deposit was received, and nothing says so of the rent */
+  depositOnly: boolean
   /** set when two methods are named: the first one */
   method: IntakeMethod | null
   warnings: string[]
@@ -967,13 +997,15 @@ function settleMoney(scan: MoneyScan, stay: Stay): Money {
     loose = []
     warn(`Dibayar dengan dua cara (${rupiah(paid)} seluruhnya): dicatat sebagai ${METHOD_WORD[split!]} saja, periksa.`)
   }
+  // '400rb cash, uang dan ktp belum': a doubt, but no word that this sum is only a part: it is the rent, nothing received
+  const vague = partialSaid && !said && !PART_WORD_RE.test(scan.text)
   // 'sewa 700rb, tf 500rb' / '500rb cash kurang 200rb': the sum handed over beside the price is what was paid
-  if (loose.length === 1 && loose[0].viaMethod && (said || partialSaid) && !unpaidSaid && of('paid').length === 0 && of('dp').length === 0 && !broken.has(null)) {
+  if (loose.length === 1 && loose[0].viaMethod && (said || (partialSaid && !vague)) && !unpaidSaid && of('paid').length === 0 && of('dp').length === 0 && !broken.has(null)) {
     paid = loose[0].value
     loose = []
   }
   if (loose.length > 0) {
-    if (!said && loose.length === 1 && (!partialSaid || unpaidSaid) && !broken.has('price') && !broken.has(null)) price = loose[0].value
+    if (!said && loose.length === 1 && (!partialSaid || unpaidSaid || vague) && !broken.has('price') && !broken.has(null)) price = loose[0].value
     else {
       unplaced = true
       warn(`Ada jumlah uang yang tidak jelas untuk apa (${loose.map((f) => rupiah(f.value)).join(', ')}).`)
@@ -1052,6 +1084,8 @@ function settleMoney(scan: MoneyScan, stay: Stay): Money {
   /** nothing in the message says the money is here */
   const notAffirmed = received === null && (rent === null || rent <= 0 || (split === null && !affirmsReceipt(scan, figures, rent, extraSum, held)))
   if (notAffirmed) received = 0
+  // 'total 500rb, cash depositnya': the deposit is here, the rent is not known to be
+  const depositOnly = notAffirmed && scan.depositMethod && !scan.depositUnpaid && !doubts.deposit && rent !== null && held > 0
 
   if (received !== null && received > 0 && rent !== null && received >= rent) {
     // a sum that includes the deposit goes to the rent first
@@ -1062,7 +1096,7 @@ function settleMoney(scan: MoneyScan, stay: Stay): Money {
     }
   }
   if (received !== null && !either) {
-    if (notAffirmed) warn(rent === null && (scan.paidOff || scan.donePay) ? PAID_NO_PRICE_WARNING : NOT_AFFIRMED_WARNING)
+    if (notAffirmed) warn(rent === null && (scan.paidOff || scan.donePay) ? PAID_NO_PRICE_WARNING : depositOnly ? DEPOSIT_ONLY_WARNING : NOT_AFFIRMED_WARNING)
     else {
       if (partial && scan.paidOff) warn('Pesan menyebut lunas dan juga DP atau kekurangan: periksa berapa yang sudah diterima.')
       warn(received > 0 ? dpWarning(received) : unpaidSaid && got === null && !paidTwice ? UNPAID_WARNING : PAID_UNCLEAR_WARNING)
@@ -1079,11 +1113,11 @@ function settleMoney(scan: MoneyScan, stay: Stay): Money {
   const handedSums = split !== null ? [paid ?? 0] : handed.map((f) => f.written)
   const mismatch = held > 0 && rent !== null && handedSums.length > 0 && !handedSums.some((v) => v === rent + held || v === rent + extraSum + held)
   if (mismatch) warn(DEPOSIT_MISMATCH_WARNING)
-  const depositUnpaid = held > 0 && (scan.depositUnpaid || depositKeyword || doubts.deposit || mismatch || received !== null)
+  const depositUnpaid = held > 0 && (scan.depositUnpaid || depositKeyword || doubts.deposit || mismatch || (received !== null && !depositOnly))
   if (depositUnpaid) warn(DEPOSIT_UNPAID_WARNING)
   if (scan.depositUnpaid && deposit === null) warn('Deposit disebut belum diterima dan jumlahnya tidak disebut.')
 
-  return { rent, paid: received, deposit, depositUnpaid, method: split, warnings }
+  return { rent, paid: received, deposit, depositUnpaid, depositOnly: depositOnly && !depositUnpaid, method: split, warnings }
 }
 
 // ---------- the message ----------
@@ -1104,36 +1138,83 @@ function actionOf(t: string): Action {
   return EXPENSE_RE.test(t) ? 'expense' : null
 }
 
-/** also a longer stay of someone who is there already ('3 malam lagi', 'perpanjang') is no check-in */
+/**
+ * With one of these a room, a length and a sum are no guest coming in: money going out, work or a service, a longer stay
+ * of someone who is there already ('3 malam lagi', 'perpanjang'), leaving, or a question.
+ */
 const NOT_ARRIVING_RE = new RegExp(
-  `\\b(?:keluar|pulang|check\\s?-?out|checkout|cekout|c\\/o|perpanjang[a-z]*|extend|sambung|lanjut|(?:tambah|nambah)\\s+(?:\\d|satu)|\\d+\\s*(?:${LENGTH_WORD})\\s+lagi)(?![a-z])`,
+  '\\?|(?<![a-z])(?:refund[a-z]*|(?:di|ke|me|men|mem|meng)?(?:kembali|balik)(?:kan|in|an)?(?:nya)?|kembalian(?:nya)?' +
+    '|tukang|teknisi|servis|servi[cs]e?|(?:di|men)?cuci(?:an|in|kan)?|nyuci|(?:di|nge|men)?cat|pengecatan|(?:di|mem)?perbaik[a-z]*|(?:di)?(?:benerin|betulin)|(?:di|meng)?ganti(?:in|kan|an)?|(?:di|mem)?beli(?:in|kan)?|belanja|ongkos|upah|gaji|laundry|londri' +
+    '|out|keluar(?:nya)?|pulang(?:nya)?|checkout|cekout|c\\/o|(?:di|mem)?perpanjang[a-z]*|extend|(?:di)?sambung|(?:di|me)?lanjut(?:kan|in|an)?|(?:di|me|men|ke)?(?:tambah|nambah)(?:in|kan|i)?' +
+    `|\\d+\\s*(?:${LENGTH_WORD})\\s+lagi|kosong|berapa|brp|kapan|apakah|bisa|boleh)(?![a-z])`,
 )
 const NIGHTS_RE = /(?<![\d.,a-z])(?:[1-9]\d{0,2}|satu)\s*(?:hari|hr|malam|mlm|minggu|mgg|bulan|bln)(?![a-z])(?!\s*ini\b)|\b(?:semalam|sehari|seminggu|sebulan)\b/
 
-/** what happened, also when 'check in' is left out: a room of the list, a length of stay and a sum are a check-in */
+/**
+ * What happened, also when 'check in' is left out: a room of the list, a length of stay and a sum may be a check-in.
+ * Nothing in such a message says that a guest came, so readCheckIn takes none of its money as received (saysCheckIn).
+ */
 function eventOf(t: string, roomNames: string[]): Action {
   const action = actionOf(t)
   if (action !== null || NOT_ARRIVING_RE.test(t) || EXPENSE_RE.test(t) || !NIGHTS_RE.test(t)) return action
   return readRoom(t, roomNames).room !== null && scanMoney(namePrices(t, roomNames)).figures.length > 0 ? 'checkin' : null
 }
 
+/** the message itself says that a guest came in: 'check in', 'masuk kamar', or 'masuk' beside the room ('a15 masuk') */
+function saysCheckIn(t: string, roomNames: string[]): boolean {
+  if (actionOf(t) === 'checkin') return true
+  return [...t.matchAll(BARE_ROOM_RE)].some((m) => matchRoomName(m[1], roomNames) !== null && (/\bmasuk\s*$/.test(t.slice(0, m.index)) || /^\s*masuk(?![a-z])(?!\s+(?:ke\s+)?(?:rek|bank|atm))/.test(t.slice(m.index + m[0].length))))
+}
+
 const ROOM_AFTER_PREFIX_RE =
   /\b(?:kamar|kmr|kamr|kmar|km|room)(?![a-z])\s*(?:(?:nomor|no)(?![a-z])\.?\s*)?((?:\d{1,3}\s?[a-z]|[a-z]{1,2}[\s.-]?\d{1,3}|\d{1,3})(?![a-z0-9])(?![.,]\d)(?!\s*(?:hari|hr|malam|mlm|minggu|mgg|bulan|bln|rb|ribu|jt|juta|k|org|orang)(?![a-z])))/g
 const BARE_ROOM_RE = /(?<![a-z0-9.,])(\d{1,3}[a-z]|[a-z]-?\d{1,3})(?![a-z0-9])/g
 
-/** 'kamar 300' beside a room that is on the list: what the room costs, not a second room */
+/** 'kamar 300' beside a room that is on the list: what the room costs, not a second room, when other sums stand with it */
 const ROOM_PRICE_RE = /^[1-9]\d[05]$/
 
-/** the same message with that price called one ('sewa 300'), so it is read like any bare sum beside a price word */
-function namePrices(t: string, roomNames: string[]): string {
-  const known = (w: string) => matchRoomName(w, roomNames) !== null
-  const roomNamed = [...t.matchAll(ROOM_AFTER_PREFIX_RE), ...t.matchAll(BARE_ROOM_RE)].some((m) => known(m[1]))
-  if (!roomNamed) return t
-  return t.replace(ROOM_AFTER_PREFIX_RE, (whole: string, w: string, at: number) =>
-    // 'kamar 1d dan kamar 305' names a second room
-    ROOM_PRICE_RE.test(w) && !known(w) && !/(?:\b(?:dan|sama|ke|atau)|[&/+])\s*$/.test(t.slice(0, at)) ? `sewa ${w}` : whole,
-  )
+/** 'sebelah kamar 200', 'teman a15': another room, named only to say where or whose */
+const ROOM_BESIDE_RE =
+  /\b(?:di\s+)?(?:sebelah|seberang|samping|depan|dpn|belakang|dekat|teman|temen)(?:nya)?\s+(?:(?:dari|dengan|sama)\s+)?(?:((?:kamar|kmr|kamr|kmar|km|room)(?![a-z])\s*(?:(?:nomor|no)(?![a-z])\.?\s*)?(?:\d{1,3}\s?[a-z]|[a-z]{1,2}[\s.-]?\d{1,3}|\d{1,3}))|(\d{1,3}[a-z]|[a-z]-?\d{1,3}))(?![a-z0-9])(?![.,]\d)(?!\s*(?:hari|hr|malam|mlm|minggu|mgg|bulan|bln|rb|ribu|jt|juta|org|orang)(?![a-z]))/g
+/** a sum written anywhere: with a unit, dotted, or three digits and more (not a year) */
+const SOME_SUM_RE = /\d\s*(?:rb|ribu|k|jt|juta)(?![a-z])|\d{1,3}(?:[.,]\d{3})+|(?<![a-z\d.,])(?!20\d\d(?!\d))[1-9]\d{2,}(?![a-z\d])/
+
+interface Asides {
+  /** the message without the rooms named beside its own, and with 'kamar 300' called a price ('sewa 300') where it is one */
+  text: string
+  /** those rooms, as written: never a price */
+  rooms: string[]
 }
+
+function readAsides(t: string, roomNames: string[]): Asides {
+  const known = (w: string) => matchRoomName(w, roomNames) !== null
+  const roomNamed = (text: string) => [...text.matchAll(ROOM_AFTER_PREFIX_RE), ...text.matchAll(BARE_ROOM_RE)].some((m) => known(m[1]))
+  if (!roomNamed(t)) return { text: t, rooms: [] }
+  const rooms: string[] = []
+  // only beside a room of the message's own: in 'check in kamar depan a15' that is the room
+  const own = t.replace(ROOM_BESIDE_RE, ' ')
+  let text = t
+  if (roomNamed(own)) {
+    text = t.replace(ROOM_BESIDE_RE, (_, withWord: string | undefined, bare: string | undefined) => {
+      rooms.push((withWord ?? bare)!)
+      return ' '
+    })
+  }
+  text = text.replace(ROOM_AFTER_PREFIX_RE, (whole: string, w: string, at: number, all: string) => {
+    // 'kamar 1d dan kamar 305' names a second room
+    if (!ROOM_PRICE_RE.test(w) || known(w) || /(?:\b(?:dan|sama|ke|atau)|[&/+])\s*$/.test(all.slice(0, at))) return whole
+    // the only number that could be a sum: nothing tells that it is one
+    if (!SOME_SUM_RE.test(`${all.slice(0, at)} ; ${all.slice(at + whole.length)}`)) {
+      rooms.push(whole)
+      return ' '
+    }
+    return `sewa ${w}`
+  })
+  return { text, rooms }
+}
+
+const namePrices = (t: string, roomNames: string[]) => readAsides(t, roomNames).text
+const asideWarning = (rooms: readonly string[]) => `Disebut ${rooms.map((w) => `"${w}"`).join(', ')}: dibaca sebagai kamar lain, bukan harga sewa.`
 
 interface RoomRead {
   room: string | null
@@ -1211,6 +1292,20 @@ const PAY_DAY_RE = new RegExp(
   'g',
 )
 
+/**
+ * Tells whether the day written beside a payment ('bayar 400rb tgl 31') is one on which it can have been made: today, or
+ * the first day of the stay when that is not still to come. `start`: that first day when it is known already.
+ */
+function paidDayOf(t: string, today: number, start?: number | null): (written: string) => boolean {
+  return (written) => {
+    const day = readDates(written, today).start
+    if (day === null || day > today) return false
+    if (day === today) return true
+    const first = start !== undefined ? start : readStayDates(t.replace(written, ' ; '), today).start
+    return first === day
+  }
+}
+
 const LAST_DAY_RE = new RegExp(
   `(?<![a-z])(?:sampai|sampe|smp|s\\/d|s\\.d\\.?|hingga|keluar(?:nya)?|pulang(?:nya)?|check\\s?-?out|checkout|c\\/o)\\s*(?:(?:nanti|pada|di|hari|hr)\\s+)*(?:(besok|bsk|besuk)|(lusa)|((?:tanggal|tgl)\\.?\\s*${DAY_REF}))(?![a-z0-9/]|[.,]\\d)`,
 )
@@ -1229,6 +1324,82 @@ function readStayDates(t: string, today: number): DateRead & { nights: number | 
   return { start, end, nights: start !== null && end !== null ? Math.round((end - start) / DAY_MS) : null }
 }
 
+// ---------- the words the reader did not use ----------
+
+/** words the reader places (room, dates, length, sums, method, deposit, extras) or that carry nothing */
+const PLAIN_WORDS = new Set(
+  (
+    'ini itu di ke yang yg dan dgn dengan dg sama untuk utk buat ada nya ya iya yaa yah ok oke okay baik siap bu ibu pak bapak bang mbak mas kak dek bibi bi om tante assalamualaikum waalaikumsalam halo hallo hai ' +
+    'selamat pagi siang sore maaf lapor laporan info thanks makasih makasi terimakasih saya sy kami kita juga jg saja aja ' +
+    'check chek cek chk in checkin cekin cek-in masuk baru tamu tamunya orang orangnya org kamar kmr kamr kmar kamarnya kmrnya kmrnye km room nomor no kos menginap nginap atas nama namanya an ' +
+    'tgl tanggal dari dr mulai sejak sampai sampe smp sd hingga hari hr ini malam mlm minggu mgg bulan bln tahun thn harian mingguan bulanan semalam sehari seminggu sebulan semalamnya permalam perhari perminggu perbulan per tiap setiap satu pertama ' +
+    'tadi barusan kemarin kemaren kmrn sekarang senin selasa rabu kamis jumat sabtu ahad keluar pulang ' +
+    'rp rb ribu jt juta sewa sewanya harga harganya tarif tarifnya total totalnya totalnye jumlah jumlahnya sebesar sejumlah uang uangnya duit duitnya semua semuanya masing sekamar ' +
+    'bayar bayarnya byr dibayar dibayarkan membayar bayaran lunas penuh full terima diterima kasih dikasih sudah udah udh sdh dah telah tf tfr trf transfer transferan transfernya ditransfer ditf cash cas tunai kontan qris via pakai pake pk lewat secara ' +
+    'bank rek rekening atm bca bri bni bsi btn cimb mandiri permata danamon jago seabank dana gopay ovo shopeepay linkaja ' +
+    'deposit depositnya deposito depo jaminan jaminannya termasuk trmsk tmsk include included incl inklusif inclusive plus tambah tanpa tidak tdk gak ga nggak ngga enggak x kali atau ' +
+    'extra ekstra exstra ekstrak bed bad bet kasur tambahan parkir motor mobil laundry londri ktp kk sim'
+  ).split(' '),
+)
+const MONTH_WORD_RE = new RegExp(`^${MONTH}$`)
+/** 'cash senin', 'cash tgl 5', 'tamu ke atm': words that are plain on their own, and beside cash may be a day to come */
+const LOOSE_DAY_RE = new RegExp(
+  `(?<![a-z])(?:cash|cas|tunai|kontan)\\s+(?:(?:hari\\s+)?(?:senin|selasa|rabu|kamis|jumat|sabtu|ahad)|(?:hari\\s+)?minggu|pagi|siang|sore|malam|mlm|(?:tgl|tanggal)\\.?\\s*\\d{1,2})(?![a-z\\d])(?!\\s*(?:tadi|kemarin))|(?<![a-z])ke\\s+(?:atm|bank)(?![a-z])`,
+  'g',
+)
+/** the one spoken to ('makasih bu'), but someone else after 'di', 'ke', 'sama': 'uangnya di bapak' */
+const PERSON_WORD = /^(?:bu|ibu|pak|bapak|bang|mbak|mas|kak|dek|bibi|bi|om|tante)$/
+const TO_SOMEONE = /(?<![a-z])(?:di|ke|sama|dengan|dgn|dari|dr|lewat|via|oleh)\s*$/
+/** words that make what follows hearsay: never taken for a guest's name */
+const HEARSAY = /^(?:katanya|kata|ngaku|ngakunya|bilang|bilangnya|mungkin|kayaknya|kayanya|sepertinya|rasanya|semoga|kalau|kalo|klo|asal)$/
+
+/**
+ * The parts of a check-in message that nothing was made of, clause by clause, as they are written. A doubt the marker
+ * list does not know ('orangnya kabur') stands in one of them. One or two words right after the room or 'check in' are
+ * a guest's name (the line about the missing name covers them).
+ */
+function unusedWords(text: string, scan: MoneyScan, name: string | null): string[] {
+  let own = text.replace(ID_HELD_RE, ' ')
+  // the hidden phrases are quoted on their own when they carried a doubt; without one they are the dates of the stay
+  for (const phrase of scan.hidden) own = own.replace(showHidden(phrase, scan.hidden), ' . ')
+  if (name) own = own.replace(new RegExp(`(?<![a-z])${escaped(name.toLowerCase())}(?:nya)?(?![a-z])`, 'g'), ' ')
+  const hasExtra = (word: string) => scan.extras.length > 0 || !/^(?:motor|mobil|laundry|londri|kasur|parkir|tambah)$/.test(word)
+  const found: string[] = [...own.matchAll(LOOSE_DAY_RE)].map((m) => m[0].replace(/\s+/g, ' '))
+  for (const clause of own.split(/[;\n?!()]|[.,](?!\d)/)) {
+    const words = [...clause.matchAll(/(?<![a-z0-9])[a-z][a-z']+(?![a-z0-9])/g)].map((m) => ({ word: m[0], at: m.index, end: m.index + m[0].length }))
+    let odd = words.filter(({ word, at }) => !(PLAIN_WORDS.has(word) && hasExtra(word) && !(PERSON_WORD.test(word) && TO_SOMEONE.test(clause.slice(0, at)))) && !MONTH_WORD_RE.test(word))
+    // a doubt marker is quoted by the line about it
+    odd = odd.filter(({ at, end }) => !doubtIn(clause, at, end))
+    const arrival = /^.*?\b(?:(?:check|chek|cek|chk)[\s-]*in|c\/i|masuk)\b(?:\s*(?:di|ke))?(?:\s*(?:kamar|kmr|km|room))?|^/.exec(clause)![0].length
+    const room = /(?<![a-z0-9])(?:\d{1,3}\s?[a-z]|[a-z]-?\d{1,3}|(?<=(?:kamar|kmr|km|room)\s)\d{1,3})(?![a-z0-9])/.exec(clause)
+    const after = Math.max(arrival, room ? room.index + room[0].length : 0)
+    if (after > 0) {
+      const run = odd.filter((w, i) => (i === 0 ? /^\s*(?:(?:a\.?n\.?|pak|bu|mas|mbak|kak)\s+)*$/.test(clause.slice(after, Math.max(after, w.at))) && w.at >= after : clause.slice(odd[i - 1].end, w.at).trim() === '' && i < 3))
+      const next = run.length > 0 ? clause.slice(run[run.length - 1].end) : ''
+      if (run.length > 0 && run[0] === odd[0] && !run.some((w) => HEARSAY.test(w.word)) && (run.length === 1 || (run.length === 2 && /^\s*(?:$|\d)/.test(next)))) odd = odd.slice(run.length)
+    }
+    if (odd.length > 0) found.push(clause.slice(odd[0].at, odd[odd.length - 1].end).replace(/\s+/g, ' ').trim())
+  }
+  return found
+}
+
+const UNUSED_LINE = 'Bagian pesan ini tidak dipakai: '
+/** short enough to come back from the server unharmed (200 characters) */
+function unusedWarning(parts: readonly string[]): string {
+  const quoted: string[] = []
+  let left = 110
+  for (const part of new Set(parts)) {
+    if (left < 12) {
+      quoted.push('…')
+      break
+    }
+    const shown = part.length + 4 > left ? `${part.slice(0, left - 5).trim()}…` : part
+    quoted.push(`"${shown}"`)
+    left -= shown.length + 4
+  }
+  return `${UNUSED_LINE}${quoted.join(', ')}; pastikan uangnya sudah diterima.`
+}
+
 interface BlockRead {
   entry: IntakeEntry | null
   unclear: string[]
@@ -1238,7 +1409,8 @@ function readCheckIn(t: string, today: number, roomNames: string[]): BlockRead {
   const room = readRoom(t, roomNames)
   if (room.several) return severalRooms()
   const unclear: string[] = []
-  const scan = scanMoney(namePrices(t, roomNames))
+  const asides = readAsides(t, roomNames)
+  const scan = scanMoney(asides.text, paidDayOf(asides.text, today))
   // the day a payment is promised for is not the day the guest moves in; the days of the stay were hidden from the money
   const rest = showHidden(withoutSums(scan).replace(PAY_DAY_RE, ' '), scan.hidden)
   const dates = readStayDates(rest, today)
@@ -1265,6 +1437,17 @@ function readCheckIn(t: string, today: number, roomNames: string[]): BlockRead {
     if (per && per !== 'unit') period = per
   }
   const money = settleMoney(scan, { period, quantity })
+  const name = readName(t)
+  const said = saysCheckIn(t, roomNames)
+  const depositUnpaid = money.depositUnpaid || (!said && (money.deposit ?? 0) > 0)
+  const unused = [...scan.quoted, ...unusedWords(asides.text, scan, name)]
+  const warnings = [
+    // nothing says that a guest came: what the message calls paid is left to the person
+    ...(said ? money.warnings : [NO_CHECK_IN_WORD_WARNING, ...(money.paid ? [...money.warnings.filter((w) => !w.startsWith(PARTIAL_LINE)), PAID_UNCLEAR_WARNING] : money.warnings)]),
+    ...(depositUnpaid ? [DEPOSIT_UNPAID_WARNING] : []),
+    ...(asides.rooms.length > 0 ? [asideWarning(asides.rooms)] : []),
+    ...(unused.length > 0 ? [unusedWarning(unused)] : []),
+  ].filter((w, i, all) => all.indexOf(w) === i)
   // only the last day is written: the first follows from the number of nights
   const length = quantity === null ? null : period === 'daily' ? quantity : period === 'weekly' ? quantity * 7 : null
   const start = dates.start ?? (dates.end !== null && length !== null ? dates.end - length * DAY_MS : null)
@@ -1272,17 +1455,17 @@ function readCheckIn(t: string, today: number, roomNames: string[]): BlockRead {
   const entry: IntakeCheckIn = {
     kind: 'checkin',
     room: room.room,
-    tenant_name: readName(t),
+    tenant_name: name,
     start_date: start === null ? null : isoOf(start),
     period_type: period,
     quantity,
     rent_total: money.rent,
-    paid_amount: money.paid,
+    paid_amount: said ? money.paid : 0,
     deposit: money.deposit,
-    ...(money.depositUnpaid ? { deposit_unpaid: true as const } : {}),
+    ...(depositUnpaid ? { deposit_unpaid: true as const } : {}),
     method: money.method ?? readMethod(t),
     extras: scan.extras,
-    ...(money.warnings.length > 0 ? { warnings: money.warnings } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   }
   return { entry, unclear: [...unclear, ...missingLines(entry, roomUnclear(room))] }
 }
@@ -1418,6 +1601,10 @@ const FOLLOW_UP_FILLER_RE =
   /\b(?:bayar|byr|dibayar|membayar|pakai|pake|pk|via|lewat|secara|uang|sewa|harga|total|nya|nye|ya|iya|yah|bu|ibu|pak|bapak|kak|sudah|udah|udh|sdh|dah|lunas|hari ini|tadi|barusan)\b/g
 const METHOD_WORDS_RE = /\b(?:cash|cas|tunai|kontan|transfer|trf|tfr|tf|qris)\b/g
 
+/** a message that ends in a question mark (perhaps with an emoji after it) */
+const ASKS_RE = /\?[^a-z0-9?]*$/
+export const QUESTION_REPLY = 'Ini terbaca sebagai pertanyaan, jadi isiannya tidak diubah. Tulis tanpa tanda tanya bila itu yang harus dicatat.'
+
 interface FollowUp {
   method: IntakeMethod | null
   room: string | null
@@ -1479,9 +1666,11 @@ function readFollowUp(all: string, roomNames: string[], roomMissing: boolean): F
   return method || room || amount !== null || deposit !== null || affirmed ? { method, room, amount, deposit, paid, affirmed, received, paidOff } : null
 }
 
-const SILENT_WARNINGS: readonly string[] = [NOT_AFFIRMED_WARNING, PAID_NO_PRICE_WARNING]
+const SILENT_WARNINGS: readonly string[] = [NOT_AFFIRMED_WARNING, PAID_NO_PRICE_WARNING, DEPOSIT_ONLY_WARNING]
+/** lines that do not say the money has not come: a later 'sudah lunas' may still settle the rent */
+const asideFromMoney = (w: string) => w === DEPOSIT_UNPAID_WARNING || w === NO_CHECK_IN_WORD_WARNING || w.startsWith(UNUSED_LINE) || w.startsWith('Disebut "')
 /** the draft only lacked a word that the money had come, or the price: nothing in it says it has not */
-const onlySilent = (e: IntakeCheckIn) => e.paid_amount === 0 && (e.warnings ?? []).every((w) => SILENT_WARNINGS.includes(w) || w === DEPOSIT_UNPAID_WARNING)
+const onlySilent = (e: IntakeCheckIn) => e.paid_amount === 0 && (e.warnings ?? []).every((w) => SILENT_WARNINGS.includes(w) || asideFromMoney(w))
 /** a line saying that the rent is not, or only partly, recorded as received (the Edge Function's own line too) */
 const aboutUnpaidRent = (line: string) =>
   SILENT_WARNINGS.includes(line) || line === UNPAID_WARNING || line === RENT_BY_RATE_WARNING || line.startsWith(PARTIAL_LINE) || line.startsWith(DOUBT_LINE) || line.startsWith('Disebut belum dibayar atau jumlahnya belum jelas')
@@ -1516,6 +1705,11 @@ function applyFollowUp(draft: IntakeEntry[], answer: FollowUp): { entries: Intak
   }
   const checkIns = entries.filter((e): e is IntakeCheckIn => e.kind === 'checkin')
   const [only] = checkIns
+  // '300rb lunas' after 'dp 100rb': the rest or the whole? The rent and the DP stay as they are.
+  const lacking = entries.find(sumLacking)
+  const paidOff = lacking ?? (checkIns.length === 1 ? only : undefined)
+  const withDp = answer.paidOff && answer.amount !== null && paidOff?.kind === 'checkin' && (paidOff.paid_amount ?? 0) > 0 && answer.amount !== paidOff.rent_total
+  if (withDp) paidOff.warnings = [...new Set([...(paidOff.warnings ?? []), PAID_OFF_AFTER_DP_WARNING])]
   const paidInFull = (entry: IntakeCheckIn) => {
     entry.paid_amount = null
     const lines = (entry.warnings ?? []).filter((w) => !aboutUnpaidRent(w))
@@ -1526,13 +1720,13 @@ function applyFollowUp(draft: IntakeEntry[], answer: FollowUp): { entries: Intak
     if (checkIns.length === 1 && only.rent_total !== null && onlySilent(only)) paidInFull(only)
     else if (checkIns.some((e) => e.paid_amount !== null)) elsewhere('Pembayaran')
   }
-  if (answer.amount !== null) {
-    const entry = entries.find(sumLacking)
+  if (answer.amount !== null && !withDp) {
+    const entry = lacking
     if (entry?.kind === 'checkin') {
       // the draft may have said 'lunas' and only lacked the price
       const lacksPrice = (entry.warnings ?? []).includes(PAID_NO_PRICE_WARNING)
       entry.rent_total = answer.amount
-      // 'belum bayar' or a DP said before gives way to 'lunas' alone
+      // 'belum bayar' said before gives way to 'lunas' alone
       if (entry.paid_amount !== null && (answer.paidOff || (onlySilent(entry) && (answer.received || lacksPrice)))) paidInFull(entry)
       else if (entry.paid_amount !== null) entry.warnings = entry.warnings?.filter((w) => w !== RENT_BY_RATE_WARNING)
     } else if (entry?.kind === 'expense') entry.amount = answer.amount
@@ -1755,14 +1949,22 @@ interface GuardContext {
   before: IntakeCheckIn | undefined
   /** the sum recorded for this check-in is written once and claimed for several */
   shared: boolean
+  /** the message is about check-ins only, so a word that nothing was made of is about one of them */
+  alone: boolean
+  today: number | null
+  /** rooms named beside the message's own ('sebelah kamar 200') */
+  asides: readonly string[]
 }
 
 /** One check-in of an AI reading held to the money rule against the words about it. */
-function guardCheckIn(e: IntakeCheckIn, { part, split: whole, before, shared }: GuardContext): { entry: IntakeCheckIn; added: string[]; settled: boolean } {
-  const scan = scanMoney(part)
+function guardCheckIn(e: IntakeCheckIn, { part, split: whole, before, shared, alone, today, asides }: GuardContext): { entry: IntakeCheckIn; added: string[]; settled: boolean } {
+  const scan = scanMoney(part, today === null ? undefined : paidDayOf(part, today, e.start_date === null ? undefined : parseIso(e.start_date)))
   const doubts = doubtsOf(scan)
-  const money = settleMoney(scan, { period: e.period_type, quantity: e.quantity, rent: e.rent_total, deposit: e.deposit })
   let rent = e.rent_total
+  // 'sebelah kamar 200' is no rent of 200.000
+  const roomAsRent = rent !== null && asides.some((w) => rent === Number(/\d+/.exec(w)?.[0]) * 1_000) && !scan.figures.some((f) => f.value === rent || f.written === rent)
+  if (roomAsRent) rent = null
+  const money = settleMoney(scan, { period: e.period_type, quantity: e.quantity, rent, deposit: e.deposit })
   const notPaid = scan.unpaid || scan.partial || doubts.rent.length > 0
   // what the draft was told is unpaid, or paid in part, gives way to 'lunas' or 'sudah bayar' alone
   const saidUnpaid = before !== undefined && before.paid_amount !== null && !onlySilent(before) && !scan.paidOff && !scan.donePay
@@ -1800,22 +2002,35 @@ function guardCheckIn(e: IntakeCheckIn, { part, split: whole, before, shared }: 
     else paid = said ?? 0
   }
   /** a rent the message has now settled: the lines that said it was not paid are spent */
-  const settled = paid === null && e.paid_amount !== null
+  const settled = () => paid === null && e.paid_amount !== null
+
+  // '300rb lunas' after 'dp 100rb': the rest or the whole? The rent and the DP of the draft stay.
+  const paidOffSums = sumsBesideDeposit(scan)
+  const withDp = before !== undefined && (before.paid_amount ?? 0) > 0 && scan.paidOff && actionOf(part) !== 'checkin' && paidOffSums.length > 0 && !paidOffSums.includes(before.rent_total ?? -1)
+  if (withDp) {
+    rent = before.rent_total
+    paid = before.paid_amount
+  }
 
   const added: string[] = []
+  if (withDp) added.push(PAID_OFF_AFTER_DP_WARNING)
+  if (roomAsRent) added.push(asideWarning(asides))
+  const unused = [...scan.quoted, ...(alone && (before === undefined || speaksOfMoney(part)) ? unusedWords(part, scan, e.tenant_name) : [])]
+  if (unused.length > 0) added.push(unusedWarning(unused))
   if (paid !== null && paid !== e.paid_amount) {
     const loose = whole ? [] : sumsBesideDeposit(scan)
     if (paid > 0) added.push(dpWarning(paid))
     else if (scan.unpaid) added.push(UNPAID_WARNING)
     else if (notPaid) added.push(PAID_UNCLEAR_WARNING)
     else if (loose.length > 0 && (rent === null || shared)) added.push(unplacedWarning(loose))
+    else if (whole && money.depositOnly) added.push(DEPOSIT_ONLY_WARNING)
     else added.push(rent === null && RECEIPT_WORD_RE.test(scan.signalText) ? PAID_NO_PRICE_WARNING : NOT_AFFIRMED_WARNING)
   }
   if (paid !== null && paid > 0 && rent === null) added.push(RENT_BY_RATE_WARNING)
   if (paid !== null && doubts.rent.length > 0) added.push(doubtWarning(doubts.rent.map((d) => d.word)))
 
   const entry: IntakeCheckIn = { ...e, rent_total: rent, paid_amount: paid }
-  const own = (e.warnings ?? []).filter((w) => !settled || !aboutUnpaidRent(w))
+  const own = (e.warnings ?? []).filter((w) => !settled() || !aboutUnpaidRent(w))
   if (own.length > 0) entry.warnings = own
   else delete entry.warnings
   // an identity card held, and no money deposit named beside it: the model's deposit is the card's neighbour
@@ -1827,25 +2042,29 @@ function guardCheckIn(e: IntakeCheckIn, { part, split: whole, before, shared }: 
     const doubted = doubts.deposit || scan.depositUnpaid
     const known = before !== undefined && before.deposit === e.deposit && !before.deposit_unpaid && !doubted && !notPaid
     const said = new RegExp(`\\b${DEPOSIT_WORD}`).test(part) && !doubted && (!whole || (!money.depositUnpaid && money.deposit === e.deposit))
-    if (e.deposit_unpaid || paid !== null || !(known || said)) {
+    if (e.deposit_unpaid || (paid !== null && !(whole && money.depositOnly)) || !(known || said)) {
       entry.deposit_unpaid = true
       added.push(DEPOSIT_UNPAID_WARNING)
     }
   }
   if (added.length > 0) entry.warnings = [...new Set([...own, ...added])]
-  return { entry, added, settled }
+  return { entry, added, settled: settled() }
 }
 
 /**
  * The server's reading held to the same money rule as the rules reader: a check-in is paid in full, and its deposit
  * received, only when its own words affirm it (or the draft already knew). Otherwise only a part the message states.
  */
-export function guardPayments<T extends Pick<IntakeResult, 'entries' | 'unclear'>>(result: T, text: string, draft: IntakeEntry[] = []): T {
+export function guardPayments<T extends Pick<IntakeResult, 'entries' | 'unclear'>>(result: T, text: string, draft: IntakeEntry[] = [], todayIso?: string): T {
   const message = tidyMessage(text)
+  const today = todayIso ? parseIso(todayIso) : null
+  // a question about the draft changes nothing of its money
+  const asks = draft.length > 0 && ASKS_RE.test(message) && actionOf(message) === null
   const checkIns = result.entries.filter((e): e is IntakeCheckIn => e.kind === 'checkin')
   const rooms = checkIns.flatMap((e) => (e.room !== null && mentionOf(message, e) ? [e.room] : []))
   // 'kamar 300' beside the room of the reading is a price here too
-  const all = rooms.length > 0 ? namePrices(message, rooms) : message
+  const { text: all, rooms: asides } = rooms.length > 0 ? readAsides(message, rooms) : { text: message, rooms: [] }
+  const alone = checkIns.length === result.entries.length
   const parts = messageParts(all, checkIns)
   // '550rb' written once for two rooms is not 550rb for each, unless the message says so
   const written = parts || EACH_RE.test(all) ? [] : sumsBesideDeposit(scanMoney(all))
@@ -1859,7 +2078,12 @@ export function guardPayments<T extends Pick<IntakeResult, 'entries' | 'unclear'
   const entries = result.entries.map((e) => {
     if (e.kind !== 'checkin') return e
     const before = draft.find((d): d is IntakeCheckIn => d.kind === 'checkin' && sameGuest(d, e))
-    const read = guardCheckIn(e, { part: parts ? parts[checkIns.indexOf(e)] : all, split: parts !== null, before, shared: isShared(e) })
+    if (asks && before) {
+      const { rent_total, paid_amount, deposit, deposit_unpaid, warnings } = before
+      const { deposit_unpaid: _unpaid, warnings: _warnings, ...rest } = e
+      return { ...rest, rent_total, paid_amount, deposit, ...(deposit_unpaid ? { deposit_unpaid } : {}), ...(warnings ? { warnings } : {}) }
+    }
+    const read = guardCheckIn(e, { part: parts ? parts[checkIns.indexOf(e)] : all, split: parts !== null, before, shared: isShared(e), alone, today, asides })
     added.push(...read.added)
     settled ||= read.settled && checkIns.length === 1
     return read.entry
@@ -1889,6 +2113,7 @@ export function parseIntakeByRules(text: string, opts: { today: string; roomName
   // 'kamar 15a 1 malam 250rb belum bayar' beside a draft of another room is a new guest, not an answer about that one
   const newGuest = () => eventOf(all, opts.roomNames) === 'checkin' && draft.every((e) => e.kind === 'expense' || (e.room !== null && e.room !== readRoom(all, opts.roomNames).room))
   if (draft.length > 0 && parseIso(opts.today) !== null && actionOf(all) === null && !newGuest()) {
+    if (ASKS_RE.test(all)) return result(draft, draft.flatMap((e) => missingLines(e, 'Kamar tidak disebut')), QUESTION_REPLY)
     const payment = followUpPayment(draft, all, opts.roomNames)
     if (payment) return result(payment.entries, payment.unclear)
     const answer = readFollowUp(all, opts.roomNames, draft.some((e) => e.kind !== 'expense' && !e.room))

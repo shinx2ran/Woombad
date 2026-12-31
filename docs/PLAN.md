@@ -110,3 +110,7 @@ perubahan ini** (`parse-intake`: isian baru `rent_per_period_unit`, petunjuk, ba
 berubah tidak ditulis, catatan "kurang/belum/sisa/utang" tidak mengonfirmasi). Daftar berkas fungsi tidak berubah.
 Urutannya sama seperti di atas: fungsi sesudah semua perangkat memuat aplikasi baru. Aplikasi baru dengan fungsi lama
 tetap aman (`guardPayments` berjalan di aplikasi); aplikasi lama mengabaikan isian baru.
+
+Centang penerimaan uang (SPEC 7.36.3): perubahan ini hanya di aplikasi. `parse-intake` perlu dipasang ulang hanya bila
+`supabase/functions/parse-intake/**` berubah, dan di sini **tidak berubah**; perbaikan pembacaan AI ada di `guardPayments`, yang
+berjalan di aplikasi.
