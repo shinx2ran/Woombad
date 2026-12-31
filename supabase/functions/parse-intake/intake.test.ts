@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeIntakeResult } from '../../../src/domain/intake'
+import { guardPayments, normalizeIntakeResult } from '../../../src/domain/intake'
 import {
   INTAKE_SCHEMA,
   INTAKE_SYSTEM_PROMPT,
@@ -300,6 +300,37 @@ describe('the money of a check-in Claude read', () => {
     expect(sent).toContain('"paid_amount":100000,"deposit":200000,"deposit_paid":"no"')
     expect(sent).not.toContain('warnings')
     expect(sent).not.toContain('Ada DP')
+  })
+})
+
+// from Claude's output to what fills the form: this check, then the app's (normalizeIntakeResult, guardPayments)
+describe('a reading without a rent, up to the form', () => {
+  const rooms = ['A1', 'B3', 'D1']
+  const filled = (message: string, ...entries: Record<string, unknown>[]) => {
+    const out = parseIntakeOutput(reply(entries.map((e) => entry('checkin', { room: 'A1', date: '2026-12-31', period_type: 'daily', quantity: 1, ...e }))), rooms, [], message)
+    return guardPayments(normalizeIntakeResult(JSON.parse(JSON.stringify(out)), { roomNames: rooms }), message).entries.map((e) => {
+      if (e.kind !== 'checkin') throw new Error('not a check-in')
+      return { rent: e.rent_total, paid: e.paid_amount, warnings: (e.warnings ?? []).join(' ') }
+    })
+  }
+
+  it('is never paid in full', () => {
+    const lunas = filled('check in kamar 1a dan 3b 2 malam semua sudah lunas', { quantity: 2 }, { room: 'B3', quantity: 2 })
+    expect(lunas).toEqual(Array(2).fill({ rent: null, paid: 0, warnings: expect.stringContaining('harga sewanya tidak disebut') }))
+    const total = filled('check in kamar 1a dan 3b semua lunas total 550rb', {}, { room: 'B3' })
+    expect(total).toEqual(Array(2).fill({ rent: null, paid: 0, warnings: expect.stringContaining('550.000') }))
+  })
+
+  it('takes the only sum tied to "bayar" as the rent, else as a part payment', () => {
+    expect(filled('check in kamar 1a 3 malam bayar 500rb cash', { quantity: 3, method: 'cash' })).toEqual([{ rent: 500_000, paid: null, warnings: '' }])
+    const [part] = filled('check in kamar 1a 3 malam bayar 500rb deposit 100rb cash', { quantity: 3, deposit: 100_000 })
+    expect(part).toMatchObject({ rent: null, paid: 500_000, warnings: expect.stringContaining('tarif kamar') })
+  })
+
+  it('a price that could not be worked out here is not filled in from the message after all', () => {
+    // 10 nights at a price per week: left to the person, and the sum is no more than what was handed over
+    const [e] = filled('check in kamar 1a 10 hari 700rb cash', { quantity: 10, rent_per_period: 700_000, rent_per_period_unit: 'week' })
+    expect(e).toMatchObject({ rent: null, paid: 700_000 })
   })
 })
 

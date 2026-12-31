@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { ToastProvider } from '../../components/ui'
-import { parseIntakeByRules, type IntakeCheckIn } from '../../domain/intake'
+import { guardPayments, parseIntakeByRules, type IntakeCheckIn } from '../../domain/intake'
 import { formatRupiah } from '../../lib/format'
 import { LocalRepo, emptyLocalDb } from '../../lib/repo/localRepo'
 import { bindOrg, type OrgRepo } from '../../lib/repo/types'
@@ -56,8 +56,9 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-async function open(words: string) {
-  const entry = parseIntakeByRules(`check in kamar 2d imran 3 hari ${words}`, { today: '2026-12-31', roomNames: ['D2'] }).entries[0] as IntakeCheckIn
+const readEntry = (words: string) => parseIntakeByRules(`check in kamar 2d imran 3 hari ${words}`, { today: '2026-12-31', roomNames: ['D2'] }).entries[0] as IntakeCheckIn
+
+async function open(words: string, entry = readEntry(words)) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
@@ -195,6 +196,24 @@ describe('money that is not affirmed is not written', () => {
     const rows = await written()
     expect(rows.invoice.split(' ')[0]).toBe(String(invoice))
     expect(rows.payments).toEqual([...(deposit ? [`deposit ${deposit}`] : []), ...(rent ? [`rent ${rent}`] : [])])
+  })
+
+  // neither a rent nor a payment (an older draft, or a reading that left both out): the room's rate is no payment
+  it('does not tick "lunas" when the message gave neither a rent nor a payment', async () => {
+    const sheet = await open('', { ...readEntry('sewa 450rb cash'), rent_total: null, paid_amount: null, warnings: undefined })
+    expect(sheet.form()).toMatchObject({ total: 600_000, full: false, dp: 0 })
+    expect(screen.getByTestId('quick-checkin-received').textContent).toContain('Belum ada uang diterima')
+    sheet.save()
+    expect(await written()).toEqual({ deposit: 0, invoice: '600000 unpaid', payments: [] })
+  })
+
+  it('a paid sum without a rent is a part of the bill at the room rate', async () => {
+    const entry = guardPayments({ entries: [{ ...readEntry('sewa 450rb cash'), rent_total: null, deposit: 100_000 }], unclear: [] }, 'check in kamar 2d imran 3 hari bayar 500rb deposit 100rb cash').entries[0] as IntakeCheckIn
+    const sheet = await open('', entry)
+    expect(sheet.form()).toMatchObject({ total: 600_000, full: false, dp: 500_000, deposit: 100_000, depositReceived: false })
+    expect(sheet.note()).toContain('tagihan mengikuti tarif kamar')
+    sheet.save()
+    expect(await written()).toEqual({ deposit: 100_000, invoice: '600000 partial', payments: ['rent 500000'] })
   })
 
   it('shows rent and deposit apart, and follows what is changed in the form', async () => {

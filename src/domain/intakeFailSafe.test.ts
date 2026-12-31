@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { guardPayments, parseIntakeByRules, type IntakeCheckIn, type IntakeEntry } from './intake'
+import { guardPayments, NOT_AFFIRMED_WARNING, PAID_NO_PRICE_WARNING, parseIntakeByRules, RENT_BY_RATE_WARNING, type IntakeCheckIn, type IntakeEntry } from './intake'
 import { findPaymentDoubts, PAYMENT_DOUBT_MARKERS } from './paymentDoubts'
 
 // SPEC 7.36, money fails safe: money is recorded as received only when the message affirms it. Invented names.
@@ -312,4 +312,290 @@ describe('the doubt markers', () => {
       expect(findPaymentDoubts(words)).toEqual([])
     },
   )
+})
+
+// ---- the reviewed cases, each with its exact figures ----
+
+const ROOMS = ['A1', 'A15', 'B3', 'D1', 'D2']
+const rules = (text: string, draft: IntakeEntry[] = []) => parseIntakeByRules(text, { today: '2026-12-31', roomNames: ROOMS, draft })
+const ruled = (text: string, draft?: IntakeEntry[]) => rules(text, draft).entries[0] as IntakeCheckIn
+/** a check-in as the server's reading brings it: nothing said about what was paid, unless given */
+const reading = (over: Partial<IntakeCheckIn> = {}): IntakeCheckIn => ({
+  kind: 'checkin',
+  room: 'A1',
+  tenant_name: null,
+  start_date: '2026-12-31',
+  period_type: 'daily',
+  quantity: 1,
+  rent_total: 250_000,
+  paid_amount: null,
+  deposit: null,
+  method: null,
+  extras: [],
+  ...over,
+})
+const guarded = (text: string, entries: IntakeCheckIn[], draft: IntakeEntry[] = []) => guardPayments({ entries, unclear: [] }, text, draft).entries as IntakeCheckIn[]
+const sums = (e: IntakeCheckIn) => ({ rent: e.rent_total, paid: e.paid_amount })
+const warned = (e: IntakeCheckIn) => (e.warnings ?? []).join(' ')
+
+describe('a check-in without a rent is never paid in full', () => {
+  const none = { rent_total: null }
+
+  it('several rooms called lunas without a price: nothing is recorded for either', () => {
+    const out = guarded('check in kamar 1a dan 3b 2 malam semua sudah lunas', [reading({ ...none, quantity: 2 }), reading({ ...none, quantity: 2, room: 'B3' })])
+    expect(out.map(sums)).toEqual([{ rent: null, paid: 0 }, { rent: null, paid: 0 }])
+    for (const e of out) expect(e.warnings).toEqual([PAID_NO_PRICE_WARNING])
+  })
+
+  it('one total for two rooms is named, not placed', () => {
+    const text = 'check in kamar 1a dan 3b semua lunas total 550rb'
+    for (const over of [none, { ...none, paid_amount: 550_000 }, { rent_total: 550_000 }]) {
+      const out = guarded(text, [reading(over), reading({ ...over, room: 'B3' })])
+      expect(out.map((e) => e.paid_amount)).toEqual([0, 0])
+      for (const e of out) expect(warned(e)).toContain('550.000')
+    }
+  })
+
+  it('the only sum, tied to "bayar", is the rent on both paths', () => {
+    const text = 'check in kamar 1a 3 malam bayar 500rb cash'
+    expect(sums(ruled(text))).toEqual({ rent: 500_000, paid: null })
+    expect(sums(guarded(text, [reading({ ...none, quantity: 3 })])[0])).toEqual({ rent: 500_000, paid: null })
+  })
+
+  it('a paid sum beside another one is a part payment, and the bill follows the room rate', () => {
+    const [e] = guarded('check in kamar 1a 3 malam bayar 500rb deposit 100rb cash', [reading({ ...none, quantity: 3, deposit: 100_000 })])
+    expect(e).toMatchObject({ rent_total: null, paid_amount: 500_000, deposit_unpaid: true })
+    expect(e.warnings).toContain(RENT_BY_RATE_WARNING)
+    const dp = 'check in kamar 1a 3 malam dp 100rb'
+    for (const read of [ruled(dp), guarded(dp, [reading({ ...none, quantity: 3 })])[0]]) {
+      expect(sums(read)).toEqual({ rent: null, paid: 100_000 })
+      expect(read.warnings).toContain(RENT_BY_RATE_WARNING)
+    }
+  })
+
+  it('lunas without any sum, and a draft that had neither figure', () => {
+    for (const e of [ruled('check in kamar 1a 3 malam lunas'), guarded('check in kamar 1a 3 malam lunas', [reading(none)])[0]]) {
+      expect(sums(e)).toEqual({ rent: null, paid: 0 })
+      expect(e.warnings).toEqual([PAID_NO_PRICE_WARNING])
+    }
+    expect(sums(guarded('kamar 1a', [reading(none)], [reading(none)])[0])).toEqual({ rent: null, paid: 0 })
+  })
+})
+
+describe('the days of the stay are not the day of a payment', () => {
+  it.each([
+    ['masuk kamar a15 2 malam hari ini dan besok bayar 500rb transfer', { room: 'A15', rent_total: 500_000, start_date: '2026-12-31', quantity: 2 }],
+    ['check in kamar 1a budi 1 malam sampai besok bayar 250rb cash', { room: 'A1', rent_total: 250_000, start_date: '2026-12-31', quantity: 1 }],
+    ['check in kamar 1a bayar 840rb cash tgl 28 sampai 31', { room: 'A1', rent_total: 840_000, start_date: '2026-12-28', quantity: 3 }],
+    ['check in kamar 1a bayar 840rb cash tgl 28-31', { room: 'A1', rent_total: 840_000, start_date: '2026-12-28', quantity: 3 }],
+    ['check in kamar 1a 2 malam sudah bayar 500rb cash sampai hari jumat', { room: 'A1', rent_total: 500_000, quantity: 2 }],
+    ['check in kamar 1a 1 malam bayar 250rb cash masuk besok', { rent_total: 250_000, start_date: '2027-01-01' }],
+    ['check in kamar 1a 1 malam bayar 250rb cash keluar tgl 31', { rent_total: 250_000, start_date: '2026-12-30' }],
+    ['check in kamar 1a 1 malam bayar 250rb cash nanti keluar tgl 31', { rent_total: 250_000, start_date: '2026-12-30' }],
+  ])('%s', (text, expected) => {
+    const e = ruled(text)
+    expect(e).toMatchObject({ ...expected, paid_amount: null })
+    expect(e.warnings).toBeUndefined()
+    const [ai] = guarded(text, [reading({ ...expected, tenant_name: null })])
+    expect(sums(ai)).toEqual({ rent: expected.rent_total, paid: null })
+    expect(ai.warnings).toBeUndefined()
+  })
+
+  it.each([
+    'bayar besok',
+    'besok bayar',
+    'besok transfer',
+    'besok tf',
+    'tf tgl 5',
+    'bayar tanggal 5',
+    'bayar tgl 5-1',
+    'bayar tgl 5 sampai 10',
+    'bayar hari senin',
+    'bayar minggu depan',
+    'bayar sampai besok',
+    'bayar nanti keluar tgl 31',
+    '2 malam dan besok tf',
+    'uang masuk besok',
+    'tf masuk besok',
+    'cash nanti keluar',
+  ])('still unpaid: %s', (words) => {
+    const text = `check in kamar 1a 2 malam sewa 500rb ${words}`
+    expect(sums(ruled(text))).toEqual({ rent: 500_000, paid: 0 })
+    expect(ruled(text).warnings?.length).toBeGreaterThan(0)
+    expect(sums(guarded(text, [reading({ rent_total: 500_000, quantity: 2 })])[0])).toEqual({ rent: 500_000, paid: 0 })
+  })
+})
+
+describe('a bare rent beside a deposit that make up the stated total', () => {
+  it.each([
+    ['3 malam 450rb deposit 100rb total 550rb lunas tf', 450_000],
+    ['3 malam 450rb deposit 100rb tf 550rb', 450_000],
+    ['3 malam 450rb deposit 100rb bayar 550rb cash', 450_000],
+    ['1 malam 250rb+deposit 100rb total 350rb tf', 250_000],
+  ])('%s: both received', (words, rent) => {
+    const text = `check in kamar 1a ${words}`
+    for (const e of [ruled(text), guarded(text, [reading({ rent_total: rent, deposit: 100_000 })])[0]]) {
+      expect(e).toMatchObject({ rent_total: rent, paid_amount: null, deposit: 100_000 })
+      expect(e.deposit_unpaid).toBeUndefined()
+      expect(e.warnings).toBeUndefined()
+    }
+  })
+
+  it.each([
+    // one thousand off is not the total
+    ['450rb deposit 100rb total 551rb lunas tf', { rent_total: null, paid_amount: 0, deposit_unpaid: true }],
+    ['450rb deposit 100rb tf 500rb', { rent_total: null, paid_amount: 0, deposit_unpaid: true }],
+    // the sums agree, and nothing says they were received
+    ['450rb deposit 100rb total 550rb', { rent_total: 450_000, paid_amount: 0, deposit_unpaid: true }],
+    ['450rb deposit 100rb total 550rb belum bayar', { rent_total: 450_000, paid_amount: 0, deposit_unpaid: true }],
+  ])('%s: nothing received', (words, expected) => {
+    const e = ruled(`check in kamar 1a 3 malam ${words}`)
+    expect(e).toMatchObject({ ...expected, deposit: 100_000 })
+    expect(e.warnings?.length).toBeGreaterThan(0)
+  })
+})
+
+describe('the price that answers the question about it', () => {
+  const START = 'check in kamar 1a budi 1 malam hari ini'
+  const draft = (words = '') => rules(`${START} ${words}`.trim()).entries
+
+  it('"250rb lunas" and "250rb cash" fill a draft without a price as paid; "250rb" alone does not', () => {
+    for (const text of ['250rb lunas', '250rb cash']) {
+      const e = ruled(text, draft())
+      expect(sums(e), text).toEqual({ rent: 250_000, paid: null })
+      expect(e.warnings, text).toBeUndefined()
+    }
+    expect(sums(ruled('250rb', draft()))).toEqual({ rent: 250_000, paid: 0 })
+    expect(ruled('250rb', draft()).warnings).toEqual([NOT_AFFIRMED_WARNING])
+  })
+
+  it('"250rb" completes a draft that said lunas, and the line about the price goes', () => {
+    const said = draft('lunas')
+    expect((said[0] as IntakeCheckIn).warnings).toEqual([PAID_NO_PRICE_WARNING])
+    const out = rules('250rb', said)
+    expect(sums(out.entries[0] as IntakeCheckIn)).toEqual({ rent: 250_000, paid: null })
+    expect(out.unclear.join(' ')).not.toContain('harga sewanya tidak disebut')
+    // the server may hand the draft's 0 back with its own line
+    const line = 'Disebut belum dibayar atau jumlahnya belum jelas: tidak ada pembayaran sewa yang disimpan. Catat di halaman sewa sesudah check-in.'
+    for (const over of [{}, { paid_amount: 0, warnings: [line] }]) {
+      const ai = guardPayments({ entries: [reading(over)], unclear: over.warnings ?? [] }, '250rb', said)
+      expect(sums(ai.entries[0] as IntakeCheckIn)).toEqual({ rent: 250_000, paid: null })
+      expect((ai.entries[0] as IntakeCheckIn).warnings).toBeUndefined()
+      expect(ai.unclear).toEqual([])
+    }
+  })
+
+  it('what was said to be unpaid stays so, until the message says lunas', () => {
+    for (const [words, paid] of [['belum bayar', 0], ['dp 100rb', 100_000], ['lunas, bayar besok', 0]] as const) {
+      for (const text of ['250rb', '250rb cash']) {
+        expect(sums(ruled(text, draft(words))), `${words} / ${text}`).toEqual({ rent: 250_000, paid })
+        expect(sums(guarded(text, [reading()], draft(words))[0]), `AI ${words} / ${text}`).toEqual({ rent: 250_000, paid })
+      }
+      expect(sums(ruled('250rb lunas', draft(words))), words).toEqual({ rent: 250_000, paid: null })
+      expect(sums(guarded('250rb lunas', [reading()], draft(words))[0]), words).toEqual({ rent: 250_000, paid: null })
+    }
+  })
+})
+
+describe('ordinary words are not doubts about the money', () => {
+  const FINE = [
+    'ktp belum difoto',
+    'kamar 1a depan',
+    'kamar depan',
+    'minggu depan mau lagi',
+    'dulu pernah nginap',
+    'akhirnya jadi masuk',
+    'bon sudah dikasih',
+    'titip motor',
+    'titip kunci',
+    'sudah diproses',
+    'nanti keluar tgl 31',
+    'nanti tambah lagi',
+    'tf siang tadi',
+    'tf tadi pagi',
+  ]
+  it.each(FINE)('250rb lunas cash, %s', (words) => {
+    for (const joint of [' ', ', ']) {
+      const text = `check in kamar 1a 1 malam 250rb lunas cash${joint}${words}`
+      for (const e of [ruled(text), guarded(text, [reading()])[0]]) {
+        expect(sums(e), text).toEqual({ rent: 250_000, paid: null })
+        expect(e.warnings, text).toBeUndefined()
+      }
+    }
+  })
+
+  it('a clause of its own about something else gives way to "lunas" beside the rent', () => {
+    for (const words of ['motornya nanti malam baru datang', 'besok tamunya pindah', 'kamarnya belum sempat dibersihkan']) {
+      expect(sums(ruled(`check in kamar 1a 1 malam 250rb lunas cash, ${words}`)), words).toEqual({ rent: 250_000, paid: null })
+    }
+  })
+
+  it.each([
+    ['belum bayar', 250_000, 0],
+    ['ktp ada, bayar belum', 250_000, 0],
+    ['ktp belum, bayar belum', 250_000, 0],
+    ['titip motor belum bayar', 250_000, 0],
+    ['bon dulu', 250_000, 0],
+    ['bayar nanti sore', 250_000, 0],
+    ['tf nanti siang', 250_000, 0],
+    ['bukti tf pending', 250_000, 0],
+    ['masih proses tf', 250_000, 0],
+    ['kunci besok diambil sekalian bayar', 250_000, 0],
+    ['foto bukti nyusul', 250_000, 0],
+    ['nanti ditambah', 250_000, 0],
+    // money held, not a motorbike: only that part, and the rent is left to the person
+    ['titip 100rb', null, 100_000],
+  ])('still a doubt: %s', (words, rent, paid) => {
+    for (const before of ['250rb lunas cash ', '250rb cash ', '250rb, ']) {
+      const e = ruled(`check in kamar 1a 1 malam ${before}${words}`)
+      expect(sums(e), before).toEqual({ rent, paid })
+      expect(e.warnings?.length, before).toBeGreaterThan(0)
+      if (rent !== null) expect(guarded(`check in kamar 1a 1 malam ${before}${words}`, [reading()])[0].paid_amount, before).toBe(0)
+    }
+  })
+
+  it('"belum masuk" may be the transfer: nothing received, with a warning', () => {
+    for (const before of ['250rb lunas tf ', '250rb tf ', '250rb, ']) {
+      const text = `check in kamar 1a 1 malam ${before}belum masuk`
+      for (const e of [ruled(text), guarded(text, [reading()])[0]]) {
+        expect(e.paid_amount, before).toBe(0)
+        expect(warned(e), before).toContain('"belum"')
+      }
+    }
+  })
+
+  it('without "lunas", a word that may be about the money stays a doubt', () => {
+    for (const words of ['nanti tambah lagi', 'sudah diproses', 'nanti keluar']) expect(sums(ruled(`check in kamar 1a 1 malam 250rb cash ${words}`)), words).toEqual({ rent: 250_000, paid: 0 })
+  })
+
+  it.each(['hari ini dan besok', 'sampai besok', 'tgl 28 sampai 31', '28-31', 'sampai hari jumat', 'masuk besok', 'keluar tgl 31', 'nanti keluar tgl 31', 'ktp belum difoto', 'kamar depan', 'titip motor'])(
+    'finds nothing in "%s"',
+    (words) => {
+      expect(findPaymentDoubts(words)).toEqual([])
+    },
+  )
+})
+
+describe('two rooms on one line: each clause goes to the room it names', () => {
+  const two = [reading(), reading({ room: 'B3', rent_total: 300_000 })]
+  it.each([
+    'lunas 250rb kamar 1a, belum bayar 300rb kamar 3b',
+    'lunas 250rb kamar 1a; belum bayar 300rb kamar 3b',
+    'kamar 1a 250rb lunas, kamar 3b 300rb belum bayar',
+    'kamar 1a 250rb lunas dan kamar 3b 300rb belum bayar',
+    'lunas 250rb kamar 1a belum bayar 300rb kamar 3b',
+    'belum bayar 300rb kamar 3b, lunas 250rb kamar 1a',
+  ])('%s', (text) => {
+    const out = guarded(text, two)
+    expect(out.map(sums)).toEqual([{ rent: 250_000, paid: null }, { rent: 300_000, paid: 0 }])
+    expect(out[0].warnings).toBeUndefined()
+    expect(warned(out[1])).toContain('"belum"')
+  })
+
+  it('a doubt before the rooms is about both; one sum for two rooms is not the rent of each', () => {
+    expect(guarded('belum bayar: kamar 1a 250rb cash, kamar 3b 300rb tf', two).map((e) => e.paid_amount)).toEqual([0, 0])
+    const same = [reading(), reading({ room: 'B3' })]
+    expect(guarded('kamar 1a dan 3b 250rb lunas', same).map((e) => e.paid_amount)).toEqual([0, 0])
+    expect(guarded('kamar 1a dan 3b masing masing 250rb lunas', same).map((e) => e.paid_amount)).toEqual([null, null])
+  })
 })

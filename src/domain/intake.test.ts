@@ -628,3 +628,70 @@ describe('parseIntakeByRules: what was paid, the deposit and prices per night (S
     expect(normalizeIntakeResult({ entries: [entry], unclear: [], reply: 'ok' }, { roomNames: ['D2'] }).entries).toEqual([entry])
   })
 })
+
+describe('parseIntakeByRules: "kamar 300" beside a known room is a price', () => {
+  it.each(['kamar', 'kmr'])('%s 300 extra bed 100 total 400', (word) => {
+    const out = read(`check in 1d 31 des 1 malam ${word} 300 extra bed 100 total 400 lunas`)
+    expect(out.entries).toEqual([
+      {
+        kind: 'checkin',
+        room: 'D1',
+        tenant_name: null,
+        start_date: '2026-12-31',
+        period_type: 'daily',
+        quantity: 1,
+        rent_total: 300_000,
+        paid_amount: null,
+        deposit: null,
+        method: null,
+        extras: [{ name: 'extra bed', amount: 100_000 }],
+      },
+    ])
+  })
+
+  it('a room of the list, a second room, or no other room: still a room', () => {
+    expect(read('check in 1d dan kamar 101 1 malam').entries).toEqual([])
+    expect(read('check in kamar 1d dan kamar 305 1 malam').entries).toEqual([])
+    const only = read('check in kamar 300 1 malam 250rb cash')
+    expect(only.entries[0]).toMatchObject({ room: null, rent_total: 250_000 })
+    expect(only.unclear).toContain('Kamar "300" tidak cocok dengan daftar kamar')
+  })
+
+  it('counts in the check of a server reading too', () => {
+    const entry = { ...checkIn('check in 1d 1 malam hari ini'), rent_total: 300_000, paid_amount: null }
+    delete entry.warnings
+    expect(guardPayments({ entries: [entry], unclear: [] }, 'check in 1d kamar 300 1 malam cash').entries).toEqual([entry])
+  })
+})
+
+describe('parseIntakeByRules: a check-in without the words "check in"', () => {
+  it.each([
+    ['kamar 15a 1 malam 250rb tf', { room: 'A15', quantity: 1, rent_total: 250_000, paid_amount: null, method: 'transfer' }],
+    ['a15 3 malam 28 sampai 31 bayar 840rb', { room: 'A15', quantity: 3, start_date: '2026-12-28', rent_total: 840_000, paid_amount: null }],
+    ['kamar 15a 1 malam 250rb', { room: 'A15', rent_total: 250_000, paid_amount: 0 }],
+    ['kamar 15a 1 malam 250rb belum bayar', { room: 'A15', rent_total: 250_000, paid_amount: 0 }],
+  ])('%s', (text, expected) => {
+    expect(read(text).entries).toEqual([expect.objectContaining({ kind: 'checkin', ...expected })])
+  })
+
+  it.each([
+    'kamar 15a keluar 1 malam 250rb',
+    'kamar 15a 1 malam 250rb sudah pulang semua',
+    // no sum, no length, a room that is not on the list
+    'kamar 15a 1 malam',
+    'kamar 15a 250rb tf',
+    'kamar 9z 1 malam 250rb tf',
+    // someone who is there already stays longer
+    'kamar 15a 2 malam lagi 500rb tf',
+    'kamar 15a perpanjang 2 malam 500rb tf',
+  ])('not a check-in: %s', (text) => {
+    expect(read(text).entries.filter((e) => e.kind === 'checkin')).toEqual([])
+  })
+
+  it('an expense stays one, and beside a draft of another room it is a new guest', () => {
+    expect(read('beli lampu kamar 15a 1 malam 25rb').entries.map((e) => e.kind)).toEqual(['expense'])
+    const draft = read('check in kmr 1d 1 malam hari ini bayar 200rb').entries
+    const out = parseIntakeByRules('kamar 15a 1 malam 250rb belum bayar', { today: '2026-12-31', roomNames: ROOMS, draft })
+    expect(out.entries).toEqual([draft[0], expect.objectContaining({ room: 'A15', rent_total: 250_000, paid_amount: 0 })])
+  })
+})

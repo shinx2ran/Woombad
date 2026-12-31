@@ -65,7 +65,10 @@ export interface QuickCheckInInitial {
   quantity?: number
   /** "Total bayar"; 0 leaves it empty for the person to type */
   total?: number
-  /** rent received: unticks "Sudah dibayar lunas" and fills "DP dibayar sekarang" (0 = nothing) */
+  /**
+   * rent received: unticks "Sudah dibayar lunas" and fills "DP dibayar sekarang" (0 = nothing). Left out = the whole
+   * `total`; without a `total` either, nothing is taken as received.
+   */
   paidAmount?: number
   deposit?: number
   /** false unticks "Deposit sudah diterima" */
@@ -157,7 +160,8 @@ export function QuickCheckInModal({
   const [bonus, setBonus] = useState(0)
   /** an agreed total typed by the user; until then the total follows the room's rate x quantity */
   const [typedTotal, setTypedTotal] = useState<number | null>(initial?.total ?? null)
-  const [paidFull, setPaidFull] = useState(initial?.paidAmount === undefined)
+  // a message that gave neither a rent nor a payment says nothing was received (SPEC 7.36.3): the room's rate is no payment
+  const [paidFull, setPaidFull] = useState(initial === undefined || (initial.paidAmount === undefined && (initial.total ?? 0) > 0))
   const [dp, setDp] = useState(initial?.paidAmount ?? 0)
   const [depositAmount, setDepositAmount] = useState(initial?.deposit ?? 0)
   const [depositNow, setDepositNow] = useState(initial?.depositNow ?? true)

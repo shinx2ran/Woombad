@@ -17,7 +17,8 @@ const FROM_MESSAGE = 'Diisi dari pesan: periksa semua isian sebelum menyimpan.'
  * The quick check-in form's starting values for a read check-in; a value the message does not give is left out, so the
  * form keeps its own default. The rent is the form's "Total bayar" as written, also when it does not split evenly over
  * the nights (the form works with the total). A part payment (or none) unticks "Sudah dibayar lunas" and fills the DP;
- * a deposit that is not received unticks "Deposit sudah diterima". `doubts` are further lines the form must show beside
+ * a deposit that is not received unticks "Deposit sudah diterima". With neither a rent nor a payment both are left out,
+ * and the form then takes nothing as received (never the room's rate as paid). `doubts` are further lines the form must show beside
  * the entry's own warnings.
  */
 export function checkInInitial(entry: IntakeCheckIn, doubts: readonly string[] = []): QuickCheckInInitial {

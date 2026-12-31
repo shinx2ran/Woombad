@@ -36,7 +36,10 @@ export type ParsedEntry =
       period_type: 'daily' | 'weekly' | 'monthly' | null
       quantity: number | null
       rent_total: number | null
-      /** what was received of the rent: null = as the rent (paid), 0 = nothing or unclear, else that part */
+      /**
+       * what was received of the rent: null = as the rent (paid), 0 = nothing or unclear, else that part. With rent_total
+       * null too, nothing is said here about a payment: the app reads the message's own words (guardPayments).
+       */
       paid_amount: number | null
       deposit: number | null
       /** set when the deposit is agreed but not (clearly) received */

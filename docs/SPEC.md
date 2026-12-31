@@ -1974,6 +1974,19 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
     separo / setengah / sebagian / persen / "bayar 2x" / cicil / angsur / tambah lagi; belum (dan singkatannya) / tidak
     bayar / gagal / batal / tagihan / harus, wajib, bisa bayar / nunggak / bon / pending / utang; DP / panjer / uang
     muka / titip / uang masuk. Jumlah yang tidak bisa ditempatkan juga membuat ragu. Kata yang lolos ditambahkan di situ.
+  - **Bukan penanda ragu**: frasa yang jelas bukan soal uang disisihkan dulu (`hideOffTopic`, berkas yang sama); frasa yang
+    tidak dikenal tetap ragu. Yaitu tanggal menginap ("hari ini dan besok", "sampai besok / tgl 31 / hari jumat", "tgl 28
+    sampai 31", "masuk besok", "nanti keluar tgl 31"), ktp / kunci / motor ("ktp belum difoto", "titip motor"), "kamar
+    depan", "minggu depan mau lagi", "dulu pernah nginap", "akhirnya jadi masuk", "bon sudah dikasih", dan yang sudah lewat
+    ("tf siang tadi"). Tetap ragu bila menempel pada kata bayar ("bayar besok", "besok tf", "bayar sampai besok") atau pada
+    uang ("titip 100rb", "uang masuk besok", "bayar belum"). Bila sewanya disebut lunas / sudah bayar di klausa yang sama
+    dengan jumlahnya, klausa lain tentang ktp, kunci, motor, kamar, atau tamu tidak membuat ragu; "nanti tambah lagi" hanya
+    dilepas oleh "lunas".
+  - **Tanpa harga sewa tidak pernah lunas** (AI dan aturan di perangkat). Satu-satunya jumlah yang dinyatakan diterima ("bayar
+    500rb cash") menjadi sewanya; bila ada jumlah lain, jumlah yang dibayar menjadi DP dengan peringatan bahwa tagihan
+    mengikuti tarif kamar; selain itu 0 dengan peringatan. Satu jumlah untuk beberapa kamar ("1a dan 3b semua lunas total
+    550rb") tidak dibagi: 0 untuk semuanya, jumlahnya disebut. Formulir tidak mencentang "Sudah dibayar lunas" bila pesan
+    tidak memberi harga maupun pembayaran.
   - Sewa tidak dinyatakan lunas: bila ada bagian yang jelas ("baru 300", "dp 100rb", "bayar 500rb kurang 200rb") diisi
     sebagai DP, selain itu `paid_amount` = 0. Selalu ada baris peringatan; bila karena penanda, penandanya disebut.
     Formulir: "Sudah dibayar lunas" tidak dicentang, "DP dibayar sekarang" terisi (7.4, catatan "DP"). DP yang tidak
@@ -1988,6 +2001,10 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   - **Sudah termasuk deposit** ("termasuk", "sudah sama", "incl"): "bayar 1150rb termasuk deposit 200rb cash" → sewa
     950.000, deposit 200.000. Bila belum dibayar atau dibayar sebagian: sewa = total − deposit, yang dibayar dihitung ke
     sewa dulu, deposit belum diterima. "sama deposit" tanpa "sudah": sewa dibiarkan, ditanya.
+  - **Jumlah tanpa nama di samping deposit** ("450rb deposit 100rb total 550rb lunas", "450rb deposit 100rb tf 550rb") = sewa
+    hanya bila sewa + deposit (+ biaya tambahan) persis sama dengan total atau uang yang diserahkan.
+  - **"kamar 300"** di samping kamar lain yang ada di daftar = harga 300.000, bukan kamar kedua (tiga angka berakhiran 0 atau
+    5 yang bukan nama kamar; tidak sesudah "dan").
   - **Per malam / minggu / bulan** di posisi mana pun (permalam, per malam, /malam, semalam, semalamnya, "satu malam",
     "1 malam" bila menginap lebih lama, tiap/setiap malam, perhari, harian, mingguan, bulanan, "3 x 150rb"): harga ×
     lama menginap. "bayar semalam X" / "bayar X malam pertama" pada menginap lebih lama = X sudah dibayar dari X × jumlah
@@ -1999,11 +2016,14 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   - **Contoh** (3 hari): "sewa 600rb" → diterima 0. "600rb cash" → lunas. "sewa 600rb cash, bayar besok" → 0.
     "sewa 600rb baru 300" → 300.000. "bayar 300rb, besok lagi" → sewa tidak diisi (tarif kamar), diterima 300.000.
   - Balasan susulan ("belum bayar", "dp 100rb", "kurang 200rb", "deposit belum") mengubah yang diterima pada draf, bukan
-    sewanya; "sudah lunas" / "bayar 600rb" mengisi draf yang hanya belum menyebut uangnya diterima. DP pada draf tidak
+    sewanya; "sudah lunas" / "bayar 600rb" / "250rb cash" / "250rb lunas" mengisi draf yang hanya belum menyebut uangnya
+    diterima, dan "250rb" melengkapi draf "lunas" yang belum berharga. "belum bayar" atau DP pada draf hanya diganti oleh
+    "250rb lunas"; pada bacaan AI juga oleh "lunas" / "sudah bayar" saja bila harga sewanya sudah diketahui. DP pada draf tidak
     hilang karena balasan yang tidak menyebutnya, kecuali pesan baru menyatakan sewa lunas. Draf dengan beberapa check-in
     tanpa kamar disebut: tidak satu pun dicatat dibayar.
   - Aplikasi memeriksa lagi balasan AI (`guardPayments`) dengan aturan yang sama, **per check-in terhadap bagian pesannya
-    sendiri**; bila pesan tidak bisa dipisah, keraguan berlaku untuk semua check-in. Balasan "lunas" yang tidak dinyatakan
+    sendiri** (dipisah per paragraf, baris, koma / titik koma, lalu "dan kamar"; tiap klausa ikut kamar yang disebutnya);
+    bila pesan tidak bisa dipisah, keraguan berlaku untuk semua check-in. Balasan "lunas" yang tidak dinyatakan
     pesan menjadi 0 (atau DP yang disebut), dengan peringatan. Fungsi `parse-intake` mengisi satuan harga
     (`rent_per_period_unit`) dan menghitung hanya bila konversinya pasti.
   - **Formulir dari percakapan** menampilkan tepat di atas tombol Simpan, dari isian saat itu: peringatan pembacaan, lalu
@@ -2020,7 +2040,9 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   sebagai `kind` 'chat' (sementara: di kartu Kredit Claude terbaca seperti pertanyaan Tanya AI). Isi pesan tidak dicatat.
 - **Aturan di perangkat** (`parseIntakeByRules`) dipakai di Mode Demo, saat server tidak terjangkau, bila fungsinya belum
   dipasang, atau belum aktif / kredit habis (pesan server ikut ditampilkan). Sifatnya perkiraan: nilai yang tidak
-  terbaca dibiarkan kosong dan disebut, dan dua kejadian dalam satu paragraf tidak dibaca.
+  terbaca dibiarkan kosong dan disebut, dan dua kejadian dalam satu paragraf tidak dibaca. Kamar dari daftar + lama menginap +
+  jumlah uang dibaca sebagai check-in juga tanpa kata "check in", kecuali ada kata keluar, belanja, atau perpanjangan
+  ("2 malam lagi", "perpanjang").
 
 #### 7.36.4 Anggota "Hanya input"
 - Saklar **Hanya input** per anggota **staf** di Pengaturan (`organization_members.input_only`, diubah pemilik/admin
