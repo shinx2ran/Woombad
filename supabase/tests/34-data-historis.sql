@@ -51,7 +51,10 @@ begin
   perform zz.eq('structure', 'policies: a member select and an admin update, nothing else',
     'SELECT:is_org_member,UPDATE:is_org_admin',
     (select string_agg(cmd || ':' || case when qual like '%is_org_admin%' then 'is_org_admin' when qual like '%is_org_member%' then 'is_org_member' else qual end, ',' order by cmd)
-       from pg_policies where schemaname = 'public' and tablename = 'history_income'));
+       from pg_policies where schemaname = 'public' and tablename = 'history_income' and permissive = 'PERMISSIVE'));
+  -- the one restrictive policy ("Hanya input", 35-input-only.sql) only takes away
+  perform zz.eq('structure', 'restrictive: only the input-only select policy', 'history_income_input_only_select:SELECT',
+    (select string_agg(policyname || ':' || cmd, ',') from pg_policies where schemaname = 'public' and tablename = 'history_income' and permissive = 'RESTRICTIVE'));
   perform zz.ok('structure', 'authenticated: SELECT only, no insert, delete or truncate', has_table_privilege('authenticated', 'public.history_income', 'SELECT')
     and not has_table_privilege('authenticated', 'public.history_income', 'INSERT,DELETE,TRUNCATE,REFERENCES,TRIGGER'));
   perform zz.ok('structure', 'authenticated: UPDATE on status and remark only',

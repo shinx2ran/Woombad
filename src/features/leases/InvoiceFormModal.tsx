@@ -28,6 +28,8 @@ import {
 } from './leaseUtils'
 import { PeriodTypePicker, PriceField, Row } from './components'
 import { InvoiceIssuedError, type LeaseActions } from './useLeaseActions'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
 import { CHARGE_DESCRIPTION_MAX } from './charges'
 import { RecordHistory } from '../settings/audit/RecordHistory'
 import { usePriceConfirm } from './usePriceConfirm'
@@ -156,6 +158,9 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const [paidFull, setPaidFull] = useState(true)
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash')
   const [paidAt, setPaidAt] = useState(todayISO())
+  /** SPEC 7.36: one photo for the rent and the deposit handed over here */
+  const [photo, setPhoto] = useState<File | null>(null)
+  const [photoMissing, setPhotoMissing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [touched, setTouched] = useState(false)
 
@@ -191,6 +196,8 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     setPaidFull(true)
     setPayMethod('cash')
     setPaidAt(todayISO())
+    setPhoto(null)
+    setPhotoMissing(false)
     priceCheck.reset()
     setTouched(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -309,15 +316,23 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const paying = payNow && paidFull
   const today = todayISO()
   const payError = paying ? (!paidAt ? 'Isi tanggal bayar.' : paidAt > today ? 'Tanggal bayar tidak boleh sesudah hari ini.' : undefined) : undefined
-  const submitSteps = async () => {
+  /** money is received with this invoice: a payment row is written */
+  const collects = paying || (depositDue > 0 && depositNow)
+  const submitSteps = async (proof?: Proof) => {
     setTouched(true)
     if (!preview.draft || priceError || dateError || depositError || payError) return
     if (!priceCheck.ok) {
       priceCheck.focus()
       return
     }
+    if (collects && actions.proofRequired && !photo) {
+      setPhotoMissing(true)
+      return
+    }
     setSaving(true)
     try {
+      // the photo goes before the invoice: when it cannot be uploaded, nothing is written
+      if (proof) await proof.path()
       const invoice = await actions.issueInvoice({
         lease,
         addons,
@@ -343,7 +358,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
       if (paying && invoice.total_amount > 0) {
         try {
           // a brand-new invoice has no payments yet: the whole total is outstanding
-          await actions.recordRentPayment({ invoice, lease, payments: [], amount: invoice.total_amount, method: payMethod, paidAt, notes: null })
+          await actions.recordRentPayment({ invoice, lease, payments: [], amount: invoice.total_amount, method: payMethod, paidAt, notes: null, ...(proof ? { proof } : {}) })
           rentPaid = true
         } catch (err) {
           failures.push(`pembayaran sewanya gagal dicatat: ${errorText(err)} Catat lewat Catat pembayaran.`)
@@ -356,7 +371,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
       if (depositDue > 0 && depositNow) {
         try {
           // handed over with the rent (SPEC 7.13): the same day as the rent payment
-          await actions.recordDeposit(lease, depositDue, depositMethod, paying ? paidAt : todayISO(), 'Uang jaminan')
+          await actions.recordDeposit(lease, depositDue, depositMethod, paying ? paidAt : todayISO(), 'Uang jaminan', undefined, proof)
           deposit = ` Deposit ${formatRupiah(depositAmount)}, ${rest}diterima ${formatRupiah(depositDue)} (${PAYMENT_METHOD_LABEL[depositMethod]}).`
         } catch (err) {
           failures.push(`deposit yang diterima gagal dicatat: ${errorText(err)} Catat lewat Lainnya → Catat deposit diterima.`)
@@ -388,7 +403,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   }
 
   // the invoice, its payment and the deposit are one tap: one offline action, so a discard takes them together
-  const submit = () => runAsOfflineAction('Tagihan berikutnya', submitSteps)
+  const submit = () => (collects && photo ? actions.withProof('Tagihan berikutnya', photo, submitSteps) : runAsOfflineAction('Tagihan berikutnya', () => submitSteps()))
 
   return (
     <Modal
@@ -598,6 +613,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
             )}
           </div>
         )}
+        {collects && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
         <button
           type="button"
           onClick={() => setShowExtras((v) => !v)}

@@ -3,7 +3,10 @@
  * emptied the queue every query is read again (the screens show the server's truth, not the overlay), and a short
  * note says what happened. Framework free: the provider passes its query client and toast.
  */
+import { checkProof } from '../../features/proof/checkProof'
+import { recheckPendingProofs } from '../../features/proof/recheckProofs'
 import type { OfflineRepo } from '../repo/offlineRepo'
+import { startMirrorRefresh } from './refresh'
 import { getSyncState, onSynced, subscribeSync, type RenumberedInvoice } from './sync'
 
 export const ALL_SENT_MESSAGE = 'Semua catatan offline sudah terkirim.'
@@ -33,9 +36,14 @@ export function startSyncSession(base: OfflineRepo, orgId: string, hooks: SyncSe
     hooks.notify(ALL_SENT_MESSAGE, 'success')
     if (renumbered.length > 0) hooks.notify(renumberedMessage(renumbered), 'info', 12_000)
   })
-  const stop = base.startSync(orgId)
+  const stop = base.startSync(orgId, {
+    onProofDelivered: (org, path) => void checkProof(org, path).then(() => hooks.invalidateAll()),
+  })
+  // photos still 'pending' (the check could not be done at the time) are asked about again with the app's refreshes
+  const stopRecheck = startMirrorRefresh(() => recheckPendingProofs(base, orgId, hooks.invalidateAll))
   return () => {
     stop()
+    stopRecheck()
     offSynced()
     offState()
   }

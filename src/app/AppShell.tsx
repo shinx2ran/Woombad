@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router'
 import { clsx } from 'clsx'
-import { LayoutDashboard, DoorOpen, Users, ReceiptText, Wallet, BarChart3, Settings, LogOut, FlaskConical, Sparkles, CloudUpload } from 'lucide-react'
+import { LayoutDashboard, DoorOpen, Users, ReceiptText, Wallet, BarChart3, Settings, LogOut, FlaskConical, Sparkles, CloudUpload, NotebookPen } from 'lucide-react'
 import { SignOutDialog } from '../components/SignOutDialog'
 import { useUnsentCount } from '../hooks/useOfflineQueue'
 import { useAuth } from '../hooks/useAuth'
@@ -13,6 +13,7 @@ import { OUTBOX_PATH } from '../features/outbox/path'
 import { appUpdater } from './appUpdate'
 import { forgetOtherPages } from './dirtyState'
 import { reportRenderedLocation } from './pageTransitions'
+import { INPUT_ONLY_HOME } from './inputOnly'
 
 export interface NavItem {
   to: string
@@ -23,9 +24,13 @@ export interface NavItem {
   adminOnly?: boolean
 }
 
+/** SPEC 7.36: paste a message, check the filled form. On a phone: a bottom tab for "Hanya input", else in the top bar. */
+const CATAT_ITEM: NavItem = { to: INPUT_ONLY_HOME, label: 'Catat', icon: NotebookPen }
+
 /** Single source of truth for navigation. Feature modules own the routes; this only lists entry points. */
 export const NAV_ITEMS: NavItem[] = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  CATAT_ITEM,
   { to: '/sewa', label: 'Sewa & Tagihan', shortLabel: 'Sewa', icon: ReceiptText },
   { to: '/penyewa', label: 'Penyewa', icon: Users },
   { to: '/kos', label: 'Kos & Kamar', shortLabel: 'Kamar', icon: DoorOpen },
@@ -36,12 +41,18 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/pengaturan', label: 'Pengaturan', shortLabel: 'Atur', icon: Settings },
 ]
 
-/** Mobile bottom bar shows the five most used entries. */
+/** The whole navigation of a "Hanya input" member (the routes are guarded too: InputOnlyGuard). */
+const INPUT_ONLY_NAV_ITEMS: NavItem[] = [
+  CATAT_ITEM,
+  ...NAV_ITEMS.filter((i) => i.to === '/sewa' || i.to === '/pengaturan'),
+]
+
+/** Mobile bottom bar shows the five most used entries (Pengaturan and Catat sit in the top bar). */
 const MOBILE_NAV = ['/dashboard', '/sewa', '/penyewa', '/pengeluaran', '/laporan']
 
 export function AppShell() {
   const { auth, session } = useAuth()
-  const { org, role, isLocalMode } = useOrg()
+  const { org, role, inputOnly, isLocalMode } = useOrg()
   const navigate = useNavigate()
   const { pathname, key } = useLocation()
   // the page drawn, checked against the router's after each page transition (pageTransitions.ts)
@@ -54,8 +65,9 @@ export function AppShell() {
     forgetOtherPages()
     appUpdater.applyIfIdle()
   }, [pathname])
-  const items = NAV_ITEMS.filter((i) => !i.adminOnly || role !== 'staff')
-  const mobileItems = items.filter((i) => MOBILE_NAV.includes(i.to))
+  const items = inputOnly ? INPUT_ONLY_NAV_ITEMS : NAV_ITEMS.filter((i) => !i.adminOnly || role !== 'staff')
+  // "Hanya input" has room for Catat in the tabs
+  const mobileItems = items.filter((i) => MOBILE_NAV.includes(i.to) || (inputOnly && i.to === INPUT_ONLY_HOME))
 
   // Both log-out buttons only ask first: a tap next to the Pengaturan gear must not end the session by accident.
   const unsent = useUnsentCount(!isLocalMode)
@@ -133,7 +145,8 @@ export function AppShell() {
           <div className="flex items-center justify-between gap-3 px-4 py-2.5 md:px-6">
             <div className="flex items-center gap-2 md:hidden">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-700 text-white text-sm font-bold">W</div>
-              <span className="text-sm font-semibold text-slate-900">Woombad</span>
+              {/* on a narrow phone the W alone: the kos picker needs the room beside the icons */}
+              <span className="hidden text-sm font-semibold text-slate-900 min-[430px]:inline">Woombad</span>
             </div>
             {/* min-w-0: a long kos name is cut short instead of pushing the logout button off the screen */}
             <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
@@ -146,6 +159,15 @@ export function AppShell() {
                 >
                   <CloudUpload className="h-5 w-5" />
                   <span className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-amber-500 px-1 text-center text-[10px] font-semibold leading-4 text-white">{unsent}</span>
+                </NavLink>
+              )}
+              {!inputOnly && (
+                <NavLink
+                  to={INPUT_ONLY_HOME}
+                  aria-label={CATAT_ITEM.label}
+                  className={({ isActive }) => clsx('rounded-lg p-2 hover:bg-slate-100 md:hidden', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600')}
+                >
+                  <NotebookPen className="h-5 w-5" />
                 </NavLink>
               )}
               {/* the bottom tabs hold five entries only: Pengaturan (anggota, undangan, data) lives up here on phones */}

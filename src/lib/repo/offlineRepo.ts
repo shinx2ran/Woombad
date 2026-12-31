@@ -5,9 +5,10 @@ import { isFetchFailure } from '../networkError'
 import { getServerStatus } from '../supabase'
 import { queueingAllowed } from '../offline/actionGroup'
 import { getMirror, type Mirror, type RefreshResult } from '../offline/mirror'
-import { droppedScanUsage, insertPolicy, queueInsert, queueUpdate, updatePolicy } from '../offline/offlineWrite'
+import { droppedScanUsage, insertPolicy, isStandaloneInsert, queueInsert, queueUpdate, queueUpload, updatePolicy } from '../offline/offlineWrite'
 import { getOutbox, Outbox, OfflineRefusedError, overlayRow, overlayRows, type OutboxEntry } from '../offline/outbox'
 import { OutboxSync, type SyncOptions } from '../offline/sync'
+import { isProofFile } from './proofFiles'
 import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 
 /**
@@ -117,9 +118,10 @@ export class OfflineRepo implements Repo {
    * connection or records wait (OfflineRefusedError), and a failed fetch is thrown as it is, nothing queued: exactly
    * what happened before phase 2. Inside an action a failed fetch AFTER sending queues the write: the server may have
    * applied it already, and the sender recognises that by the row's id (insert) or its updated_at (update).
+   * `standalone` (chat messages, see isStandaloneInsert) may be queued without an action.
    */
-  private async write<R>(how: 'queue' | 'drop' | 'refuse', queue: () => Promise<R>, drop: () => R, send: () => Promise<R>): Promise<R> {
-    const mayQueue = how === 'queue' && queueingAllowed()
+  private async write<R>(how: 'queue' | 'drop' | 'refuse', queue: () => Promise<R>, drop: () => R, send: () => Promise<R>, standalone = false): Promise<R> {
+    const mayQueue = how === 'queue' && (standalone || queueingAllowed())
     const reason = await this.queueReason()
     if (reason) {
       if (how === 'drop') return drop()
@@ -236,6 +238,7 @@ export class OfflineRepo implements Repo {
         quietly(this.mirror.upsert(table, [created], generation))
         return created
       },
+      isStandaloneInsert(table),
     )
   }
 
@@ -251,6 +254,7 @@ export class OfflineRepo implements Repo {
         quietly(this.mirror.upsert(table, created, generation))
         return created
       },
+      isStandaloneInsert(table),
     )
   }
 
@@ -284,8 +288,42 @@ export class OfflineRepo implements Repo {
   joinWithCode(code: string): Promise<string> {
     return this.remote.joinWithCode(code)
   }
+  /**
+   * A proof photo (SPEC 7.36) made inside an offline action is queued like its payment when it cannot go now; the answer
+   * is the path it will have. Every other file needs the server.
+   */
   uploadFile(bucket: StorageBucket, path: string, file: Blob, contentType?: string): Promise<string | null> {
-    return this.onlineOnly(() => this.remote.uploadFile(bucket, path, file, contentType))
+    if (!isProofFile(bucket, path)) return this.onlineOnly(() => this.remote.uploadFile(bucket, path, file, contentType))
+    const generation = this.mirror.generation
+    const type = contentType ?? file.type
+    return this.write<string | null>(
+      'queue',
+      async () => {
+        await queueUpload(this.outbox, { bucket, path, contentType: type }, file, generation)
+        return path
+      },
+      () => path,
+      () => this.remote.uploadFile(bucket, path, file, type),
+    )
+  }
+
+  /** See Outbox.settleUpload. An unreadable queue holds nothing that could be settled. */
+  async settleUpload(path: string): Promise<'queued' | 'clear'> {
+    try {
+      return await this.outbox.settleUpload(path)
+    } catch {
+      return 'clear'
+    }
+  }
+
+  /** The proof photos whose payment (or upload) is still only on this device. */
+  async queuedProofPaths(): Promise<ReadonlySet<string>> {
+    const paths = new Set<string>()
+    for (const entry of await this.pending()) {
+      const path = entry.kind === 'upload' ? entry.rowId : entry.row?.proof_path
+      if (typeof path === 'string') paths.add(path)
+    }
+    return paths
   }
   getFileUrl(bucket: StorageBucket, path: string | null | undefined): Promise<string | null> {
     return this.remote.getFileUrl(bucket, path)
@@ -298,6 +336,9 @@ export class OfflineRepo implements Repo {
   }
   setMemberRole(orgId: string, userId: string, role: MemberRole): Promise<void> {
     return this.onlineOnly(() => this.remote.setMemberRole(orgId, userId, role))
+  }
+  setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void> {
+    return this.onlineOnly(() => this.remote.setMemberInputOnly(orgId, userId, inputOnly))
   }
   removeMember(orgId: string, userId: string): Promise<void> {
     return this.onlineOnly(() => this.remote.removeMember(orgId, userId))

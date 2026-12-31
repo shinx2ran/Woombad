@@ -6,6 +6,8 @@ import { OUTBOX_KEY } from './outbox'
 export interface CachedMembership {
   org: Organization
   role: MemberRole
+  /** "Hanya input" staff member; absent in a copy stored before the flag existed (= false) */
+  inputOnly?: boolean
 }
 
 const USER_KEY = 'meta:userId'

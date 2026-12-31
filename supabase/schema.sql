@@ -58,10 +58,22 @@ create table if not exists public.organization_members (
   user_id uuid not null references auth.users(id) on delete cascade,
   email text,
   role text not null check (role in ('owner', 'admin', 'staff')),
+  -- Hanya input (input-only): a staff member who may only record (see the restrictive policies below)
+  input_only boolean not null default false,
   created_at timestamptz not null default now(),
   unique (org_id, user_id)
 );
 create index if not exists organization_members_user_idx on public.organization_members (user_id);
+-- Hanya input (the create above is a no-op on an existing installation). Only a staff member can carry the flag
+-- (set_member_input_only sets it, set_member_role clears it). Added without dropping anything.
+alter table public.organization_members add column if not exists input_only boolean not null default false;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.organization_members'::regclass and conname = 'organization_members_input_only_check') then
+    alter table public.organization_members add constraint organization_members_input_only_check
+      check (not input_only or role = 'staff');
+  end if;
+end $$;
 
 -- One row per invitation code. The code itself lives (hashed) in invitation_codes.
 create table if not exists public.invitations (
@@ -154,6 +166,15 @@ returns boolean language sql stable security definer set search_path = public, p
   select exists (
     select 1 from public.organization_members m
     where m.org_id = p_org and m.user_id = auth.uid() and m.role = 'owner'
+  );
+$$;
+
+-- true only for a staff member flagged "Hanya input"; used by the restrictive policies
+create or replace function public.is_input_only(p_org_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+    select 1 from public.organization_members m
+    where m.org_id = p_org_id and m.user_id = auth.uid() and m.role = 'staff' and m.input_only
   );
 $$;
 
@@ -343,13 +364,42 @@ begin
      and (select count(*) from public.organization_members where org_id = p_org_id and role = 'owner') <= 1 then
     raise exception 'Tidak dapat mengubah peran pemilik terakhir.';
   end if;
-  update public.organization_members set role = p_role
+  -- "Hanya input" belongs to staff only: any other role clears it (in the same update, for the check constraint)
+  update public.organization_members set role = p_role, input_only = input_only and p_role = 'staff'
    where org_id = p_org_id and user_id = p_user_id and role <> p_role;
   -- staff cannot invite: codes they made earlier stop working
   if p_role = 'staff' then
     update public.invitations set expires_at = now()
      where org_id = p_org_id and invited_by = p_user_id and accepted_at is null and expires_at > now();
   end if;
+end $$;
+
+-- Owner/admin: limit a staff member to recording only ("Hanya input"), or lift that again. Nobody changes their own.
+create or replace function public.set_member_input_only(p_org_id uuid, p_user_id uuid, p_input_only boolean)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  target_role text;
+begin
+  -- serialise with role changes of the same organisation (set_member_role)
+  perform 1 from public.organizations where id = p_org_id for no key update;
+  if not public.is_org_admin(p_org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat mengatur akses anggota.';
+  end if;
+  if p_input_only is null then
+    raise exception 'Pilihan tidak valid.';
+  end if;
+  if p_user_id = auth.uid() then
+    raise exception 'Tidak dapat mengubah akses diri sendiri.';
+  end if;
+  select role into target_role from public.organization_members where org_id = p_org_id and user_id = p_user_id;
+  if target_role is null then
+    raise exception 'Anggota tidak ditemukan.';
+  end if;
+  if target_role <> 'staff' then
+    raise exception 'Hanya staf yang dapat dibatasi menjadi hanya input.';
+  end if;
+  update public.organization_members set input_only = p_input_only
+   where org_id = p_org_id and user_id = p_user_id and input_only <> p_input_only;
 end $$;
 
 create or replace function public.remove_member(p_org_id uuid, p_user_id uuid)
@@ -593,6 +643,28 @@ create table if not exists public.payments (
   foreign key (org_id, lease_id) references public.leases (org_id, id) on delete restrict
 );
 
+-- Bukti bayar (SPEC 7.36 stage 2; the create above is a no-op on an existing installation): the proof photo of a payment in
+-- the receipts bucket ('<org_id>/bukti/<uuid>.jpg'; several payments may share one photo) and what reading it found:
+-- pending = not checked yet, match, mismatch, unreadable. An input-only member must attach a photo (restrictive policy
+-- below); everyone else may. The result never blocks a payment. Added without dropping anything.
+alter table public.payments add column if not exists proof_path text;
+alter table public.payments add column if not exists proof_status text;
+alter table public.payments add column if not exists proof_note text;
+alter table public.payments add column if not exists proof_checked_at timestamptz;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.payments'::regclass and conname = 'payments_proof_status_check') then
+    alter table public.payments add constraint payments_proof_status_check
+      check (proof_status in ('pending', 'match', 'mismatch', 'unreadable'));
+  end if;
+  -- the photo lies in the bukti folder of the payment's own organisation: check-proof reads it with the secret key, so a
+  -- row must never point at another organisation's file
+  if not exists (select 1 from pg_constraint where conrelid = 'public.payments'::regclass and conname = 'payments_proof_path_check') then
+    alter table public.payments add constraint payments_proof_path_check
+      check (proof_path is null or proof_path ~ ('^' || org_id::text || '/bukti/[A-Za-z0-9_-]+[.](jpg|jpeg|png|webp)$'));
+  end if;
+end $$;
+
 create table if not exists public.expenses (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references public.organizations(id) on delete cascade,
@@ -677,6 +749,55 @@ create table if not exists public.history_income (
   foreign key (org_id, property_id) references public.properties (org_id, id) on delete set null (property_id)
 );
 create index if not exists history_income_org_paid_idx on public.history_income (org_id, paid_at);
+
+-- Riwayat chat Catat (SPEC 7.36 stage 2): what a member wrote on the Catat page and what the assistant answered. A member
+-- reads the own rows, owners/admins all rows of the organisation; rows are added by their writer only, and nobody can
+-- change or delete one through the API. Kept 60 days, then deleted by purge_old_intake_messages() (the owner ordered this
+-- automatic deletion, for these messages only). Not in audit_log and not in export_backup: a copy of the chat text there
+-- would outlive the 60 days.
+create table if not exists public.intake_messages (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  user_id uuid not null default auth.uid(),
+  role text not null check (role in ('user', 'assistant')),
+  content text not null check (char_length(content) between 1 and 4000),
+  payload jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists intake_messages_org_idx on public.intake_messages (org_id, created_at);
+do $$
+begin
+  -- the payload (the assistant's cards) is bounded like the text
+  if not exists (select 1 from pg_constraint where conrelid = 'public.intake_messages'::regclass and conname = 'intake_messages_payload_check') then
+    alter table public.intake_messages add constraint intake_messages_payload_check check (octet_length(payload::text) <= 20000);
+  end if;
+end $$;
+
+-- the age of a message is what the purge goes by, so a signed-in member cannot choose it: the server's clock does
+create or replace function public.intake_messages_stamp()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is not null then
+    new.created_at := now();
+  end if;
+  return new;
+end $$;
+drop trigger if exists intake_messages_stamp on public.intake_messages;
+create trigger intake_messages_stamp
+  before insert on public.intake_messages
+  for each row execute function public.intake_messages_stamp();
+
+-- the daily job (end of this file) and the operator only: no API role may run it
+create or replace function public.purge_old_intake_messages()
+returns integer language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  removed integer;
+begin
+  delete from public.intake_messages where created_at < now() - interval '60 days';
+  get diagnostics removed = row_count;
+  return removed;
+end $$;
+revoke all on function public.purge_old_intake_messages() from public, anon, authenticated;
 
 -- Deleting a property clears only property_id on its tenants and expenses (v0.2 cleared org_id too,
 -- which failed). Replace older constraints in place.
@@ -863,6 +984,66 @@ drop trigger if exists leases_terms_guard on public.leases;
 create trigger leases_terms_guard
   before update on public.leases
   for each row execute function public.leases_terms_guard();
+
+-- Bukti bayar (SPEC 7.36): the result of checking a proof photo is never the client's to claim. A new row with a photo
+-- is 'pending' whatever was sent; afterwards the photo cannot be swapped, and only owners/admins may change the result
+-- (they mark it checked with proof_status = 'match'). check-proof writes it with the secret key (auth.uid() is null).
+-- A result belongs to the amount it was compared with: a new amount is 'pending' again.
+-- created_at is the server's clock for everyone but owners/admins (who import and restore): a payment dated far ahead
+-- would never turn up among the unchecked proofs.
+create or replace function public.payments_proof_insert()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is not null then
+    new.proof_status := case when new.proof_path is not null then 'pending' end;
+    new.proof_note := null;
+    new.proof_checked_at := null;
+    if not public.is_org_admin(new.org_id) then
+      new.created_at := now();
+    end if;
+  end if;
+  return new;
+end $$;
+
+create or replace function public.payments_proof_guard()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is not null then
+    if old.proof_path is not null and new.proof_path is distinct from old.proof_path then
+      raise exception 'Foto bukti pembayaran tidak dapat diganti atau dihapus.';
+    end if;
+    if (new.proof_status is distinct from old.proof_status
+         or new.proof_note is distinct from old.proof_note
+         or new.proof_checked_at is distinct from old.proof_checked_at)
+       and not public.is_org_admin(old.org_id) then
+      raise exception 'Hanya pemilik/admin yang dapat menandai bukti bayar sudah dicek.';
+    end if;
+    -- a photo added to an older payment has not been checked yet
+    if old.proof_path is null and new.proof_path is not null then
+      new.proof_status := 'pending';
+      new.proof_note := null;
+      new.proof_checked_at := null;
+    end if;
+  end if;
+  -- another amount has not been compared with the photo, whoever changed it; unless the same update sets the result
+  -- (only owners/admins and the operator get here with a changed one)
+  if new.amount is distinct from old.amount and new.proof_path is not null and new.proof_status is not distinct from old.proof_status then
+    new.proof_status := 'pending';
+    new.proof_note := null;
+    new.proof_checked_at := null;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists payments_proof_insert on public.payments;
+create trigger payments_proof_insert
+  before insert on public.payments
+  for each row execute function public.payments_proof_insert();
+
+drop trigger if exists payments_proof_guard on public.payments;
+create trigger payments_proof_guard
+  before update on public.payments
+  for each row execute function public.payments_proof_guard();
 
 -- ---------- lease start correction (SPEC 7.6) ----------
 -- The owner typed a wrong start date and noticed months later. The app plans the new dates of the lease and of every
@@ -1205,6 +1386,7 @@ alter table public.audit_log enable row level security;
 alter table public.waitlist enable row level security;
 alter table public.scan_usage enable row level security;
 alter table public.history_income enable row level security;
+alter table public.intake_messages enable row level security;
 -- invitation_codes, app_settings, join_attempts: no policies (and no grants) on purpose
 
 -- organizations: created only by join_with_code() (security definer)
@@ -1243,6 +1425,15 @@ drop policy if exists history_income_select on public.history_income;
 create policy history_income_select on public.history_income for select using (public.is_org_member(org_id));
 drop policy if exists history_income_update on public.history_income;
 create policy history_income_update on public.history_income for update using (public.is_org_admin(org_id)) with check (public.is_org_admin(org_id));
+
+-- intake_messages (SPEC 7.36): own rows, or every row of the organisation for owners/admins; each member adds only rows
+-- in the own name; no update and no delete policy
+drop policy if exists intake_messages_select on public.intake_messages;
+create policy intake_messages_select on public.intake_messages for select
+  using (public.is_org_member(org_id) and (user_id = auth.uid() or public.is_org_admin(org_id)));
+drop policy if exists intake_messages_insert on public.intake_messages;
+create policy intake_messages_insert on public.intake_messages for insert
+  with check (public.is_org_member(org_id) and user_id = auth.uid());
 
 -- business tables
 do $$
@@ -1292,6 +1483,40 @@ create policy waitlist_update on public.waitlist for update using (public.is_org
 drop policy if exists waitlist_delete on public.waitlist;
 create policy waitlist_delete on public.waitlist for delete using (public.is_org_admin(org_id));
 
+-- "Hanya input" (organization_members.input_only): RESTRICTIVE policies, so they only take away from what the
+-- policies above allow and change nothing for anyone else. Such a member cannot read history_income, cannot delete
+-- tenants or lease add-ons, and cannot update rooms or organisations. Of the expenses it reads only the rows it
+-- recorded itself (the app's insert asks for the row back, which needs a select) and the money returned to tenants
+-- (deposit_refund, rent_refund): without those the check-out screens would compute a deposit that was already
+-- returned as still held, and a rent refund could be recorded twice. A payment it records must carry a proof photo
+-- (SPEC 7.36 stage 2). Created once; nothing is dropped.
+do $$
+declare p record;
+begin
+  for p in
+    select * from (values
+      ('history_income', 'history_income_input_only_select',
+       'for select using (not public.is_input_only(org_id))'),
+      ('expenses', 'expenses_input_only_select',
+       'for select using (not public.is_input_only(org_id) or created_by = auth.uid() or category in (''deposit_refund'', ''rent_refund''))'),
+      ('tenants', 'tenants_input_only_delete',
+       'for delete using (not public.is_input_only(org_id))'),
+      ('lease_addons', 'lease_addons_input_only_delete',
+       'for delete using (not public.is_input_only(org_id))'),
+      ('rooms', 'rooms_input_only_update',
+       'for update using (not public.is_input_only(org_id)) with check (not public.is_input_only(org_id))'),
+      ('organizations', 'organizations_input_only_update',
+       'for update using (not public.is_input_only(id)) with check (not public.is_input_only(id))'),
+      ('payments', 'payments_input_only_insert',
+       'for insert with check (not public.is_input_only(org_id) or proof_path is not null)')
+    ) as v(tbl, name, rule)
+  loop
+    if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = p.tbl and policyname = p.name) then
+      execute format('create policy %I on public.%I as restrictive %s', p.name, p.tbl, p.rule);
+    end if;
+  end loop;
+end $$;
+
 -- ---------- Storage (KTP photos, receipts & kos logos) ----------
 -- Object paths are "<org_id>/<file>"; access is granted to members of that org. The logos bucket holds the
 -- kos logo shown on digital invoices (properties.logo_path); small images only (1 MB).
@@ -1333,6 +1558,36 @@ create policy storage_org_delete on storage.objects for delete
     (bucket_id in ('ktp', 'receipts') and public.is_org_member(public.path_org_id(name)))
     or (bucket_id = 'logos' and public.is_org_admin(public.path_org_id(name)))
   );
+
+-- "Hanya input": such a member only uploads new files. It can neither replace nor delete one in any bucket, so a proof
+-- photo cannot be swapped after the payment was recorded. RESTRICTIVE, created once.
+do $$
+begin
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_input_only_update') then
+    create policy storage_input_only_update on storage.objects as restrictive for update to authenticated
+      using (not public.is_input_only(public.path_org_id(name)))
+      with check (not public.is_input_only(public.path_org_id(name)));
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_input_only_delete') then
+    create policy storage_input_only_delete on storage.objects as restrictive for delete to authenticated
+      using (not public.is_input_only(public.path_org_id(name)));
+  end if;
+end $$;
+
+-- A proof photo ('<org_id>/bukti/…' in receipts) is evidence of a payment: only owners/admins replace, move or delete
+-- one, whatever a staff member may do with other receipts. RESTRICTIVE, created once.
+do $$
+begin
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_bukti_update') then
+    create policy storage_bukti_update on storage.objects as restrictive for update to authenticated
+      using (bucket_id <> 'receipts' or (storage.foldername(name))[2] is distinct from 'bukti' or public.is_org_admin(public.path_org_id(name)))
+      with check (bucket_id <> 'receipts' or (storage.foldername(name))[2] is distinct from 'bukti' or public.is_org_admin(public.path_org_id(name)));
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_bukti_delete') then
+    create policy storage_bukti_delete on storage.objects as restrictive for delete to authenticated
+      using (bucket_id <> 'receipts' or (storage.foldername(name))[2] is distinct from 'bukti' or public.is_org_admin(public.path_org_id(name)));
+  end if;
+end $$;
 
 -- ---------- keep-alive ----------
 -- Free Supabase projects are paused after about a week with too little database activity. A scheduled GitHub
@@ -1415,6 +1670,8 @@ grant select, insert, update, delete on public.properties, public.rooms, public.
 grant select, insert, update, delete on public.waitlist to authenticated;
 grant select on public.audit_log to authenticated;
 grant select on public.scan_usage to authenticated;
+-- chat history (SPEC 7.36): read and add; never change or delete
+grant select, insert on public.intake_messages to authenticated;
 -- history_income (SPEC 7.34): read, and update of status and remark only; no insert or delete
 grant select on public.history_income to authenticated;
 grant update (status, remark) on public.history_income to authenticated;
@@ -1426,6 +1683,7 @@ grant execute on function public.ensure_membership() to authenticated;
 grant execute on function public.join_with_code(text) to authenticated;
 grant execute on function public.create_invitation(uuid, text, text) to authenticated;
 grant execute on function public.set_member_role(uuid, uuid, text) to authenticated;
+grant execute on function public.set_member_input_only(uuid, uuid, boolean) to authenticated;
 grant execute on function public.remove_member(uuid, uuid) to authenticated;
 grant execute on function public.recalc_invoice_status(uuid) to authenticated;
 grant execute on function public.redate_lease(uuid, date, date, date, jsonb, text) to authenticated;
@@ -1433,6 +1691,7 @@ grant execute on function public.redate_lease(uuid, date, date, date, jsonb, tex
 grant execute on function public.is_org_member(uuid) to authenticated;
 grant execute on function public.is_org_admin(uuid) to authenticated;
 grant execute on function public.is_org_owner(uuid) to authenticated;
+grant execute on function public.is_input_only(uuid) to authenticated;
 grant execute on function public.path_org_id(text) to authenticated;
 grant execute on function public.invoice_status_for(bigint, bigint) to authenticated;
 -- the scheduled keep-alive ping uses the public key, i.e. the anon role
@@ -1448,3 +1707,20 @@ alter default privileges in schema public revoke all on sequences from anon, aut
 alter default privileges in schema public revoke execute on functions from public, anon, authenticated;
 
 commit;
+
+-- ---------- chat history retention (SPEC 7.36) ----------
+-- Every day at 19:17 UTC (02:17 WIB) pg_cron deletes chat messages older than 60 days. Outside the transaction above, so
+-- nothing here can undo the schema. Where pg_cron does not exist (local tests) nothing happens; where it exists but
+-- cannot be set up, a warning says why. A job of that name is created once.
+do $$
+begin
+  if not exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    return;
+  end if;
+  create extension if not exists pg_cron;
+  if not exists (select 1 from cron.job where jobname = 'purge-intake-messages') then
+    perform cron.schedule('purge-intake-messages', '17 19 * * *', 'select public.purge_old_intake_messages()');
+  end if;
+exception when others then
+  raise warning 'Jadwal hapus riwayat chat (pg_cron) belum terpasang: %', sqlerrm;
+end $$;

@@ -14,6 +14,7 @@ import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { requireOnline } from '../../lib/offline/requireOnline'
 import { LEASE_OVERLAP_MESSAGE } from '../../lib/repo/types'
 import type { Invoice, Lease, Payment, PaymentMethod, PeriodType, Room, Tenant, WaitlistEntry } from '../../types/db'
+import type { Proof } from '../proof/proofUpload'
 import { QuickCheckInError, saveStayBooking } from '../quick/quickCheckIn'
 import type { ScanPrefill } from '../scanner/types'
 import { useLeaseActions } from '../leases/useLeaseActions'
@@ -51,6 +52,8 @@ export interface BookStayInput {
   bonusQuantity?: number
   /** uang jaminan agreed; paidNow records it as received with `method` */
   deposit?: { amount: number; paidNow: boolean } | null
+  /** SPEC 7.36: the proof photo of what is paid now (proofUpload.withProof) */
+  proof?: Proof
   /** the values read from the tenant's document (SPEC 7.19), for the tenant that is created */
   tenantPrefill?: ScanPrefill | null
   /** the name of the offline action in the Belum terkirim list (default "Check-in cepat") */
@@ -112,6 +115,9 @@ export function useRencanaActions() {
         if (room.status === 'maintenance') throw new Error(`Kamar ${room.name} sedang perbaikan.`)
         const taken = await freshConflict(room, input.startDate, input.periodType, periods, today)
         if (taken) throw new Error(taken)
+        // after the checks, before the first write: a photo that cannot be uploaded means nothing is written
+        const paysNow = input.paidAmount > 0 || (Boolean(input.deposit?.paidNow) && (input.deposit?.amount ?? 0) > 0)
+        const proofPath = input.proof && paysNow ? await input.proof.path() : null
         let saved: Awaited<ReturnType<typeof saveStayBooking>>
         try {
           saved = await saveStayBooking(
@@ -130,6 +136,7 @@ export function useRencanaActions() {
               vehiclePlate: input.vehiclePlate ?? null,
               bonusQuantity: input.bonusQuantity ?? 0,
               deposit: input.deposit ?? null,
+              ...(proofPath ? { proofPath } : {}),
               tenantPrefill: input.tenantPrefill ?? null,
             },
             { repo, insertFromDraft: actions.insertFromDraft, canWriteInvoiceStatus: actions.canWriteInvoiceStatus, orgInvoices: input.orgInvoices, todayISO: today },

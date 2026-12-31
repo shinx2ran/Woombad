@@ -50,6 +50,7 @@ function fakeRepo(members: OrganizationMember[], invitations: Invitation[] = [])
     remove: vi.fn(async () => undefined),
     createInvitation: vi.fn(async () => ({ code: 'ABCD-EFGH', expiresAt: '2099-10-19T12:00:00Z' })),
     setMemberRole: vi.fn(async () => undefined),
+    setMemberInputOnly: vi.fn(async () => undefined),
     removeMember: vi.fn(async () => undefined),
   }
 }
@@ -119,6 +120,31 @@ describe('MembersCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Hapus dari daftar anggota/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Hapus' }))
     await waitFor(() => expect(repo.removeMember).toHaveBeenCalledWith('s'))
+  })
+
+  it('offers "Hanya input" for staff members only and saves it at once', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER, ADMIN, STAFF] })
+    const toggle = (await screen.findByRole('switch', { name: 'Hanya input: penjaga@contoh.id' })) as HTMLInputElement
+    expect(screen.getAllByRole('switch')).toHaveLength(1)
+    expect(toggle.checked).toBe(false)
+    expect(screen.getByText(/Hanya bisa mencatat: tempel pesan/)).toBeTruthy()
+
+    fireEvent.click(toggle)
+    await waitFor(() => expect(repo.setMemberInputOnly).toHaveBeenCalledWith('s', true))
+    expect(await screen.findByText('penjaga@contoh.id sekarang hanya bisa mencatat.')).toBeTruthy()
+  })
+
+  it('lets an admin lift "Hanya input" and shows a refusal under the switch', async () => {
+    const limited = { ...STAFF, input_only: true }
+    const repo = setup({ role: 'admin', members: [OTHER_OWNER, member('me', 'saya@contoh.id', 'admin'), limited] })
+    repo.setMemberInputOnly.mockRejectedValueOnce(new Error('Hanya pemilik/admin yang dapat mengatur akses anggota.'))
+    const toggle = (await screen.findByRole('switch', { name: 'Hanya input: penjaga@contoh.id' })) as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+
+    fireEvent.click(toggle)
+    expect((await screen.findByRole('alert')).textContent).toBe('Hanya pemilik/admin yang dapat mengatur akses anggota.')
+    expect(repo.setMemberInputOnly).toHaveBeenCalledWith('s', false)
+    await waitFor(() => expect(toggle.checked).toBe(true))
   })
 
   it('creates a code and offers WhatsApp, link and code copy', async () => {
@@ -256,6 +282,7 @@ describe('MembersCard', () => {
     await screen.findByText('penjaga@contoh.id')
     expect(screen.queryByRole('button', { name: /Undang/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /^Atur/ })).toBeNull()
+    expect(screen.queryByRole('switch')).toBeNull()
     expect(repo.list).not.toHaveBeenCalledWith('invitations', expect.anything())
   })
 })

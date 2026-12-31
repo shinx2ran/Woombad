@@ -70,3 +70,43 @@ catat pembayaran sewa dan deposit, buat tagihan berikutnya / perpanjang, biaya t
 - Data penghuni tersimpan di perangkat (IndexedDB) selama masuk; hilang saat keluar. Perangkat yang hilang berarti data itu ikut terbawa, sama seperti sesi login yang tersimpan sekarang.
 - Pindai KTP/nota dengan AI, Tanya AI, unggah foto dan tautan foto tetap butuh internet (pindai di perangkat tetap jalan).
 - Safari iOS dapat menghapus penyimpanan situs yang lama tidak dibuka; aplikasi meminta penyimpanan tetap (`navigator.storage.persist`).
+
+# Rencana: Catat dari pesan WhatsApp dan anggota "Hanya input" (SPEC 7.36)
+
+Urutan peluncuran:
+
+1. Terapkan tambahan `supabase/schema.sql` (kolom `input_only`, dua fungsi, kebijakan restriktif; tanpa `DROP`) ke database live **sebelum** aplikasi digabung. Tanpa itu saklar "Hanya input" gagal.
+2. Pasang Edge Function `parse-intake` (`verify_jwt = false`; berkas `index.ts`, `intake.ts`, `../scan-nota/scan.ts`). Sebelum terpasang, halaman Catat membaca dengan aturan di perangkat.
+3. Gabungkan aplikasi, lalu pasang ulang / buka ulang PWA di Android supaya "Bagikan ke Woombad" muncul.
+
+Menyusul bila perlu: jenis `scan_usage` sendiri untuk pembacaan pesan (sekarang 'chat'); membatasi baca pembayaran dan tagihan untuk anggota "Hanya input".
+
+## Tahap 2: percakapan, riwayat 60 hari, bukti bayar (SPEC 7.36)
+
+Urutan peluncuran (tiap langkah sebelum yang berikutnya):
+
+1. Database live, tambahan saja (tanpa `DROP`), dalam satu transaksi dan sudah dilatih di Postgres lokal: tabel
+   `intake_messages` dengan RLS dan hak akses, fungsi hapus 60 hari, empat kolom `proof_*` di `payments` dengan batasan
+   dan dua pemicu (buat pemicu tanpa `drop trigger`), kebijakan Storage "Hanya input". Lalu `notify pgrst` dan periksa.
+2. Jadwal `pg_cron` `purge-intake-messages`; periksa ada di `cron.job`.
+3. Pasang `check-proof` (`verify_jwt = false`) dan `parse-intake` versi 2.
+4. Gabungkan aplikasi; pastikan perangkat bibi sudah memuat versi baru.
+5. **Baru sesudah itu** kebijakan `payments_input_only_insert` (wajib foto): dipasang lebih awal, aplikasi lama tidak
+   bisa lagi mencatat pembayaran dari anggota "Hanya input".
+
+Menyusul bila perlu: memberi foto KTP dari percakapan langsung ke pemindai; menggabungkan jawaban berisi tanggal atau lama
+saja tanpa AI.
+
+
+## Perbaikan uang dan foto bukti di Catat (SPEC 7.36)
+
+Setelah digabung: **pasang ulang `parse-intake`** (skema dan petunjuk baru: `paid_amount`, `rent_per_period`,
+`amount_owed`, `deposit_included`, `deposit_paid`). Aplikasi baru tetap aman dengan fungsi lama (pesan yang menyebut DP /
+belum lunas tidak diisi lunas), dan aplikasi lama mengabaikan isian baru dari fungsi baru; karena itu pasang fungsinya
+**sesudah** semua perangkat memuat aplikasi baru, supaya DP dari AI tidak diabaikan aplikasi lama.
+
+Aturan uang gagal aman (SPEC 7.36.3): **`parse-intake` dan `check-proof` harus dipasang ulang dari commit yang memuat
+perubahan ini** (`parse-intake`: isian baru `rent_per_period_unit`, petunjuk, batas jumlah; `check-proof`: kelompok yang
+berubah tidak ditulis, catatan "kurang/belum/sisa/utang" tidak mengonfirmasi). Daftar berkas fungsi tidak berubah.
+Urutannya sama seperti di atas: fungsi sesudah semua perangkat memuat aplikasi baru. Aplikasi baru dengan fungsi lama
+tetap aman (`guardPayments` berjalan di aplikasi); aplikasi lama mengabaikan isian baru.

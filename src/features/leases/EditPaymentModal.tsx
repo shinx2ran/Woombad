@@ -6,6 +6,8 @@ import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, type Expense, type Invoice, type
 import { RecordHistory } from '../settings/audit/RecordHistory'
 import { isSamePayment, paymentEditLocks, validatePaymentEdit, type PaymentEditPatch } from './paymentEdit'
 import type { LeaseActions } from './useLeaseActions'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE } from '../proof/proofUpload'
 
 export interface EditPaymentModalProps {
   payment: Payment | null
@@ -27,6 +29,9 @@ export function EditPaymentModal({ payment, onClose, lease, invoices, payments, 
   const [saving, setSaving] = useState(false)
   /** SPEC 7.26: uang jaminan received with this rent payment, recorded as its own deposit payment on save */
   const [depositAdd, setDepositAdd] = useState(0)
+  /** SPEC 7.36: the proof photo of that deposit */
+  const [photo, setPhoto] = useState<File | null>(null)
+  const [photoMissing, setPhotoMissing] = useState(false)
 
   useEffect(() => {
     if (!payment) return
@@ -35,6 +40,8 @@ export function EditPaymentModal({ payment, onClose, lease, invoices, payments, 
     setMethod(payment.method)
     setNotes(payment.notes ?? '')
     setDepositAdd(0)
+    setPhoto(null)
+    setPhotoMissing(false)
   }, [payment])
 
   const invoice = useMemo(() => (payment?.invoice_id ? invoices.find((i) => i.id === payment.invoice_id) ?? null : null), [payment, invoices])
@@ -60,10 +67,18 @@ export function EditPaymentModal({ payment, onClose, lease, invoices, payments, 
 
   const submit = async () => {
     if (error || (unchanged && !addDeposit)) return
+    if (addDeposit && actions.proofRequired && !photo) {
+      setPhotoMissing(true)
+      return
+    }
     setSaving(true)
     try {
       if (!unchanged) await actions.updatePayment(payment, patch, ctx)
-      if (addDeposit) await actions.recordDeposit(lease, depositAdd, method, paidAt, 'Uang jaminan', balance.received + depositAdd)
+      if (addDeposit) {
+        const agreedAfter = balance.received + depositAdd
+        if (photo) await actions.withProof('Uang jaminan', photo, (proof) => actions.recordDeposit(lease, depositAdd, method, paidAt, 'Uang jaminan', agreedAfter, proof))
+        else await actions.recordDeposit(lease, depositAdd, method, paidAt, 'Uang jaminan', agreedAfter)
+      }
       toast.success(addDeposit ? `Deposit ${formatRupiah(depositAdd)} dicatat${unchanged ? '' : '; pembayaran diperbarui'}.` : 'Pembayaran diperbarui.')
       onClose()
     } catch (err) {
@@ -119,6 +134,7 @@ export function EditPaymentModal({ payment, onClose, lease, invoices, payments, 
             hint={`Dicatat terpisah dari sewa, dengan tanggal dan metode di atas. 0 bila tidak ada. Deposit dipegang sekarang ${formatRupiah(balance.held)}.`}
           />
         )}
+        {addDeposit && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
         {addDeposit && (
           <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700" data-testid="edit-payment-deposit">
             Sewa {formatRupiah(amount)} + deposit {formatRupiah(depositAdd)} = diterima {formatRupiah(amount + depositAdd)}. Deposit bukan pendapatan; dikembalikan saat check-out.

@@ -307,6 +307,7 @@ export function LeaseListHeader() {
  * outstanding amount get their own columns (see LeaseListHeader); at md the sidebar leaves too little room for them.
  */
 export function LeaseRow({
+  showTenantProfile = true,
   item,
   today,
   showKos,
@@ -318,6 +319,8 @@ export function LeaseRow({
 }: {
   item: LeaseListItem
   today: string
+  /** false for a "Hanya input" member, who cannot open the Penyewa pages */
+  showTenantProfile?: boolean
   /** second line ends with the kos name (global filter = Semua kos) */
   showKos: boolean
   onPay: () => void
@@ -348,7 +351,7 @@ export function LeaseRow({
     items.push(...extraItems)
     if (tenant?.phone) items.push({ label: 'Pengingat WhatsApp', icon: <MessageCircle className="h-4 w-4" />, onClick: onReminder })
   }
-  if (tenant) items.push({ label: 'Profil penyewa', icon: <User className="h-4 w-4" />, onClick: () => navigate(`/penyewa/${tenant.id}`) })
+  if (tenant && showTenantProfile) items.push({ label: 'Profil penyewa', icon: <User className="h-4 w-4" />, onClick: () => navigate(`/penyewa/${tenant.id}`) })
 
   return (
     <li data-testid="lease-row" data-room={room?.name} data-tenant={tenant?.full_name} data-days={remaining?.days} className="group flex items-stretch">

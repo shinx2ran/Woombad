@@ -1,8 +1,8 @@
 import type { MemberRole } from '../../../types/db'
 
 /**
- * Which member actions to offer. These mirror the database functions (set_member_role, remove_member),
- * which enforce the same rules; the UI only hides what would be refused anyway.
+ * Which member actions to offer. These mirror the database functions (set_member_role, remove_member,
+ * set_member_input_only), which enforce the same rules; the UI only hides what would be refused anyway.
  */
 export interface MemberLike {
   user_id: string
@@ -27,6 +27,15 @@ export function canRemoveMember(myRole: MemberRole, target: MemberLike, selfId: 
   return myRole === 'admin' && target.role === 'staff'
 }
 
+/** Owners and admins limit staff members to recording ("Hanya input"); never themselves. */
+export function canSetInputOnly(myRole: MemberRole, target: MemberLike, selfId: string): boolean {
+  if (target.user_id === selfId || target.role !== 'staff') return false
+  return myRole === 'owner' || myRole === 'admin'
+}
+
+export const INPUT_ONLY_LABEL = 'Hanya input'
+export const INPUT_ONLY_HELP = 'Hanya bisa mencatat: tempel pesan, check-in, check-out, pengeluaran. Tidak melihat laporan dan pengaturan.'
+
 export function isInvitationExpired(inv: { expires_at: string }, now: Date = new Date()): boolean {
   return new Date(inv.expires_at).getTime() <= now.getTime()
 }
@@ -43,7 +52,7 @@ export const ROLE_OPTION: Record<MemberRole, { title: string; description: strin
   },
   staff: {
     title: 'Staf – catat transaksi',
-    description: 'Catat check-in, pembayaran, dan pengeluaran. Tidak bisa ubah harga, rekening, atau lihat laporan.',
+    description: 'Catat check-in, pembayaran, dan pengeluaran. Tidak bisa ubah harga, rekening, atau lihat laporan. Bisa dibatasi "Hanya input".',
   },
 }
 

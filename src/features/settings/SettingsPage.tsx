@@ -11,11 +11,27 @@ import { KosShortcutCard } from './KosShortcutCard'
 import { ScanCreditCard } from './ScanCreditCard'
 import { KtpScanCard } from './KtpScanCard'
 import { OutboxCard } from './OutboxCard'
+import { RiwayatCatatCard } from './RiwayatCatatCard'
 
 export function SettingsPage() {
-  const { org, role, repo, isLocalMode } = useOrg()
+  const { org, role, inputOnly, repo, isLocalMode } = useOrg()
   const { auth, session } = useAuth()
   const isAdmin = role === 'owner' || role === 'admin'
+
+  const account = <AboutCard onSignOut={() => auth.signOut()} email={session?.user.email ?? null} repoMode={repo.mode} />
+
+  // "Hanya input": the records still waiting, the account and Keluar; nothing about the kos
+  if (inputOnly) {
+    return (
+      <>
+        <PageHeader title="Pengaturan" />
+        <div className="grid gap-4 lg:grid-cols-2">
+          {!isLocalMode && <OutboxCard />}
+          {account}
+        </div>
+      </>
+    )
+  }
 
   return (
     <>
@@ -29,7 +45,8 @@ export function SettingsPage() {
         {isAdmin && <ScanCreditCard isLocalMode={isLocalMode} />}
         <DataCard isLocalMode={isLocalMode} isAdmin={isAdmin} />
         <InstallCard />
-        <AboutCard onSignOut={() => auth.signOut()} email={session?.user.email ?? null} repoMode={repo.mode} />
+        {account}
+        {isAdmin && <RiwayatCatatCard />}
         {isAdmin && <AuditCard isLocalMode={isLocalMode} />}
       </div>
     </>

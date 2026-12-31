@@ -6,6 +6,7 @@
  *   updatePolicy(table, patch)     'queue' | 'mirror' | 'refuse'  ('mirror' = a repeated derived invoice status)
  *   queueInsert(outbox, table, rows, generation)   -> the complete rows, exactly as the server would answer
  *   queueUpdate(outbox, table, id, patch, orgId, generation) -> the complete updated row
+ *   queueUpload(outbox, upload, file, generation)  a file (a proof photo, SPEC 7.36) that goes before the rows using it
  *   droppedScanUsage(rows)         the local stand-in row for a scan_usage insert that is not stored
  *
  * A queued write runs on an in-memory LocalRepo built from the device's copy of every table, so the guards and
@@ -22,10 +23,10 @@ import { newId } from '../ids'
 import { currentAction } from './actionGroup'
 import { emptyLocalDb, LocalRepo, tableHasUpdatedAt, type LocalDb } from '../repo/localRepo'
 import { UPDATE_DENIED_MESSAGE } from '../repo/types'
-import { type Outbox, type OutboxEntry, reapplyTable } from './outbox'
+import { type Outbox, type OutboxEntry, type QueuedUpload, reapplyTable, type StoredFile, uploadKey } from './outbox'
 import type { MirrorStep } from './mirror'
 
-const QUEUEABLE_INSERT: ReadonlySet<TableName> = new Set<TableName>(['tenants', 'leases', 'lease_addons', 'invoices', 'payments', 'expenses', 'waitlist'])
+const QUEUEABLE_INSERT: ReadonlySet<TableName> = new Set<TableName>(['tenants', 'leases', 'lease_addons', 'invoices', 'payments', 'expenses', 'waitlist', 'intake_messages'])
 /** payments are insert-only: changing one needs the server (and the owner) */
 const QUEUEABLE_UPDATE: ReadonlySet<TableName> = new Set<TableName>(['tenants', 'leases', 'lease_addons', 'invoices', 'expenses', 'waitlist'])
 
@@ -41,6 +42,15 @@ export const INVOICE_NUMBER_TAKEN_MESSAGE = 'Nomor tagihan sudah dipakai. Coba l
 
 /** The tables whose rows carry created_by (the database fills it with the signed-in user; here it is null). */
 const CREATED_BY_TABLES: ReadonlySet<TableName> = new Set<TableName>(['payments', 'expenses', 'waitlist'])
+
+/**
+ * Chat messages (SPEC 7.36) are queued without an action, also outside runAsOfflineAction: each stands alone. A message
+ * still on its way must not take a check-in saved at the same moment into "its" action (discarding the message would
+ * then discard the check-in).
+ */
+export function isStandaloneInsert(table: TableName): boolean {
+  return table === 'intake_messages'
+}
 
 const rec = (value: unknown) => value as Record<string, unknown>
 
@@ -123,7 +133,7 @@ export async function queueInsert<T extends TableName>(outbox: Outbox, table: T,
     const local = new LocalRepo(db, { persist: false })
     const made = (await local.insertMany(table, sent as unknown as Insert<T>[])).map((r) => asServerRow(table, rec(r)))
     const now = new Date().toISOString()
-    const action = currentAction()
+    const action = isStandaloneInsert(table) ? null : currentAction()
     for (const row of made) {
       const entry: OutboxEntry = {
         id: newId(),
@@ -155,6 +165,61 @@ export async function queueInsert<T extends TableName>(outbox: Outbox, table: T,
   if (!created) throw new Error(DEVICE_CLEARED_MESSAGE)
   outbox.notify('queued')
   return created as unknown as Row<T>[]
+}
+
+const readBytes = (file: Blob): Promise<ArrayBuffer> =>
+  typeof file.arrayBuffer === 'function'
+    ? file.arrayBuffer()
+    : new Promise((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(reader.result as ArrayBuffer)
+        reader.onerror = () => reject(reader.error ?? new Error('Foto tidak dapat dibaca.'))
+        reader.readAsArrayBuffer(file)
+      })
+
+/**
+ * Queues the upload of one file, with its bytes, in the running action. The entry comes before the rows queued after it,
+ * so the sender uploads the photo first. It does not wake the sender: the rows that use the file are about to be queued
+ * (and they do), and a preflight should see the whole action.
+ */
+export async function queueUpload(outbox: Outbox, upload: QueuedUpload, file: Blob, generation: number): Promise<void> {
+  const bytes = await readBytes(file)
+  const orgId = upload.path.split('/')[0] || null
+  const done = await outbox.mutate(async ({ state, step, save }) => {
+    if (state.entries.some((e) => e.kind === 'upload' && e.rowId === upload.path)) return true
+    const action = currentAction()
+    const entry: OutboxEntry = {
+      id: newId(),
+      seq: state.nextSeq++,
+      groupId: null,
+      createdAt: new Date().toISOString(),
+      kind: 'upload',
+      table: 'payments',
+      rowId: upload.path,
+      orgId,
+      row: null,
+      shown: null,
+      patch: null,
+      upload,
+      baseUpdatedAt: null,
+      actionId: action?.id ?? null,
+      actionLabel: action?.label ?? null,
+      state: 'pending',
+      holdReason: null,
+      attempts: 0,
+    }
+    // the bytes first: an entry without its photo could never be sent
+    await step.setKey(uploadKey(entry.id), { bytes, type: upload.contentType } satisfies StoredFile)
+    state.entries.push(entry)
+    try {
+      await save()
+    } catch (err) {
+      await step.delKey(uploadKey(entry.id)).catch(() => undefined)
+      throw err
+    }
+    return true
+  }, generation)
+  if (!done) throw new Error(DEVICE_CLEARED_MESSAGE)
 }
 
 export const DEVICE_CLEARED_MESSAGE = 'Data di perangkat ini baru saja dikosongkan (keluar). Masuk lagi lalu coba lagi.'

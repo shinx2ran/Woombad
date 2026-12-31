@@ -55,6 +55,7 @@ export interface MirrorStep {
   put(table: TableName, rows: RowMap, options?: { confirmed?: boolean }): Promise<void>
   getKey<T>(key: string): Promise<T | undefined>
   setKey(key: string, value: unknown): Promise<void>
+  delKey(key: string): Promise<void>
 }
 
 /**
@@ -175,6 +176,7 @@ export class Mirror {
       },
       getKey: <T>(key: string) => this.store.get<T>(key),
       setKey: (key, value) => this.store.set(key, value),
+      delKey: (key) => this.store.del(key),
     }
   }
 

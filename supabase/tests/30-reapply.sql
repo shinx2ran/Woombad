@@ -4,6 +4,8 @@
 select set_config('zz.suite', '30-reapply', false);
 -- history_income (SPEC 7.34): one operator-imported row, so that there is data of that table to keep
 insert into public.history_income (org_id, source, source_ref, paid_at, amount) values (zz.id('org1'), 'kelolapro', 'reapply-1', '2024-03-05', 1500000);
+-- chat history (SPEC 7.36): likewise one row to keep
+insert into public.intake_messages (org_id, user_id, role, content) values (zz.id('org1'), zz.id('owner'), 'user', 'pesan contoh');
 drop table if exists zz.snap_counts, zz.snap_audit, zz.snap_settings;
 create table zz.snap_counts (t text primary key, n bigint);
 do $$

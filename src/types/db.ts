@@ -37,6 +37,13 @@ export const PAYMENT_METHODS = ['cash', 'transfer', 'qris', 'deposit', 'other'] 
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number]
 
 /**
+ * Bukti bayar (SPEC 7.36): what reading a payment's proof photo found. pending = not checked yet; match; mismatch;
+ * unreadable. It never blocks a payment.
+ */
+export const PROOF_STATUSES = ['pending', 'match', 'mismatch', 'unreadable'] as const
+export type ProofStatus = (typeof PROOF_STATUSES)[number]
+
+/**
  * rent    -> payment against an invoice (counts as revenue)
  * deposit -> uang jaminan received for a lease (NOT revenue; liability)
  * other   -> misc income not tied to an invoice (counts as revenue)
@@ -118,6 +125,8 @@ export interface OrganizationMember extends BaseRow {
   /** denormalised for display; may be null if unknown */
   email: string | null
   role: MemberRole
+  /** staff only ("Hanya input"): may only record. Optional: rows cached before the column existed read as false */
+  input_only?: boolean
 }
 
 /**
@@ -328,6 +337,31 @@ export interface Payment extends BaseRow {
   notes: string | null
   /** auth user who recorded it (DB default auth.uid()); null in demo mode */
   created_by: string | null
+  /**
+   * Bukti bayar (SPEC 7.36): storage path '<org_id>/bukti/<uuid>.jpg' in bucket "receipts"; several payments may share
+   * one photo. Required for an input-only member (database policy), optional for everyone else. Optional in the type:
+   * rows stored before the columns existed do not carry them.
+   */
+  proof_path?: string | null
+  /** set by the database ('pending' on insert with a photo) and by check-proof; only owners/admins change it */
+  proof_status?: ProofStatus | null
+  /** one Indonesian sentence from check-proof */
+  proof_note?: string | null
+  proof_checked_at?: string | null
+}
+
+/**
+ * Riwayat chat Catat (SPEC 7.36): one message of the Catat chat. Append-only through the API; a member reads the own
+ * rows, owners/admins all of the organisation; deleted after 60 days by the database.
+ */
+export interface IntakeMessage extends BaseRow {
+  /** the member whose chat it is, for the assistant's replies too */
+  user_id: string
+  role: 'user' | 'assistant'
+  /** 1 to 4000 characters */
+  content: string
+  /** what belongs to the message, e.g. the entries read; null = nothing */
+  payload: unknown
 }
 
 export interface Expense extends TimestampedRow {
@@ -418,6 +452,7 @@ export interface Tables {
   audit_log: AuditLogEntry
   scan_usage: ScanUsage
   history_income: HistoryIncome
+  intake_messages: IntakeMessage
 }
 
 export type TableName = keyof Tables
@@ -455,6 +490,7 @@ export const TABLE_NAMES: TableName[] = [
   'audit_log',
   'scan_usage',
   'history_income',
+  'intake_messages',
 ]
 
 // ---------- Indonesian labels (shared vocabulary) ----------

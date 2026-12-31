@@ -23,6 +23,8 @@ export type PropertySelection = 'all' | string
 interface OrgContextValue {
   org: Organization
   role: MemberRole
+  /** staff flagged "Hanya input": only Catat, Sewa and the account page (the database enforces the data rules) */
+  inputOnly: boolean
   repo: OrgRepo
   properties: Property[]
   /** currently selected property filter for list pages / dashboard */
@@ -87,7 +89,8 @@ async function fetchMembership(repo: ReturnType<typeof getRepo>, userId: string,
     repo.list('organization_members', { where: { org_id: orgId, user_id: userId } }),
   ])
   if (!org) throw new Error('Organisasi tidak ditemukan.')
-  return { org, role: members[0]?.role ?? ('staff' as MemberRole) }
+  const role: MemberRole = members[0]?.role ?? 'staff'
+  return { org, role, inputOnly: role === 'staff' && members[0]?.input_only === true }
 }
 
 // Texts of a write the database refused for the user's role: RLS, a role check in a trigger/RPC, or an
@@ -116,6 +119,7 @@ function refetchRoleOnRefusal(repo: OrgRepo, onRefused: () => void): OrgRepo {
     removeFile: watch(repo.removeFile),
     createInvitation: watch(repo.createInvitation),
     setMemberRole: watch(repo.setMemberRole),
+    setMemberInputOnly: watch(repo.setMemberInputOnly),
     removeMember: watch(repo.removeMember),
     redateLease: watch(repo.redateLease),
   }
@@ -213,6 +217,7 @@ export function OrgProvider({ children, fallback }: { children: ReactNode; fallb
     return {
       org: membership.data.org,
       role: membership.data.role,
+      inputOnly: membership.data.role === 'staff' && membership.data.inputOnly === true,
       repo,
       properties,
       selectedPropertyId,

@@ -516,6 +516,16 @@ describe('saveStayBooking: a year with a bonus month and a deposit, as the owner
     expect((await repo.list('leases'))[0].deposit_amount).toBe(0)
   })
 
+  it('SPEC 7.36: the proof photo is written on the rent AND the deposit payment row, and on neither without one', async () => {
+    const withPhoto = await saveStayBooking({ ...yearly, proofPath: 'org-1/bukti/a.jpg' }, deps)
+    expect(withPhoto.payment).toMatchObject({ kind: 'rent', amount: 19_200_000, proof_path: 'org-1/bukti/a.jpg', proof_status: 'pending' })
+    expect(withPhoto.depositPayment).toMatchObject({ kind: 'deposit', amount: 1_000_000, proof_path: 'org-1/bukti/a.jpg', proof_status: 'pending' })
+
+    const without = await saveStayBooking({ ...yearly, startDate: '2028-01-01' }, deps)
+    expect(without.payment?.proof_path ?? null).toBeNull()
+    expect(without.depositPayment?.proof_path ?? null).toBeNull()
+  })
+
   it('an agreed deposit not yet received: on the lease, no payment', async () => {
     const { lease, depositPayment } = await saveStayBooking({ ...yearly, deposit: { amount: 1_000_000, paidNow: false } }, deps)
     expect(lease.deposit_amount).toBe(1_000_000)

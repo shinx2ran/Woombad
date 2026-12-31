@@ -15,8 +15,10 @@ import { reportsRoutes } from '../features/reports/routes'
 import { settingsRoutes } from '../features/settings/routes'
 import { outboxRoutes } from '../features/outbox/routes'
 import { tanyaRoutes } from '../features/tanya/routes'
+import { intakeRoutes } from '../features/intake/routes'
 import { NotFoundPage } from './NotFoundPage'
 import { RouteErrorPage } from './RouteErrorPage'
+import { InputOnlyGuard } from './InputOnlyGuard'
 import { BootSplashHold } from './BootSplash'
 import { installPageTransitions, seedHistoryKey } from './pageTransitions'
 
@@ -46,18 +48,25 @@ const routes: RouteObject[] = [
           </>
         ),
         children: [
-          { index: true, element: <Navigate to="/dashboard" replace /> },
-          ...dashboardRoutes,
-          ...propertiesRoutes,
-          ...tenantsRoutes,
-          ...leasesRoutes,
-          ...rencanaRoutes,
-          ...expensesRoutes,
-          ...reportsRoutes,
-          ...settingsRoutes,
-          ...outboxRoutes,
-          ...tanyaRoutes,
-          { path: '*', element: <NotFoundPage /> },
+          {
+            // a "Hanya input" member who opens any other page is sent to Catat
+            element: <InputOnlyGuard />,
+            children: [
+              { index: true, element: <Navigate to="/dashboard" replace /> },
+              ...dashboardRoutes,
+              ...propertiesRoutes,
+              ...tenantsRoutes,
+              ...leasesRoutes,
+              ...rencanaRoutes,
+              ...expensesRoutes,
+              ...reportsRoutes,
+              ...settingsRoutes,
+              ...outboxRoutes,
+              ...tanyaRoutes,
+              ...intakeRoutes,
+              { path: '*', element: <NotFoundPage /> },
+            ],
+          },
         ],
       },
     ],

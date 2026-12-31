@@ -163,10 +163,15 @@ export interface Repo {
   getFileUrl(bucket: StorageBucket, path: string | null | undefined): Promise<string | null>
   removeFile(bucket: StorageBucket, path: string): Promise<void>
 
+  /** Offline queue only (OfflineRepo): see Outbox.settleUpload. A repo without a queue has nothing waiting. */
+  settleUpload?(path: string): Promise<'queued' | 'clear'>
+
   /** Admin only. Creates a one-time invitation code for the role; `label` says who it is for. */
   createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation>
   /** Owner only. Refuses to demote the last owner. */
   setMemberRole(orgId: string, userId: string, role: MemberRole): Promise<void>
+  /** Owner/admin only, staff members only, never yourself: limit a member to recording ("Hanya input"). */
+  setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void>
   removeMember(orgId: string, userId: string): Promise<void>
 
   /**
@@ -194,8 +199,11 @@ export interface OrgRepo {
   uploadFile(bucket: StorageBucket, fileName: string, file: Blob, contentType?: string): Promise<string | null>
   getFileUrl(bucket: StorageBucket, path: string | null | undefined): Promise<string | null>
   removeFile(bucket: StorageBucket, path: string): Promise<void>
+  /** see Repo.settleUpload */
+  settleUpload(path: string): Promise<'queued' | 'clear'>
   createInvitation(role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation>
   setMemberRole(userId: string, role: MemberRole): Promise<void>
+  setMemberInputOnly(userId: string, inputOnly: boolean): Promise<void>
   removeMember(userId: string): Promise<void>
   /** see Repo.redateLease; scoped to this organisation */
   redateLease(input: RedateLeaseInput): Promise<void>
@@ -239,8 +247,10 @@ export function bindOrg(repo: Repo, orgId: string): OrgRepo {
       repo.uploadFile(bucket, `${orgId}/${fileName}`, file, contentType),
     getFileUrl: (bucket, path) => repo.getFileUrl(bucket, path),
     removeFile: (bucket, path) => repo.removeFile(bucket, path),
+    settleUpload: async (path) => (await repo.settleUpload?.(path)) ?? 'clear',
     createInvitation: (role, label) => repo.createInvitation(orgId, role, label),
     setMemberRole: (userId, role) => repo.setMemberRole(orgId, userId, role),
+    setMemberInputOnly: (userId, inputOnly) => repo.setMemberInputOnly(orgId, userId, inputOnly),
     removeMember: (userId) => repo.removeMember(orgId, userId),
     redateLease: (input) => repo.redateLease(input, orgId),
   }

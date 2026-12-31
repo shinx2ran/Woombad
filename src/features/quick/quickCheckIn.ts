@@ -9,6 +9,7 @@
  * 1 bulan": the lease and invoice cover 13 months, the invoice discounts the bonus). Rencana check-in (SPEC 7.7) books
  * through it too; saveQuickCheckIn is that call for a daily stay paid in full or not at all.
  */
+import { proofColumn } from '../proof/proofColumn'
 import { deriveInvoiceStatus, type InvoiceDraftInput, type InvoiceDraft } from '../../domain/billing'
 import { nextReservation } from '../../domain/occupancy'
 import { periodBounds } from '../../domain/period'
@@ -393,6 +394,8 @@ export interface StayBookingInput {
   bonusQuantity?: number
   /** uang jaminan agreed for the lease; paidNow records it as received today with `method` */
   deposit?: { amount: number; paidNow: boolean } | null
+  /** SPEC 7.36: the proof photo of what is paid now, written on the rent and on the deposit payment row */
+  proofPath?: string | null
   /**
    * the values read from the tenant's KTP / passport (SPEC 7.19), saved on the tenant that is created (identity type
    * and number, gender, birth place and date, address, ...); `name` still decides the name. Ignored for an existing tenant.
@@ -469,6 +472,7 @@ export async function saveStayBooking(input: StayBookingInput, deps: QuickCheckI
         method: input.method,
         kind: 'rent',
         notes: amount < invoice.total_amount ? 'DP' : null,
+        ...proofColumn(input.proofPath),
       })
       const status = deriveInvoiceStatus(invoice.total_amount, amount, invoice.status)
       if (status !== invoice.status && deps.canWriteInvoiceStatus) await repo.update('invoices', invoice.id, { status })
@@ -484,6 +488,7 @@ export async function saveStayBooking(input: StayBookingInput, deps: QuickCheckI
         method: input.method,
         kind: 'deposit',
         notes: 'Uang jaminan',
+        ...proofColumn(input.proofPath),
       })
     }
     return { lease, invoice, tenantId, createdTenant, payment, depositPayment }

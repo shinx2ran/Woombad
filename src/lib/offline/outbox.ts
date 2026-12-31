@@ -26,7 +26,7 @@ import type { Invoice, Payment, Row, TableName } from '../../types/db'
 import { deriveInvoiceStatus, paidAmountFor } from '../../domain/billing'
 import { formatRupiah } from '../format'
 import { applyListOptions } from '../repo/listOptions'
-import type { ListOptions } from '../repo/types'
+import type { ListOptions, StorageBucket } from '../repo/types'
 import { broadcastSignal, type OutboxSignal } from './crossTab'
 import { getMirror, type Mirror, type MirrorStep } from './mirror'
 
@@ -51,7 +51,25 @@ export class OfflineRefusedError extends Error {
   }
 }
 
-export type OutboxKind = 'insert' | 'update'
+export type OutboxKind = 'insert' | 'update' | 'upload'
+
+/**
+ * A file waiting to be uploaded (SPEC 7.36: the proof photo of a payment). The entry's rowId is its storage path (what
+ * the payment rows carry in proof_path); the bytes lie beside the queue under uploadKey(entry.id).
+ */
+export interface QueuedUpload {
+  bucket: StorageBucket
+  path: string
+  contentType: string
+}
+
+/** What uploadKey(entry.id) holds: bytes rather than a Blob (every browser's IndexedDB keeps an ArrayBuffer). */
+export interface StoredFile {
+  bytes: ArrayBuffer
+  type: string
+}
+
+export const uploadKey = (entryId: string) => `outbox:file:${entryId}`
 /**
  * Why an entry is held, for the screen (machine-readable next to the text): 'changed' = the row was changed from another
  * device (the user may choose to write over it), 'missing' = the row is gone, 'room' = the room was booked elsewhere,
@@ -78,6 +96,8 @@ export interface OutboxEntry {
   row: Record<string, unknown> | null
   /** insert: the complete row as shown on the device (defaults, timestamps; created_by null) */
   shown: Record<string, unknown> | null
+  /** upload only: where the file goes; `table` is 'payments' (its rows use the file) and row/shown/patch are null */
+  upload?: QueuedUpload
   /** update: the patch as sent (only the fields that really change the row) */
   patch: Record<string, unknown> | null
   /** update: the whole row as the device showed it just before the patch, to put it back when the entry is discarded */
@@ -316,6 +336,8 @@ export class Outbox {
         const invoiceId = entry.table === 'payments' ? entry.shown?.invoice_id : null
         if (typeof invoiceId === 'string') invoiceIds.add(invoiceId)
       }
+      // a discarded photo leaves the device with its entry
+      for (const entry of cascade) if (entry.kind === 'upload') await step.delKey(uploadKey(entry.id))
       // the earliest discarded update of a row holds the row as it was before any of the discarded values
       const restore = new Map<string, OutboxEntry>()
       for (const entry of cascade) {
@@ -347,7 +369,8 @@ export class Outbox {
       if (index < 0) return false
       const [entry] = state.entries.splice(index, 1)
       // the rest of its action must know this part is on the server now (the discard dialog says so)
-      if (entry.actionId) {
+      // (a photo already uploaded is not named: there is nothing for the user to correct)
+      if (entry.actionId && entry.kind !== 'upload') {
         const part = describeEntry(entry)
         for (const later of state.entries) if (later.actionId === entry.actionId) later.deliveredParts = [...(later.deliveredParts ?? []), part]
       }
@@ -358,6 +381,7 @@ export class Outbox {
         }
       }
       await save()
+      if (entry.kind === 'upload') await step.delKey(uploadKey(entry.id))
       if (serverRow) {
         const rows = await step.rows(entry.table)
         rows[entry.rowId] = serverRow
@@ -367,6 +391,31 @@ export class Outbox {
       return true
     }, generation)
     return done === true
+  }
+
+  /** The bytes of a queued upload; null when the device no longer holds them. */
+  async uploadFile(entryId: string): Promise<Blob | null> {
+    const stored = await this.mirror.exclusive((step) => step.getKey<StoredFile>(uploadKey(entryId)))
+    return stored ? new Blob([stored.bytes], { type: stored.type }) : null
+  }
+
+  /**
+   * After the action that queued a photo has ended: 'queued' when queued rows use the file (the sender takes it from
+   * here). Otherwise an upload no queued row uses is dropped with its bytes (the save failed, so nothing will ever point
+   * at the photo) and the answer is 'clear': nothing about this path waits on the device.
+   */
+  async settleUpload(path: string): Promise<'queued' | 'clear'> {
+    const answer = await this.mutate(async ({ state, step, save }) => {
+      if (state.entries.some((e) => e.kind !== 'upload' && referencedValues(e).includes(path))) return 'queued' as const
+      const orphans = state.entries.filter((e) => e.kind === 'upload' && e.rowId === path)
+      if (orphans.length > 0) {
+        state.entries = state.entries.filter((e) => !orphans.includes(e))
+        await save()
+        for (const orphan of orphans) await step.delKey(uploadKey(orphan.id))
+      }
+      return 'clear' as const
+    })
+    return answer ?? 'clear'
   }
 
   /**
@@ -403,6 +452,17 @@ export class Outbox {
       entry.holdEntryId = why.entryId && why.entryId !== entryId ? why.entryId : null
       entry.attempts += 1
     }, generation)
+  }
+
+  /** Counts a refusal of an entry that is not held for it (a chat message); returns how many there were. */
+  async countRefusal(entryId: string, generation: number): Promise<number> {
+    const attempts = await this.mutate(async ({ state }) => {
+      const entry = state.entries.find((e) => e.id === entryId)
+      if (!entry) return 0
+      entry.attempts += 1
+      return entry.attempts
+    }, generation)
+    return attempts ?? 0
   }
 
   /**
@@ -503,6 +563,8 @@ function referencedValues(entry: OutboxEntry): string[] {
 /** Whether `later` needs `gone` to exist: same row, the id of a discarded insert as a foreign key, or its invoice number quoted in a text. */
 function dependsOn(later: OutboxEntry, gone: OutboxEntry): boolean {
   if (later.rowId === gone.rowId) return true
+  // a payment whose photo is discarded goes with it (a "Hanya input" member's payment needs the photo)
+  if (gone.kind === 'upload') return referencedValues(later).includes(gone.rowId)
   if (gone.kind !== 'insert') return false
   const values = referencedValues(later)
   if (values.includes(gone.rowId)) return true
@@ -665,6 +727,7 @@ export function overlayRow<T extends TableName>(
 export function describeEntry(entry: OutboxEntry): string {
   const rp = (n: unknown) => formatRupiah(Number(n ?? 0))
   const source = (entry.shown ?? entry.row ?? entry.patch ?? {}) as Record<string, unknown>
+  if (entry.kind === 'upload') return 'Foto bukti bayar'
   const verb = entry.kind === 'insert' ? 'Tambah' : 'Ubah'
   switch (entry.table) {
     case 'payments':
@@ -681,6 +744,8 @@ export function describeEntry(entry: OutboxEntry): string {
       return `${verb} biaya tambahan sewa`
     case 'waitlist':
       return `${verb} daftar tunggu${source.name ? ` ${String(source.name)}` : ''}`
+    case 'intake_messages':
+      return 'Pesan chat Catat'
     default:
       return `${verb} data (${entry.table})`
   }

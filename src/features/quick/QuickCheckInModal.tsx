@@ -38,6 +38,8 @@ import {
 import { useBoardData } from './useBoardData'
 import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { photoFailureDetail } from '../../lib/offline/requireOnline'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE, withProof, type Proof } from '../proof/proofUpload'
 
 const CASH_METHODS = PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))
 const NEW_TENANT = 'baru'
@@ -55,6 +57,49 @@ const defaultQuantity = (kind: StayKind) => (kind === 'yearly' ? 12 : 1)
 const QUANTITY_LABEL: Record<StayKind, string> = { daily: 'Jumlah malam', weekly: 'Jumlah minggu', monthly: 'Jumlah bulan', yearly: 'Jumlah bulan dibayar' }
 const rateOf = (room: Room, kind: StayKind) => (kind === 'daily' ? room.price_daily : kind === 'weekly' ? room.price_weekly : room.price_monthly)
 
+/** Starting values of the form's fields; a field left out keeps the form's own default. */
+export interface QuickCheckInInitial {
+  name?: string
+  kind?: PeriodType
+  startDate?: string
+  quantity?: number
+  /** "Total bayar"; 0 leaves it empty for the person to type */
+  total?: number
+  /**
+   * rent received: unticks "Sudah dibayar lunas" and fills "DP dibayar sekarang" (0 = nothing). Left out = the whole
+   * `total`; without a `total` either, nothing is taken as received.
+   */
+  paidAmount?: number
+  deposit?: number
+  /** false unticks "Deposit sudah diterima" */
+  depositNow?: boolean
+  method?: 'cash' | 'transfer'
+  /** shown above the form, e.g. where the values come from */
+  note?: string
+  /** doubts about the values, shown with the note */
+  warnings?: string[]
+}
+
+/** A DP from a message that says "not paid off" must not add up to the whole rent without the person saying so. */
+export const NOT_PAID_OFF_MESSAGE = 'Pesan menyebut belum lunas: isi Total bayar yang benar, atau centang Sudah dibayar lunas bila memang sudah lunas.'
+
+/** What a check-in that stayed on the calling page saved (Catat, SPEC 7.36). */
+export interface QuickCheckInSaved {
+  roomName: string
+  tenantName: string
+  startDate: string
+  /** last night (SPEC 7.3) */
+  endDate: string
+  paidAmount: number
+  method: PaymentMethod
+  /** null without a deposit */
+  deposit: { amount: number; paidNow: boolean } | null
+  /** payments.proof_path, null when no photo was saved with a payment */
+  proofPath: string | null
+  /** set when the stay exists but a later step failed: the person is taken to the lease */
+  problem: string | null
+}
+
 /**
  * Check-in cepat for an empty room (SPEC 7.4): name, how long (nights / weeks / months, or a year = 12 months with
  * optional bonus months) and the total; paid in full, a DP or nothing yet; an optional uang jaminan for any
@@ -64,18 +109,35 @@ const rateOf = (room: Room, kind: StayKind) => (kind === 'daily' ? room.price_da
  * tenant, and one that nobody has makes the stay a new tenant's unless an existing one is picked by hand; an existing
  * tenant only gets the columns still empty on his record. "Scan ulang" adds to the
  * earlier scan; "Hapus hasil scan" drops it. Saved through the Rencana booking path (bookStay: a fresh room check, then
- * the same rows as the Sewa baru wizard). Add-ons use the full form.
+ * the same rows as the Sewa baru wizard). Add-ons use the full form. `initial` only pre-fills the fields (Catat,
+ * SPEC 7.36): everything stays editable and is checked the same way on save. `initialPhoto` puts a proof photo already
+ * picked in the chat into its field. With `onSaved` the page stays after a save (no jump to the lease).
  */
-export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () => void }) {
+export function QuickCheckInModal({
+  room,
+  onClose,
+  initial,
+  initialPhoto,
+  onPhotoRemoved,
+  onSaved,
+}: {
+  room: Room
+  onClose: () => void
+  initial?: QuickCheckInInitial
+  initialPhoto?: File | null
+  /** `initialPhoto` was taken out of the form's field (removed or replaced) */
+  onPhotoRemoved?: () => void
+  onSaved?: (saved: QuickCheckInSaved) => void
+}) {
   const data = useBoardData()
   const actions = useRencanaActions()
-  const { repo, isLocalMode } = useOrg()
+  const { repo, isLocalMode, inputOnly } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
   const navigate = useNavigate()
   const today = todayISO()
 
-  const [name, setName] = useState('')
+  const [name, setName] = useState(initial?.name ?? '')
   const [phone, setPhone] = useState('')
   /** SPEC 7.19: the scanner panel, and what it read (kept for the new tenant) */
   const [scannerOpen, setScannerOpen] = useState(false)
@@ -92,19 +154,26 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
   const [tenantChoice, setTenantChoice] = useState('')
   /** the number "Bukan dia?" / "Orang lain" was chosen for: that choice holds until another owned number comes */
   const [refusedFor, setRefusedFor] = useState<{ column: string; value: string } | null>(null)
-  const [kind, setKind] = useState<StayKind>('daily')
-  const [startDate, setStartDate] = useState(today)
-  const [quantity, setQuantity] = useState(1)
+  const [kind, setKind] = useState<StayKind>(initial?.kind ?? 'daily')
+  const [startDate, setStartDate] = useState(initial?.startDate ?? today)
+  const [quantity, setQuantity] = useState(initial?.quantity ?? 1)
   const [bonus, setBonus] = useState(0)
   /** an agreed total typed by the user; until then the total follows the room's rate x quantity */
-  const [typedTotal, setTypedTotal] = useState<number | null>(null)
-  const [paidFull, setPaidFull] = useState(true)
-  const [dp, setDp] = useState(0)
-  const [depositAmount, setDepositAmount] = useState(0)
-  const [depositNow, setDepositNow] = useState(true)
-  const [method, setMethod] = useState<PaymentMethod>('cash')
+  const [typedTotal, setTypedTotal] = useState<number | null>(initial?.total ?? null)
+  // a message that gave neither a rent nor a payment says nothing was received (SPEC 7.36.3): the room's rate is no payment
+  const [paidFull, setPaidFull] = useState(initial === undefined || (initial.paidAmount === undefined && (initial.total ?? 0) > 0))
+  const [dp, setDp] = useState(initial?.paidAmount ?? 0)
+  const [depositAmount, setDepositAmount] = useState(initial?.deposit ?? 0)
+  const [depositNow, setDepositNow] = useState(initial?.depositNow ?? true)
+  const [method, setMethod] = useState<PaymentMethod>(initial?.method ?? 'cash')
+  /** SPEC 7.36: one proof photo for what is paid now (rent and deposit) */
+  const [photo, setPhoto] = useState<File | null>(initialPhoto ?? null)
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
+  /** SPEC 7.36: "Sudah saya periksa", for a DP from a message that adds up to the whole rent */
+  const [checked, setChecked] = useState(false)
+  /** opened from a chat message: what will be recorded as received stays in view beside Save */
+  const fromChat = initial !== undefined
 
   const periodType = periodTypeOf(kind)
   const unit = PERIOD_UNIT_LABEL[periodType]
@@ -228,6 +297,8 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
     tenantPrefill: existing ? null : card,
   }
   const errors = validateStayBooking(input, data.leases, today)
+  const notPaidOff = initial?.paidAmount !== undefined && !paidFull && dp > 0 && total > 0 && dp >= total
+  if (notPaidOff && !checked) errors.paid ??= NOT_PAID_OFF_MESSAGE
   // the NIK field is optional; a number typed into it must be one the tenant form would accept
   const idError = identity.error
   // SPEC 7.20: the room may be booked for later: it is let until that guest arrives (a booking ahead of today, not a
@@ -239,8 +310,17 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
   const nightsBeforeBooking = booking && startDate ? daysBetween(startDate, booking.start_date.slice(0, 10)) : null
   const plan = planStayBooking(startDate, periodType, quantity, total, input.bonusQuantity)
   const hasErrors = Object.keys(errors).length > 0 || idError !== null
+  /** a payment row is written with this check-in */
+  const collects = paidAmount > 0 || (deposit?.paidNow ?? false)
+  const depositReceived = deposit?.paidNow ? deposit.amount : 0
+  const received = Math.max(0, paidAmount) + depositReceived
   // SPEC 7.14: the price per night / week / month the total works out to, against the room's rate
   const priceCheck = usePriceConfirm(plan?.pricePerPeriod ?? 0, rate, unit)
+
+  const changePhoto = (file: File | null) => {
+    if (initialPhoto && photo === initialPhoto && file !== initialPhoto) onPhotoRemoved?.()
+    setPhoto(file)
+  }
 
   const pickKind = (next: StayKind) => {
     // re-tapping the selected kind (to close the keyboard, a mis-tap) keeps what was typed
@@ -265,15 +345,22 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
       priceCheck.focus()
       return
     }
+    if (collects && inputOnly && !photo) return
     setSaving(true)
+    let proofPath: string | null = null
+    const report = (tenantName: string, start: string, end: string, problem: string | null) =>
+      onSaved?.({ roomName: room.name, tenantName, startDate: start, endDate: end, paidAmount, method, deposit, proofPath, problem })
     try {
-      const { lease, invoice, createdTenant } = await actions.bookStay({ ...input, orgInvoices: data.invoices, today })
+      const book = (proof?: Proof) =>
+        actions.bookStay({ ...input, orgInvoices: data.invoices, today, ...(proof ? { proof: { path: async () => (proofPath = await proof.path()) } } : {}) })
+      const { lease, invoice, createdTenant } = await (collects && photo ? withProof(repo, `Check-in ${room.name}`, photo, book, () => invalidate('payments')) : book())
       await saveScanExtras(createdTenant)
       const noPhone = !existing && !phone.trim() ? ' HP penyewa belum diisi: lengkapi di halaman penyewa.' : ''
       const paid = paidAmount <= 0 ? ' belum dibayar' : paidAmount >= invoice.total_amount ? ' lunas' : ` DP ${formatRupiah(paidAmount)}`
       toast.success(`Check-in kamar ${room.name} tersimpan. Tagihan ${invoice.invoice_number}${paid}.${noPhone}`)
+      report(createdTenant?.full_name ?? existing?.full_name ?? name.trim(), lease.start_date, lease.end_date, null)
       onClose()
-      navigate(`/sewa/${lease.id}`)
+      if (!onSaved) navigate(`/sewa/${lease.id}`)
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan check-in.'
       const friendly = /violates foreign key constraint/i.test(msg) ? 'Data yang dirujuk tidak ditemukan. Muat ulang lalu coba lagi.' : msg
@@ -281,6 +368,7 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
         toast.error(`Sewa tersimpan, tetapi langkah berikutnya gagal: ${friendly} Periksa tagihan & pembayaran di halaman sewa.`)
         // the stay exists: the scan's data and photo go with its tenant all the same
         await saveScanExtras(err.createdTenant)
+        report(err.createdTenant?.full_name ?? existing?.full_name ?? name.trim(), err.lease.start_date, err.lease.end_date, friendly)
         onClose()
         navigate(`/sewa/${err.lease.id}`)
       } else if (err instanceof QuickCheckInError && err.createdTenant) {
@@ -314,6 +402,52 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
 
   const payText = paidAmount <= 0 ? `Belum bayar (${formatRupiah(total)})` : paidAmount >= total ? `Lunas ${formatRupiah(total)} · ${PAYMENT_METHOD_LABEL[method]}` : `DP ${formatRupiah(paidAmount)} · sisa ${formatRupiah(total - paidAmount)} · ${PAYMENT_METHOD_LABEL[method]}`
 
+  const buttons = (
+    <>
+      <Button variant="ghost" onClick={onClose}>
+        Batal
+      </Button>
+      <Button onClick={submit} loading={saving} disabled={data.isPending}>
+        {fromChat && !data.isPending ? `Simpan · terima ${formatRupiah(received)}` : 'Simpan check-in'}
+      </Button>
+    </>
+  )
+  /** SPEC 7.36: the parser's doubts, then what a plain Save records as received, right above the button */
+  const moneyCheck = fromChat && !data.isPending && (
+    <>
+      {initial.warnings?.length ? (
+        <div className="max-h-24 space-y-1 overflow-y-auto rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="quick-checkin-warnings">
+          {initial.warnings.map((w) => (
+            <p key={w} className="flex items-start gap-1.5 font-medium">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {w}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      <div
+        className={clsx('rounded-lg border-2 px-3 py-2 text-sm', received > 0 ? 'border-emerald-600 bg-emerald-50 text-emerald-900' : 'border-amber-500 bg-amber-50 text-amber-900')}
+        data-testid="quick-checkin-received"
+      >
+        <p className="text-base font-semibold">{received > 0 ? `Uang diterima sekarang: ${formatRupiah(received)}` : 'Belum ada uang diterima'}</p>
+        {received > 0 && (
+          <p>
+            sewa {formatRupiah(paidAmount)}, deposit {formatRupiah(depositReceived)}
+          </p>
+        )}
+        <p>
+          Tagihan {formatRupiah(total)} · belum dibayar {formatRupiah(Math.max(0, total - paidAmount))}
+          {deposit && !deposit.paidNow ? ` · deposit ${formatRupiah(deposit.amount)} belum diterima` : ''}
+        </p>
+      </div>
+      {notPaidOff && (
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
+          Sudah saya periksa
+        </label>
+      )}
+    </>
+  )
+
   return (
     <Modal
       open
@@ -321,20 +455,25 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
       title={`Check-in cepat · Kamar ${room.name}`}
       size="sm"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button onClick={submit} loading={saving} disabled={data.isPending}>
-            Simpan check-in
-          </Button>
-        </>
+        fromChat ? (
+          <div className="flex w-full flex-col gap-2">
+            {moneyCheck}
+            <div className="flex justify-end gap-2">{buttons}</div>
+          </div>
+        ) : (
+          buttons
+        )
       }
     >
       {data.isPending ? (
         <LoadingState />
       ) : (
         <div className="space-y-4">
+          {initial?.note && (
+            <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="quick-checkin-note">
+              <p>{initial.note}</p>
+            </div>
+          )}
           {errors.room && (
             <p role="alert" className="flex items-start gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> {errors.room}
@@ -479,7 +618,7 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
             <input type="checkbox" checked={paidFull} onChange={(e) => setPaidFull(e.target.checked)} />
             Sudah dibayar lunas
           </label>
-          {!paidFull && <MoneyInput label="DP dibayar sekarang" value={dp} onChange={setDp} error={touched ? errors.paid : undefined} hint="0 bila belum bayar sama sekali." />}
+          {!paidFull && <MoneyInput label="DP dibayar sekarang" value={dp} onChange={setDp} error={touched || notPaidOff ? errors.paid : undefined} hint="0 bila belum bayar sama sekali." />}
           {/* SPEC 7.26: every rent type, daily and weekly too */}
           <MoneyInput label="Uang jaminan (deposit)" value={depositAmount} onChange={setDepositAmount} error={touched ? errors.deposit : undefined} hint="0 bila tanpa deposit. Dikembalikan saat check-out." />
           {depositAmount > 0 && (
@@ -488,7 +627,8 @@ export function QuickCheckInModal({ room, onClose }: { room: Room; onClose: () =
               Deposit sudah diterima
             </label>
           )}
-          {(paidAmount > 0 || (deposit?.paidNow ?? false)) && <Select label="Metode" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />}
+          {collects && <Select label="Metode" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />}
+          {collects && <ProofPhotoField value={photo} onChange={changePhoto} required={inputOnly} error={touched && inputOnly ? PROOF_REQUIRED_MESSAGE : undefined} />}
           {plan && (
             <div className="space-y-0.5 rounded-lg bg-slate-50 p-3 text-sm text-slate-700" data-testid="quick-checkin-summary">
               <p>

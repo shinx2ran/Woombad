@@ -33,6 +33,8 @@ import { PriceConfirm } from './PriceConfirm'
 import { PAY_MODE_LABEL, scannedExtraFields, validatePayment, type PayMode } from './newLeaseUtils'
 import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { photoFailureDetail } from '../../lib/offline/requireOnline'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE, proofColumn, withProof, type Proof } from '../proof/proofUpload'
 
 interface DraftAddon {
   key: string
@@ -86,7 +88,7 @@ function Section({ step, title, children, hint, done }: { step: number; title: s
  * `?scan=1` deep links are honoured.
  */
 export function NewLeasePage() {
-  const { properties, selectedPropertyId, repo, isLocalMode } = useOrg()
+  const { properties, selectedPropertyId, repo, isLocalMode, inputOnly } = useOrg()
   const data = useLeaseData()
   const actions = useLeaseActions()
   const invalidate = useInvalidate()
@@ -142,6 +144,8 @@ export function NewLeasePage() {
   /** optional, SPEC 7.11 */
   const [plate, setPlate] = useState('')
   const [saving, setSaving] = useState(false)
+  /** SPEC 7.36: one proof photo for the rent and the deposit paid at check-in */
+  const [photo, setPhoto] = useState<File | null>(null)
   const [touched, setTouched] = useState(false)
 
   // Preset room -> derive kos once rooms are loaded.
@@ -269,6 +273,9 @@ export function NewLeasePage() {
   if (payError) errors.pay = payError
   if (depositNow && deposit <= 0) errors.deposit = 'Isi deposit yang disepakati dahulu.'
   else if (depositNow && depositAmount <= 0) errors.deposit = 'Jumlah deposit harus lebih dari 0.'
+  /** a payment row is written with this stay */
+  const collects = (payMode !== 'none' && payAmount > 0) || (depositNow && deposit > 0 && depositAmount > 0)
+  if (collects && inputOnly && !photo) errors.proof = PROOF_REQUIRED_MESSAGE
   const hasErrors = Object.keys(errors).length > 0
 
   // ---------- tenant step actions ----------
@@ -292,7 +299,7 @@ export function NewLeasePage() {
   }
 
   // ---------- save ----------
-  const saveSteps = async () => {
+  const saveSteps = async (proof?: Proof) => {
     setTouched(true)
     if (hasErrors || !periodPreview || !room) {
       toast.error('Lengkapi data yang ditandai merah.')
@@ -305,6 +312,8 @@ export function NewLeasePage() {
     let lease: Lease | null = null
     let createdTenant: Tenant | null = null
     try {
+      // the photo goes before everything: when it cannot be uploaded, nothing is written
+      const proofPath = proof ? await proof.path() : null
       let finalTenantId = tenant?.id ?? ''
       if (isNewTenant) {
         createdTenant = await repo.insert('tenants', formToTenantPayload({ ...form, property_id: propertyId }))
@@ -354,6 +363,7 @@ export function NewLeasePage() {
           method: payMethod,
           kind: 'rent',
           notes: payAmount < invoice.total_amount ? 'DP' : null,
+          ...proofColumn(proofPath),
         })
         const status = deriveInvoiceStatus(invoice.total_amount, Math.min(payAmount, invoice.total_amount), invoice.status)
         if (status !== invoice.status && actions.canWriteInvoiceStatus) await repo.update('invoices', invoice.id, { status })
@@ -368,6 +378,7 @@ export function NewLeasePage() {
           method: depositMethod,
           kind: 'deposit',
           notes: 'Uang jaminan',
+          ...proofColumn(proofPath),
         })
       }
       await invalidate('leases', 'lease_addons', 'invoices', 'payments', 'tenants')
@@ -395,7 +406,9 @@ export function NewLeasePage() {
   }
 
   // tenant, lease, add-ons, invoice and payments are one tap: one offline action, so a discard takes them together
-  const save = () => runAsOfflineAction('Sewa baru', saveSteps)
+  // (with a photo the same, plus the upload and the check of the photo afterwards)
+  const save = () =>
+    collects && photo && !hasErrors ? withProof(repo, 'Sewa baru', photo, saveSteps, () => invalidate('payments')) : runAsOfflineAction('Sewa baru', () => saveSteps())
 
   if (data.isPending) return <LoadingState />
   if (data.error) return <ErrorState error={data.error} />
@@ -866,6 +879,7 @@ export function NewLeasePage() {
                 {payMode !== 'lunas' && payMode !== 'dp' && <Input label="Tanggal diterima" type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} />}
               </div>
             )}
+            {collects && <ProofPhotoField value={photo} onChange={setPhoto} required={inputOnly} error={touched ? errors.proof : undefined} />}
             <PlateInput value={plate} onChange={setPlate} />
             <Textarea label="Catatan sewa" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="opsional" />
 
@@ -879,9 +893,12 @@ export function NewLeasePage() {
             <Button fullWidth size="lg" onClick={save} loading={saving} icon={<Check className="h-5 w-5" />}>
               Simpan & check-in
             </Button>
-            <p className="text-center text-xs text-slate-500">
-              Penyewa belum terdaftar lengkap? Data lain bisa dilengkapi di <Link to="/penyewa" className="font-medium text-brand-700 hover:underline">halaman Penyewa</Link>.
-            </p>
+            {/* a "Hanya input" member cannot open the Penyewa pages */}
+            {!inputOnly && (
+              <p className="text-center text-xs text-slate-500">
+                Penyewa belum terdaftar lengkap? Data lain bisa dilengkapi di <Link to="/penyewa" className="font-medium text-brand-700 hover:underline">halaman Penyewa</Link>.
+              </p>
+            )}
           </Section>
         </div>
       </div>

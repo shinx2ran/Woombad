@@ -117,6 +117,8 @@ export function describeOutboxEntry(entry: OutboxEntry, names: OutboxNames = EMP
     for (const item of items) if (item) details.push(item)
   }
   const change = !insert ? patchSummary(patch) : ''
+  // the proof photo of a payment (SPEC 7.36), sent before it; its action label says which tap it belongs to
+  if (entry.kind === 'upload') return { title: 'Foto bukti bayar', details: [] }
 
   switch (entry.table) {
     case 'payments': {
@@ -152,6 +154,11 @@ export function describeOutboxEntry(entry: OutboxEntry, names: OutboxNames = EMP
     case 'lease_addons': {
       add(...leaseParty(str(row.lease_id), names), str(row.name), change)
       return { title: insert ? `Biaya tambahan sewa ${formatRupiah(num(row.amount))}` : 'Ubah biaya tambahan sewa', details }
+    }
+    case 'intake_messages': {
+      const text = str(row.content)
+      add(text && (text.length > 60 ? `${text.slice(0, 59)}…` : text))
+      return { title: 'Pesan chat Catat', details }
     }
     case 'waitlist': {
       add(str(row.name) ?? str(patch.name), change)

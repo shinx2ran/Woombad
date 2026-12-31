@@ -75,6 +75,7 @@ const COLUMN_DEFAULTS: Partial<Record<TableName, Record<string, unknown>>> = {
   properties: { payment_info: null, logo_path: null },
   leases: { planned_checkout_date: null, vehicle_plate: null },
   organizations: { claude_credit_monthly_usd: 100, claude_credit_renewal_day: 1, ktp_scan_engine: 'claude' },
+  intake_messages: { payload: null },
 }
 
 function withColumnDefaults(table: TableName, row: Record<string, unknown>): Record<string, unknown> {
@@ -167,6 +168,8 @@ export class LocalRepo implements Repo {
         created_at: (row as { created_at?: string }).created_at ?? now,
       } as Record<string, unknown>
       if (hasUpdatedAt(table)) full.updated_at = (row as { updated_at?: string }).updated_at ?? now
+      // payments_proof_insert: a new payment with a proof photo waits to be checked, whatever the caller claimed
+      if (table === 'payments' && full.proof_path) Object.assign(full, { proof_status: 'pending', proof_note: null, proof_checked_at: null })
       if (table === 'waitlist') return withWaitlistDefaults(full) as unknown as Row<T>
       return full as unknown as Row<T>
     })
@@ -181,6 +184,7 @@ export class LocalRepo implements Repo {
     }
     if (table === 'waitlist') for (const row of created as unknown as WaitlistEntry[]) assertWaitlistRow(row)
     if (table === 'scan_usage') for (const row of created) assertScanUsageRow(rec(row))
+    if (table === 'intake_messages') for (const row of created) assertIntakeMessageRow(rec(row))
     if (table === 'invoices') for (const row of created) assertInvoiceRow(rec(row))
     ;(this.db[table] as Row<T>[]).push(...created)
     this.save()
@@ -190,7 +194,8 @@ export class LocalRepo implements Repo {
   async update<T extends TableName>(table: T, id: string, patch: Update<T>, orgId?: string): Promise<Row<T>> {
     const rows = this.db[table] as Row<T>[]
     const idx = rows.findIndex((r) => r.id === id && (!orgId || rec(r).org_id === orgId))
-    if (idx < 0) throw new Error(UPDATE_DENIED_MESSAGE)
+    // intake_messages: no update right online (SPEC 7.36)
+    if (idx < 0 || table === 'intake_messages') throw new Error(UPDATE_DENIED_MESSAGE)
     // invoices_void_guard: an invoice with rent payments cannot be voided
     if (table === 'invoices' && rec(patch).status === 'void' && rec(rows[idx]).status !== 'void' && this.db.payments.some((p) => p.invoice_id === id && p.kind === 'rent')) {
       throw new Error(VOID_PAID_INVOICE_MESSAGE)
@@ -223,6 +228,8 @@ export class LocalRepo implements Repo {
     const rows = this.db[table] as Row<T>[]
     // no delete right online, not even for owners (SPEC 7.34.1)
     if (table === 'history_income') throw new Error(DELETE_DENIED_MESSAGE)
+    // nor for chat messages: only the database's 60-day job removes them (SPEC 7.36)
+    if (table === 'intake_messages') throw new Error(DELETE_DENIED_MESSAGE)
     const idx = rows.findIndex((r) => r.id === id && (!orgId || rec(r).org_id === orgId))
     // like SupabaseRepo: deleting nothing is an error, never a silent success
     if (idx < 0) throw new Error(DELETE_DENIED_MESSAGE)
@@ -330,6 +337,17 @@ export class LocalRepo implements Repo {
       throw new Error('Tidak dapat mengubah peran pemilik terakhir.')
     }
     target.role = role
+    // set_member_role: "Hanya input" belongs to staff only
+    if (role !== 'staff' && target.input_only) target.input_only = false
+    this.save()
+  }
+
+  /** Same checks as public.set_member_input_only; the caller's own role and id are the database's to check. */
+  async setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void> {
+    const target = this.db.organization_members.find((m) => m.org_id === orgId && m.user_id === userId)
+    if (!target) throw new Error('Anggota tidak ditemukan.')
+    if (target.role !== 'staff') throw new Error('Hanya staf yang dapat dibatasi menjadi hanya input.')
+    target.input_only = inputOnly
     this.save()
   }
 
@@ -476,6 +494,13 @@ function assertOrganizationRow(row: Record<string, unknown>): void {
 function assertHistoryIncomeRow(row: Record<string, unknown>): void {
   if (!(HISTORY_INCOME_STATUSES as readonly unknown[]).includes(row.status)) throw new Error('Status data historis tidak valid.')
   if (row.status !== 'counted' && (typeof row.remark !== 'string' || !row.remark.trim())) throw new Error(HISTORY_REMARK_REQUIRED_MESSAGE)
+}
+
+/** The CHECK constraints of public.intake_messages (SPEC 7.36). */
+function assertIntakeMessageRow(row: Record<string, unknown>): void {
+  if (row.role !== 'user' && row.role !== 'assistant') throw new Error('Pesan tidak valid.')
+  const length = typeof row.content === 'string' ? [...row.content].length : 0
+  if (length < 1 || length > 4000) throw new Error('Pesan harus 1–4000 karakter.')
 }
 
 /** The CHECK constraints of public.scan_usage (SPEC 7.17). */

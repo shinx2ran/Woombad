@@ -16,11 +16,16 @@
  *   retry / discard                    on the outbox (outbox.ts): a held entry stays held until one of them is chosen
  *
  * Rules of a run:
+ *   - upload (a proof photo, SPEC 7.36): sent before the rows that use it, never overwriting; "already exists" = a lost
+ *     response, delivered. `onProofDelivered` is told a photo's path once nothing queued uses it any more
  *   - one run at a time (a second syncNow() gets the run already going; across tabs navigator.locks when there is one)
  *   - insert: success removes the entry and puts the server's row in the copy. "Duplicate primary key" = the row is on
  *     the server already (a lost response): it is read back and counted as delivered. "Nomor tagihan sudah dipakai":
  *     the next free number of that invoice's month is worked out from the server's invoices and the insert is tried
  *     again (at most 3 times); the change is recorded.
+ *   - a chat message (intake_messages, SPEC 7.36) is never held: it must not stop the records behind it. "Duplicate
+ *     primary key" = delivered (not read back); any other refusal makes it wait (with the messages after it) for a later
+ *     run, and it leaves the queue at its MAX_MESSAGE_REFUSALS'th refusal
  *   - a rent payment is first checked against the server: its invoice must still exist (not void) and the rent payments
  *     the server already holds for it (made from another device meanwhile) plus this one must not exceed the total,
  *     otherwise the entry is held ("hold and ask", the owner's rule) and nothing is sent. After a payment was delivered
@@ -43,6 +48,7 @@ import { guardedNights, overlappingLease } from '../../domain/occupancy'
 import type { Expense, Invoice, Lease, Payment, Row, TableName } from '../../types/db'
 import { formatRupiah, todayISO } from '../format'
 import { isFetchFailure } from '../networkError'
+import { isAlreadyStored } from '../repo/proofFiles'
 import type { Repo } from '../repo/types'
 import type { Mirror } from './mirror'
 import { getOutbox, type HoldCode, type Outbox, type OutboxEntry, type OutboxSnapshot } from './outbox'
@@ -50,10 +56,12 @@ import { getOutbox, type HoldCode, type Outbox, type OutboxEntry, type OutboxSna
 export const SYNC_EVERY_MS = 30_000
 const LOCK_NAME = 'woombad-outbox-sync'
 const MAX_RENUMBERS = 3
+export const MAX_MESSAGE_REFUSALS = 3
 
 export const HOLD_MISSING_MESSAGE = 'Data ini sudah tidak ada di server.'
 export const HOLD_CHANGED_MESSAGE = 'Data ini sudah diubah dari perangkat lain.'
 export const HOLD_HIDDEN_MESSAGE = 'Data ini sudah ada di server tetapi tidak bisa dibaca. Periksa izin akun ini.'
+export const HOLD_PHOTO_LOST_MESSAGE = 'Foto bukti tidak ada lagi di perangkat ini. Buang catatan ini lalu catat ulang.'
 export const HOLD_INVOICE_GONE_MESSAGE = 'Tagihan ini sudah tidak ada atau dibatalkan di server.'
 export const holdOverpaidMessage = (left: number) => `Tagihan ini sudah dibayar dari perangkat lain. Sisa di server: ${formatRupiah(left)}.`
 export const HOLD_ROOM_MESSAGE = 'Kamar ini sudah dipesan dari perangkat lain untuk tanggal tersebut.'
@@ -108,6 +116,8 @@ export interface SyncOptions {
   /** tests: cross-tab lock (default navigator.locks when the browser has it) */
   locks?: LockManagerLike | null
   intervalMs?: number
+  /** the photo and every queued payment that uses it are on the server: the app has it checked (SPEC 7.36) */
+  onProofDelivered?: (orgId: string, proofPath: string) => void
 }
 
 const defaultOnline = () => typeof navigator === 'undefined' || navigator.onLine !== false
@@ -135,7 +145,10 @@ function alreadyApplied(patch: Record<string, unknown>, server: Record<string, u
 }
 
 /** A step of a run: delivered (the entry is gone), or the run must end. */
-type Step = { kind: 'sent' } | { kind: 'network' } | { kind: 'held'; entry: OutboxEntry; reason: string } | { kind: 'cleared' }
+/** the server did not accept the login itself (401, "JWT expired"): nothing is said about what was sent */
+const isAuthFailure = (message: string) => /\bJWT\b|\b401\b|\bunauthorized\b|PGRST30\d|token (?:is |has )?expired/i.test(message)
+
+type Step = { kind: 'sent' } | { kind: 'dropped' } | { kind: 'skipped' } | { kind: 'network' } | { kind: 'held'; entry: OutboxEntry; reason: string } | { kind: 'cleared' }
 
 export class OutboxSync {
   private readonly remote: Repo
@@ -145,6 +158,7 @@ export class OutboxSync {
   private readonly isOnline: () => boolean
   private readonly locks: LockManagerLike | null
   private readonly intervalMs: number
+  private readonly onProofDelivered: SyncOptions['onProofDelivered']
 
   private inflight: Promise<SyncResult> | null = null
   /** a run was asked for while one was going: the entry may have been queued after that run looked at the queue */
@@ -164,6 +178,7 @@ export class OutboxSync {
     this.isOnline = options.isOnline ?? defaultOnline
     this.locks = options.locks === undefined ? defaultLocks() : options.locks
     this.intervalMs = options.intervalMs ?? SYNC_EVERY_MS
+    this.onProofDelivered = options.onProofDelivered
   }
 
   // ----- state for the screens -----
@@ -297,6 +312,10 @@ export class OutboxSync {
     let result: SyncResult | null = null
     // the actions whose preflight passed in this run (once per action and run)
     const checked = new Set<string>()
+    // proof photos of the payments delivered in this run
+    const proofs = new Set<string>()
+    // a chat message was refused: it and the messages after it wait for the next run, the records go on
+    let chatWaits = false
     try {
       while (!result) {
         if (this.stopped) {
@@ -304,7 +323,7 @@ export class OutboxSync {
           break
         }
         const queue = await this.outbox.entries()
-        const [entry] = queue
+        const entry = queue.find((e) => !chatWaits || e.table !== 'intake_messages')
         if (!entry) break
         if (this.mirror.generation !== generation) {
           result = this.result('stopped', sent)
@@ -325,11 +344,19 @@ export class OutboxSync {
           checked.add(entry.actionId)
         }
         const step = await this.sendEntry(entry, generation)
-        if (step.kind === 'sent') sent++
+        if (step.kind === 'sent') {
+          sent++
+          const proofPath = entry.kind === 'insert' && entry.table === 'payments' ? entry.row?.proof_path : null
+          if (typeof proofPath === 'string') proofs.add(proofPath)
+        }
         else if (step.kind === 'network') result = this.result('offline', sent)
+        // a refused chat message that left the queue: go on with the next entry
+        else if (step.kind === 'dropped') continue
+        else if (step.kind === 'skipped') chatWaits = true
         else if (step.kind === 'cleared') result = this.result('stopped', sent)
         else result = this.result('held', sent, step)
       }
+      await this.reportProofs(proofs)
       if (!result) {
         // empty: read everything from the server again, then tell the app (its screens re-read)
         this.needsRefresh = false
@@ -349,6 +376,19 @@ export class OutboxSync {
     }
   }
 
+  /** Tells the app about each delivered photo that no queued entry uses any more (a payment still waiting = not yet). */
+  private async reportProofs(proofs: ReadonlySet<string>): Promise<void> {
+    if (proofs.size === 0 || !this.onProofDelivered) return
+    try {
+      const waiting = await this.outbox.entries()
+      for (const path of proofs) {
+        if (!waiting.some((e) => e.rowId === path || e.row?.proof_path === path)) this.onProofDelivered(this.orgId, path)
+      }
+    } catch {
+      /* the app's periodic refresh checks what is still pending */
+    }
+  }
+
   // ----- one entry -----
 
   private async hold(entry: OutboxEntry, reason: string, generation: number, why: { code?: HoldCode; entryId?: string } = {}): Promise<Step> {
@@ -362,7 +402,25 @@ export class OutboxSync {
   }
 
   private async sendEntry(entry: OutboxEntry, generation: number): Promise<Step> {
+    if (entry.kind === 'upload') return this.sendUpload(entry, generation)
     return entry.kind === 'insert' ? this.sendInsert(entry, generation) : this.sendUpdate(entry, generation)
+  }
+
+  private async sendUpload(entry: OutboxEntry, generation: number): Promise<Step> {
+    try {
+      const upload = entry.upload
+      const file = upload ? await this.outbox.uploadFile(entry.id) : null
+      if (!upload || !file) return await this.hold(entry, HOLD_PHOTO_LOST_MESSAGE, generation)
+      try {
+        await this.remote.uploadFile(upload.bucket, upload.path, file, upload.contentType)
+      } catch (err) {
+        if (!isAlreadyStored(messageOf(err))) throw err
+      }
+      return await this.finish(entry, null, generation)
+    } catch (err) {
+      if (isFetchFailure(err)) return { kind: 'network' }
+      return this.hold(entry, messageOf(err), generation)
+    }
   }
 
   private async sendInsert(entry: OutboxEntry, generation: number): Promise<Step> {
@@ -472,6 +530,8 @@ export class OutboxSync {
 
     for (const [index, entry] of group.entries()) {
       const earlier = group.slice(0, index)
+      // a photo has nothing to check ahead: the payments that use it are checked below
+      if (entry.kind === 'upload') continue
       if (entry.kind === 'insert') {
         if (entry.table === 'leases') {
           const lease = (entry.shown ?? entry.row) as unknown as Lease
@@ -524,6 +584,13 @@ export class OutboxSync {
     } catch (err) {
       if (isFetchFailure(err)) return { kind: 'network' }
       const message = messageOf(err)
+      // a chat message is never held, so it leaves here: whatever its refusal says, the records behind it go on
+      if (entry.table === 'intake_messages') {
+        // an expired login is not the server refusing this message: wait for a fresh one, as without a connection
+        if (isAuthFailure(message)) return { kind: 'network' }
+        // the id is the device's, so a repeat means the server has it (a lost response)
+        return isDuplicateKey(message, entry.table) ? this.finish(entry, null, generation) : this.refusedMessage(entry, generation)
+      }
       try {
         if (isDuplicateKey(message, entry.table)) return await this.alreadyThere(entry, generation)
         if (entry.table === 'invoices' && NUMBER_TAKEN_RE.test(message)) return await this.renumberAndSend(entry, generation)
@@ -533,6 +600,15 @@ export class OutboxSync {
       }
       return this.hold(entry, message, generation)
     }
+  }
+
+  /** The server refused a chat message: try again with a later run, and give it up after a few times. */
+  private async refusedMessage(entry: OutboxEntry, generation: number): Promise<Step> {
+    const attempts = await this.outbox.countRefusal(entry.id, generation)
+    // nothing is held: a later run tries again
+    if (attempts < MAX_MESSAGE_REFUSALS) return { kind: 'skipped' }
+    const done = await this.outbox.complete(entry.id, null, generation)
+    return done ? { kind: 'dropped' } : { kind: 'cleared' }
   }
 
   /** The insert was refused as a repeat: the row is the one this entry sent (a response was lost). Read it back. */

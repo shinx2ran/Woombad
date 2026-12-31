@@ -33,6 +33,7 @@ export const TABLE_LABEL: Record<TableName, string> = {
   audit_log: 'Riwayat perubahan',
   scan_usage: 'Biaya scan',
   history_income: 'Data historis',
+  intake_messages: 'Pesan chat',
 }
 
 /** Thrown with a message that can be shown to the user as is. */
@@ -115,8 +116,8 @@ export function parseBackupText(text: string): ParsedBackup {
 export function backupToLocalDb(backup: ParsedBackup): LocalDb {
   if (backup.tables.organizations.length === 0) throw new BackupFileError(MSG_NO_ORGANIZATION)
   // scan costs (SPEC 7.17) stay out of Mode Demo: a full online backup carries real billed scans, which the demo card
-  // would show as samples
-  return { ...backup.tables, scan_usage: [] } as unknown as LocalDb
+  // would show as samples. Chat messages (SPEC 7.36) are not restored: they are deleted after 60 days
+  return { ...backup.tables, scan_usage: [], intake_messages: [] } as unknown as LocalDb
 }
 
 /** Short Indonesian summary, e.g. "2 kos, 10 kamar, 8 penyewa, 40 tagihan". */

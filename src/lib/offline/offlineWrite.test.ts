@@ -138,6 +138,7 @@ describe('what may be queued', () => {
     await refused(repo.update('leases', 'L1', { period_type: 'daily' }), 'offline')
     await refused(repo.uploadFile('ktp', 'x', new Blob(['x'])), 'offline')
     await refused(repo.setMemberRole(ORG, 'u1', 'staff'), 'offline')
+    await refused(repo.setMemberInputOnly(ORG, 'u1', true), 'offline')
     await refused(repo.redateLease({} as never), 'offline')
     expect(await outbox.entries()).toEqual([])
     expect(await server.list('rooms')).toHaveLength(2)
