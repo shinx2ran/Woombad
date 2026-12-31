@@ -1963,25 +1963,52 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   Tempel. Belum masuk akun: sesudah masuk, aplikasi kembali ke alamat yang sama.
 
 #### 7.36.3 Pembacaan: fungsi `parse-intake` dan aturan di perangkat
-- **Aturan uang** (sama untuk AI dan aturan di perangkat): formulir tidak pernah diisi angka yang tidak jelas disebut
-  pesan, dan yang disebut belum lunas tidak pernah diisi "lunas". Bila ragu, isian dibiarkan seperti bawaan formulir,
-  alasannya ada di "yang belum jelas" **dan di dalam formulir**.
-  - **Yang diterima** (`paid_amount` pada isian check-in): kosong = sebesar sewa; 0 = belum ada / tidak jelas; selain itu
-    DP. Formulir: "Sudah dibayar lunas" tidak dicentang, "DP dibayar sekarang" terisi (7.4 mencatat pembayaran sebagian,
-    catatan "DP"). "bayar 500rb kurang 200rb" → sewa 700.000, diterima 500.000. "dp 100rb" → sewa mengikuti tarif,
-    diterima 100.000. "sewa 450rb belum bayar" → sewa 450.000, tanpa pembayaran. DP yang tidak lebih kecil dari Total
-    bayar ditahan di formulir sampai totalnya dibetulkan atau "Sudah dibayar lunas" dicentang.
-  - **Deposit**: "tanpa deposit / deposit tidak ada" = 0 dan tidak pernah mengambil angka di dekatnya; angka yang sudah
-    dipakai sebagai sewa tidak dipakai lagi sebagai deposit. "deposit belum" = belum diterima ("Deposit sudah diterima"
-    tidak dicentang). Deposit yang disebut bersama DP / kekurangan tanpa "sudah" juga dianggap belum diterima.
-  - **Sudah termasuk deposit** ("termasuk", "sudah sama", "incl"): "bayar 1150rb termasuk deposit 200rb" → sewa 950.000,
-    deposit 200.000. "sama deposit" tanpa "sudah": sewa dibiarkan, ditanya.
-  - **Per malam** ("/malam", "per hari", "semalam", "3 x 150rb"): dikalikan jumlah malam / minggu / bulan yang disebut;
-    bila tidak disebut, sewa tidak diisi. "1jt 200rb" = 1.200.000. Dua jumlah untuk hal yang sama: tidak diisi.
+- **Aturan uang** (sama untuk AI dan aturan di perangkat) **gagal aman**: uang dicatat diterima hanya bila pesannya
+  **menyatakannya**. Formulir tidak pernah diisi angka yang tidak jelas disebut pesan. Daftar kata tidak akan pernah
+  lengkap, karena itu bawaannya "belum diterima".
+  - **Sewa lunas** hanya bila semuanya terpenuhi: ada jumlah sebagai sewa/total; ada tanda terima yang positif (lunas,
+    "sudah bayar/dibayar/tf/transfer", bayar/tf/cash/tunai langsung pada jumlah itu, atau kata cara bayar dengan hanya
+    satu jumlah sewa); dan **tidak ada penanda ragu** di teks kejadian itu.
+  - **Penanda ragu** ada di satu daftar (`src/domain/paymentDoubts.ts`, diuji): nanti / besok / lusa / depan / tanggal
+    atau hari sesudah "bayar" / pas keluar / di akhir / gajian / nyusul / dulu / tunggu; kurang / sisa / baru + angka /
+    separo / setengah / sebagian / persen / "bayar 2x" / cicil / angsur / tambah lagi; belum (dan singkatannya) / tidak
+    bayar / gagal / batal / tagihan / harus, wajib, bisa bayar / nunggak / bon / pending / utang; DP / panjer / uang
+    muka / titip / uang masuk. Jumlah yang tidak bisa ditempatkan juga membuat ragu. Kata yang lolos ditambahkan di situ.
+  - Sewa tidak dinyatakan lunas: bila ada bagian yang jelas ("baru 300", "dp 100rb", "bayar 500rb kurang 200rb") diisi
+    sebagai DP, selain itu `paid_amount` = 0. Selalu ada baris peringatan; bila karena penanda, penandanya disebut.
+    Formulir: "Sudah dibayar lunas" tidak dicentang, "DP dibayar sekarang" terisi (7.4, catatan "DP"). DP yang tidak
+    lebih kecil dari Total bayar ditahan sampai totalnya dibetulkan, "Sudah dibayar lunas" dicentang, atau **Sudah saya
+    periksa** dicentang.
+  - **Deposit** diterima hanya bila jumlahnya disebut, tidak ada penanda ragu pada bagian deposit (nyusul, kurang,
+    belum, nanti, besok, "bulan depan", "tgl N", cicil), **sewanya lunas**, dan bila disebut jumlah total / transfer,
+    jumlah itu sama dengan sewa + deposit (transfer sebesar sewa saja = deposit belum diterima). Selain itu "Deposit
+    sudah diterima" tidak dicentang, dengan peringatan. "tanpa deposit / deposit tidak ada" = 0. "depositnya sudah lunas"
+    bukan pembayaran sewa. "deposit 200rb lunas" dibaca tentang deposit saja.
+  - **Jaminan KTP / kartu / "KTP ditahan"** = kartu identitas yang dipegang, bukan uang: tidak ada deposit dari situ.
+  - **Sudah termasuk deposit** ("termasuk", "sudah sama", "incl"): "bayar 1150rb termasuk deposit 200rb cash" → sewa
+    950.000, deposit 200.000. Bila belum dibayar atau dibayar sebagian: sewa = total − deposit, yang dibayar dihitung ke
+    sewa dulu, deposit belum diterima. "sama deposit" tanpa "sudah": sewa dibiarkan, ditanya.
+  - **Per malam / minggu / bulan** di posisi mana pun (permalam, per malam, /malam, semalam, semalamnya, "satu malam",
+    "1 malam" bila menginap lebih lama, tiap/setiap malam, perhari, harian, mingguan, bulanan, "3 x 150rb"): harga ×
+    lama menginap. "bayar semalam X" / "bayar X malam pertama" pada menginap lebih lama = X sudah dibayar dari X × jumlah
+    malam. Satuan harga dan satuan menginap yang tidak bisa dikonversi dengan pasti (seminggu = 7 malam; bulan tidak
+    dihitung dalam hari): sewa tidak diisi. "1jt 200rb" = 1.200.000. Jumlah di atas Rp 1.000.000.000 atau sewa 0 = tidak
+    disebut.
+  - Dua cara bayar ("tf 300 cash 200"): dijumlahkan sebagai satu pembayaran, dicatat dengan cara pertama, disebut di
+    peringatan.
+  - **Contoh** (3 hari): "sewa 600rb" → diterima 0. "600rb cash" → lunas. "sewa 600rb cash, bayar besok" → 0.
+    "sewa 600rb baru 300" → 300.000. "bayar 300rb, besok lagi" → sewa tidak diisi (tarif kamar), diterima 300.000.
   - Balasan susulan ("belum bayar", "dp 100rb", "kurang 200rb", "deposit belum") mengubah yang diterima pada draf, bukan
-    sewanya. Draf dengan beberapa check-in tanpa kamar disebut: tidak satu pun dicatat dibayar.
-  - Aplikasi memeriksa lagi balasan AI: pesan yang jelas menyebut DP / belum lunas tetapi dibaca tanpa jumlah diterima →
-    tidak ada pembayaran sewa yang diisi.
+    sewanya; "sudah lunas" / "bayar 600rb" mengisi draf yang hanya belum menyebut uangnya diterima. DP pada draf tidak
+    hilang karena balasan yang tidak menyebutnya, kecuali pesan baru menyatakan sewa lunas. Draf dengan beberapa check-in
+    tanpa kamar disebut: tidak satu pun dicatat dibayar.
+  - Aplikasi memeriksa lagi balasan AI (`guardPayments`) dengan aturan yang sama, **per check-in terhadap bagian pesannya
+    sendiri**; bila pesan tidak bisa dipisah, keraguan berlaku untuk semua check-in. Balasan "lunas" yang tidak dinyatakan
+    pesan menjadi 0 (atau DP yang disebut), dengan peringatan. Fungsi `parse-intake` mengisi satuan harga
+    (`rent_per_period_unit`) dan menghitung hanya bila konversinya pasti.
+  - **Formulir dari percakapan** menampilkan tepat di atas tombol Simpan, dari isian saat itu: peringatan pembacaan, lalu
+    **Uang diterima sekarang: Rp Z** (sewa X, deposit Y), jumlah tagihan, dan yang belum dibayar; bila nol: "Belum ada
+    uang diterima". Tombolnya berbunyi **Simpan · terima Rp Z**.
   - **Cek harga** (7.14) kini juga bertanya **tepat di batas**: ≤ 10 % tarif kamar dan ≤ Rp 50.000 (mis. harga per malam
     150.000 tersimpan sebagai total 3 malam). Batas atas 5× tetap eksklusif.
 - Server yang tidak menjawab dalam 20 detik: pesan dibaca dengan aturan di perangkat, dengan catatan.
@@ -2028,7 +2055,7 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   belakangnya: bila ditolak server, ia dicoba lagi dan dibuang dari antrean pada penolakan ketiga. Pesan yang gagal tidak
   ditampilkan sebagai galat. Waktu pesan offline di server adalah waktu kirim.
 
-- `created_at` pesan selalu jam server untuk anggota yang masuk; `payload` paling besar 20.000 byte. Pesan tidak pernah ditahan di antrean: id yang sudah ada di server dihitung terkirim; penolakan lain dicoba lagi dan dibuang pada penolakan ketiga.
+- `created_at` pesan selalu jam server untuk anggota yang masuk; `payload` paling besar 20.000 byte. Pesan tidak pernah ditahan di antrean: id yang sudah ada di server dihitung terkirim; penolakan lain dicoba lagi dan dibuang pada penolakan ketiga. Login yang kedaluwarsa (401, "JWT expired") bukan penolakan: pesan menunggu seperti saat tanpa sambungan.
 
 #### 7.36.6 Bukti bayar dan pemeriksaan AI
 - `payments.proof_path`, `proof_status` ('pending', 'match', 'mismatch', 'unreadable'), `proof_note`, `proof_checked_at`.
@@ -2051,6 +2078,10 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 - Pengetatan setelah uji-rusak (31 Des 2026), menggantikan kalimat di atas bila berbeda:
   - `check-proof` hanya menulis baris yang dibacanya, dan hanya bila jumlahnya belum berubah. Permintaan dari bukan pemilik/admin hanya mengisi baris 'pending'; 'mismatch'/'unreadable' diperiksa ulang hanya atas permintaan pemilik/admin. Bila tidak ada yang akan ditulis, AI tidak dipanggil.
   - Berkas foto yang tidak ada: 'unreadable', "Foto tidak ditemukan".
+  - Bila **salah satu** pembayaran pada foto yang sama berubah jumlah, bertambah, atau hilang selama foto dibaca, tidak ada
+    satu pun baris kelompok itu yang ditulis.
+  - Catatan uang tunai yang jumlahnya didahului atau diikuti "kurang / belum / sisa / hutang / utang" tidak mengonfirmasi:
+    'unreadable'.
   - Uang tunai 'match' hanya bila tulisan di kertas menyebut jumlah yang sama persis (950rb, 950 ribu, 950.000, 0,95jt, 1jt); nomor kamar tidak dihitung.
   - Mengubah jumlah pembayaran berfoto mengembalikan statusnya ke 'pending' (kecuali pada saat yang sama pemilik/admin menetapkan status lain).
   - `payments.created_at` dari anggota selain pemilik/admin selalu jam server; tanggal di masa depan dianggap sudah waktunya dicek.

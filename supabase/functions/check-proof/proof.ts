@@ -119,10 +119,16 @@ function withoutRoom(text: string, room: string | null): string {
   return text.replace(new RegExp(`(?<![a-z\\d])(?<!\\d[.,])${escaped}(?![a-z\\d])(?![.,]\\d)`, 'g'), ' ')
 }
 
+/** words that say a sum beside them is (partly) still owed: such a note confirms nothing */
+const OWED = '(?:kurang(?:nya)?|kekurangan(?:nya)?|belum|blm|belom|sisa(?:nya)?|h?utang)(?![a-z])'
+const OWED_BEFORE_RE = new RegExp(`(?<![a-z])${OWED}(?:\\s+(?:bayar|byr|dibayar|lunas|masih))?[\\s:=.()-]*$`)
+const OWED_AFTER_RE = new RegExp(`^\\s*(?:(?:jt|juta|rb|ribu|k)(?![a-z]))?[\\s,;.:()+-]*(?:(?:lagi|masih|yang|nya)\\s+)*${OWED}`)
+
 /**
  * The amounts of money a note states, in whole rupiah: "950rb", "950 ribu", "950.000", "0,95jt", "1jt", "1jt500",
  * "1 juta 500 ribu". A bare short number ("950", "15") is not an amount, and neither is a "jt" figure followed by digits
- * that could be a part of it: what cannot be read for certain is left out.
+ * that could be a part of it: what cannot be read for certain is left out, and so is a sum with "kurang", "belum",
+ * "sisa" or "utang" before or after it.
  */
 export function statedAmounts(written: string | null, room: string | null = null): number[] {
   const text = withoutRoom((written ?? '').toLowerCase().replace(/(?<![a-z])(rp|idr)\.?/g, ' '), room)
@@ -155,6 +161,8 @@ export function statedAmounts(written: string | null, room: string | null = null
         consumed = text.length - rest.length + more[0].length
       } else if (/^\d|^\s*(?:\d{3}(?![\d.,/-])|setengah)/.test(rest)) value = null
     }
+    const end = Math.max(consumed, text.length - rest.length)
+    if (OWED_BEFORE_RE.test(text.slice(0, found.index)) || OWED_AFTER_RE.test(text.slice(end))) continue
     if (value !== null && Number.isSafeInteger(value) && value > 0) amounts.push(value)
   }
   return amounts
@@ -254,6 +262,8 @@ export interface ProofUpdate extends PromiseLike<{ error: { code?: string; messa
 export interface ProofStore {
   /** an update of `payments` with the project's secret key; every filter is added by checkSharedPhoto */
   update(values: { proof_status: ProofResultStatus; proof_note: string; proof_checked_at: string }): ProofUpdate
+  /** the payments that carry the photo now (org and path filtered), with the secret key */
+  current(): PromiseLike<{ data: readonly Pick<SharedPayment, 'id' | 'amount'>[] | null; error: { code?: string; message: string } | null }>
   /** the photo; 'missing' = storage has no such file, 'failed' = it could not be fetched this time */
   download(): Promise<Uint8Array | 'missing' | 'failed'>
 }
@@ -271,11 +281,20 @@ export function isMissingFile(error: unknown): boolean {
 }
 
 export const PHOTO_MISSING_NOTE = 'Foto tidak ditemukan, pemilik perlu memeriksa.'
+export const GROUP_CHANGED_NOTE = 'Pembayaran pada foto ini berubah saat foto dibaca: belum ditandai.'
+
+/** whether the photo still stands for the same payments with the same amounts */
+function sameGroup(before: readonly Pick<SharedPayment, 'id' | 'amount'>[], now: readonly Pick<SharedPayment, 'id' | 'amount'>[]): boolean {
+  if (before.length !== now.length) return false
+  const amounts = new Map(now.map((p) => [p.id, Number(p.amount)]))
+  return before.every((p) => amounts.get(p.id) === Number(p.amount))
+}
 
 /**
- * One check of the payments that share a photo (at least one). Only the rows read here are written, each only while its
- * amount is still the one that was compared: a payment added or changed while the photo was read is not confirmed
- * unchecked. When no row may be written the photo is not read at all (nothing to pay for).
+ * One check of the payments that share a photo (at least one). The verdict is about their sum, so when any of them
+ * changed amount, appeared or disappeared while the photo was read, nothing is written. Otherwise only the rows read
+ * here are written, each only while its amount is still the one that was compared. When no row may be written the photo
+ * is not read at all (nothing to pay for).
  */
 export async function checkSharedPhoto(input: {
   orgId: string
@@ -297,6 +316,12 @@ export async function checkSharedPhoto(input: {
   }
 
   const finish = async (status: ProofResultStatus, note: string, read: ProofRead | null = null) => {
+    const now = await store.current()
+    if (now.error || !now.data) {
+      console.error('check-proof reload', now.error?.code ?? '', now.error?.message ?? '')
+      return fail(502, 'upstream', 'Hasil cek tidak dapat disimpan. Coba lagi.')
+    }
+    if (!sameGroup(payments, now.data)) return answer('pending', GROUP_CHANGED_NOTE, read)
     const values = { proof_status: status, proof_note: note, proof_checked_at: new Date().toISOString() }
     for (const row of writable) {
       // the status is filtered too: an owner may have marked the row while the photo was read

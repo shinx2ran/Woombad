@@ -82,7 +82,7 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(form.getByLabel('Uang jaminan (deposit)')).toHaveValue('200.000')
     await expect(form.getByLabel('Metode')).toHaveValue('cash')
     await expect(form.getByAltText('Pratinjau foto bukti')).toBeVisible()
-    await form.getByRole('button', { name: 'Simpan check-in' }).click()
+    await form.getByRole('button', { name: /^Simpan · terima Rp/ }).click()
 
     // the chat stays; the entry is done
     await expect(answers(page).filter({ hasText: 'Tersimpan: check-in kamar A3, Imran' })).toBeVisible()
@@ -159,7 +159,7 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await attachProof(page)
     await expect(save).toBeEnabled()
     await save.click()
-    await page.getByRole('dialog').getByRole('button', { name: 'Simpan check-in' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: /^Simpan · terima Rp/ }).click()
     await expect(answers(page).filter({ hasText: 'Tersimpan: check-in kamar A3, Imran' })).toBeVisible()
     await page.goto('/pengaturan/riwayat-catat')
     await page.waitForURL(/\/catat$/)
@@ -194,8 +194,12 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(form.getByLabel('Total bayar')).toHaveValue('300.000')
     await expect(form.getByLabel('Sudah dibayar lunas')).not.toBeChecked()
     await expect(form.getByLabel('DP dibayar sekarang')).toHaveValue('200.000')
-    await expect(form.getByTestId('quick-checkin-note')).toContainText('Ada DP atau kekurangan bayar')
-    await form.getByRole('button', { name: 'Simpan check-in' }).click()
+    await expect(form.getByTestId('quick-checkin-warnings')).toContainText('Ada DP atau kekurangan bayar')
+    // what a plain Save records as received, right above the button
+    await expect(form.getByTestId('quick-checkin-received')).toContainText('Uang diterima sekarang: Rp 200.000')
+    await expect(form.getByTestId('quick-checkin-received')).toContainText('belum dibayar Rp 100.000')
+    await expect(form.getByRole('button', { name: 'Simpan · terima Rp 200.000' })).toBeVisible()
+    await form.getByRole('button', { name: /^Simpan · terima Rp/ }).click()
     await expect(answers(page).filter({ hasText: /Tersimpan: check-in kamar A3, Imran.*dibayar Rp\s?200\.000/ })).toBeVisible()
     const rows = await page.evaluate(() => {
       const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)

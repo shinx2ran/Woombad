@@ -199,7 +199,7 @@ Deno.serve(async (req) => {
   }
   let result: ParsedIntake
   try {
-    result = parseIntakeOutput(JSON.parse(textBlock.text), asked.rooms, asked.draft)
+    result = parseIntakeOutput(JSON.parse(textBlock.text), asked.rooms, asked.draft, asked.text)
   } catch (err) {
     // a JSON.parse message quotes the text it failed on: only our own messages are logged
     console.error('parse-intake output', err instanceof IntakeOutputError ? err.message : 'not JSON')

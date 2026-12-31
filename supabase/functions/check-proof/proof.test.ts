@@ -129,6 +129,9 @@ describe('decideProof', () => {
     expect(statedAmounts('1 juta setengah')).toEqual([])
     expect(statedAmounts('CASH 15a kamar 3', '15a')).toEqual([])
     expect(statedAmounts(null)).toEqual([])
+    for (const note of ['kurang 950rb', 'belum 950rb', 'belum bayar 950.000', 'sisa: 950rb', 'utang 950rb', 'hutang Rp 950.000', '950rb kurang', '950.000 belum lunas', '950rb, sisa nanti', '1jt 500rb (utang)']) {
+      expect(statedAmounts(note), note).toEqual([])
+    }
   })
 
   it('anything else is unreadable', () => {
@@ -215,6 +218,7 @@ function check(db: ReturnType<typeof payments>, options: { isAdmin?: boolean; fi
     isAdmin: options.isAdmin ?? false,
     store: {
       update: db.update,
+      current: async () => ({ data: db.table.map(({ id, amount }) => ({ id, amount })), error: null }),
       download: async () => {
         calls.download++
         return options.file ?? JPEG
@@ -230,16 +234,21 @@ function check(db: ReturnType<typeof payments>, options: { isAdmin?: boolean; fi
 }
 
 describe('checkSharedPhoto: what is written', () => {
-  it('writes only the rows it read, and only while their amount is unchanged', async () => {
+  it.each([
+    ['changed amount', (db: ReturnType<typeof payments>) => void (db.table[1].amount = 900_000)],
+    ['appeared', (db: ReturnType<typeof payments>) => void db.table.push({ ...row('late', 5_000_000), org_id: ORG, proof_path: PATH })],
+    ['disappeared', (db: ReturnType<typeof payments>) => void db.table.splice(1, 1)],
+  ])('writes nothing for the group when a payment %s while the photo was read', async (_what, change) => {
     const db = payments([row('rent', 750_000), row('deposit', 200_000)])
-    const { result } = check(db, {
-      during: () => {
-        db.table[1].amount = 900_000
-        db.table.push({ ...row('late', 5_000_000), org_id: ORG, proof_path: PATH })
-      },
-    })
-    expect(await result).toMatchObject({ status: 200, body: { status: 'match', expected_total: 950_000 } })
-    expect(db.statuses()).toEqual({ rent: 'match', deposit: 'pending', late: 'pending' })
+    const { result } = check(db, { during: () => change(db) })
+    expect(await result).toMatchObject({ status: 200, body: { status: 'pending', expected_total: 950_000 } })
+    expect(db.table.map((r) => r.proof_status)).toEqual(db.table.map(() => 'pending'))
+  })
+
+  it('writes both rows of an unchanged group', async () => {
+    const db = payments([row('rent', 750_000), row('deposit', 200_000)])
+    await check(db).result
+    expect(db.statuses()).toEqual({ rent: 'match', deposit: 'match' })
   })
 
   it('leaves a row another check or the owner settled while the photo was read', async () => {

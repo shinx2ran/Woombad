@@ -240,6 +240,7 @@ Deno.serve(async (req) => {
     isAdmin: member.role === 'owner' || member.role === 'admin',
     store: {
       update: (values) => admin.from('payments').update(values) as unknown as ProofUpdate,
+      current: () => admin.from('payments').select('id, amount').eq('org_id', orgId).eq('proof_path', proofPath),
       download: async () => {
         const { data: file, error } = await admin.storage.from('receipts').download(proofPath)
         if (error || !file) {

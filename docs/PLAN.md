@@ -104,3 +104,9 @@ Setelah digabung: **pasang ulang `parse-intake`** (skema dan petunjuk baru: `pai
 `amount_owed`, `deposit_included`, `deposit_paid`). Aplikasi baru tetap aman dengan fungsi lama (pesan yang menyebut DP /
 belum lunas tidak diisi lunas), dan aplikasi lama mengabaikan isian baru dari fungsi baru; karena itu pasang fungsinya
 **sesudah** semua perangkat memuat aplikasi baru, supaya DP dari AI tidak diabaikan aplikasi lama.
+
+Aturan uang gagal aman (SPEC 7.36.3): **`parse-intake` dan `check-proof` harus dipasang ulang dari commit yang memuat
+perubahan ini** (`parse-intake`: isian baru `rent_per_period_unit`, petunjuk, batas jumlah; `check-proof`: kelompok yang
+berubah tidak ditulis, catatan "kurang/belum/sisa/utang" tidak mengonfirmasi). Daftar berkas fungsi tidak berubah.
+Urutannya sama seperti di atas: fungsi sesudah semua perangkat memuat aplikasi baru. Aplikasi baru dengan fungsi lama
+tetap aman (`guardPayments` berjalan di aplikasi); aplikasi lama mengabaikan isian baru.

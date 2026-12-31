@@ -118,8 +118,8 @@ describe('parseIntake', () => {
   it('a reading without the DP the message states is not left as paid in full', async () => {
     invoke.mockResolvedValue({ data: { result: { entries: [{ ...checkin, rent_total: 700_000, deposit: 200_000 }], unclear: [], notes: '' } }, error: null })
     const out = await parseIntake({ ...args, text: 'check in kmr 2d dp 100rb dari 700rb, deposit 200rb' })
-    expect(out.entries[0]).toMatchObject({ rent_total: 700_000, paid_amount: 0, deposit_unpaid: true })
-    expect(out.unclear.join(' ')).toContain('jumlah yang sudah diterima tidak jelas')
+    expect(out.entries[0]).toMatchObject({ rent_total: 700_000, paid_amount: 100_000, deposit_unpaid: true })
+    expect(out.unclear.join(' ')).toContain('hanya Rp 100.000')
   })
 
   it('an aborted request gives neither a result nor a fallback', async () => {

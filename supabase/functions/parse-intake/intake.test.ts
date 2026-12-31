@@ -24,6 +24,7 @@ const blank = {
   quantity: -1,
   rent_total: -1,
   rent_per_period: -1,
+  rent_per_period_unit: 'unknown',
   paid_amount: -1,
   amount_owed: -1,
   deposit: -1,
@@ -251,10 +252,18 @@ describe('the money of a check-in Claude read', () => {
     ['bayar 1150rb termasuk deposit 200rb', { rent_total: 1_150_000, deposit: 200_000, deposit_included: 'yes' }, m(950_000, null, 200_000)],
     ['the same with the sum repeated as paid', { rent_total: 1_150_000, paid_amount: 1_150_000, deposit: 200_000, deposit_included: 'yes' }, m(950_000, null, 200_000)],
     ['termasuk deposit, sum not said', { rent_total: 700_000, deposit_included: 'yes' }, m(null, null, null)],
-    ['150rb/malam', { rent_per_period: 150_000 }, m(450_000, null, null)],
-    ['3 x 150rb, total 450rb', { rent_per_period: 150_000, rent_total: 450_000 }, m(450_000, null, null)],
-    ['150rb/malam, total 500rb', { rent_per_period: 150_000, rent_total: 500_000 }, m(null, null, null)],
-    ['150rb/malam, how long not said', { rent_per_period: 150_000, quantity: -1 }, m(null, null, null)],
+    ['150rb/malam', { rent_per_period: 150_000, rent_per_period_unit: 'night' }, m(450_000, null, null)],
+    ['3 x 150rb, total 450rb', { rent_per_period: 150_000, rent_per_period_unit: 'night', rent_total: 450_000 }, m(450_000, null, null)],
+    ['150rb/malam, total 500rb', { rent_per_period: 150_000, rent_per_period_unit: 'night', rent_total: 500_000 }, m(null, null, null)],
+    ['150rb/malam, how long not said', { rent_per_period: 150_000, rent_per_period_unit: 'night', quantity: -1 }, m(null, null, null)],
+    ['14 hari 700rb per minggu', { quantity: 14, rent_per_period: 700_000, rent_per_period_unit: 'week' }, m(1_400_000, null, null)],
+    ['2 minggu 100rb per malam', { period_type: 'weekly', quantity: 2, rent_per_period: 100_000, rent_per_period_unit: 'night' }, m(1_400_000, null, null)],
+    ['10 hari 700rb per minggu', { quantity: 10, rent_per_period: 700_000, rent_per_period_unit: 'week' }, m(null, null, null)],
+    ['45 hari 1,5jt per bulan', { quantity: 45, rent_per_period: 1_500_000, rent_per_period_unit: 'month' }, m(null, null, null)],
+    ['a price with no unit', { rent_per_period: 150_000 }, m(null, null, null)],
+    ['rent 0 is not stated', { rent_total: 0 }, m(null, null, null)],
+    ['absurd sums are not stated', { rent_total: 1_000_000_001, deposit: 2_000_000_000 }, m(null, null, null)],
+    ['an absurd payment is no payment', { rent_total: 400_000, paid_amount: 2_000_000_000 }, m(400_000, 0, null)],
     ['dp 100rb deposit 200rb', { rent_total: 450_000, paid_amount: 100_000, deposit: 200_000 }, m(450_000, 100_000, 200_000, true)],
     ['paid more than the rent', { rent_total: 400_000, paid_amount: 500_000 }, m(400_000, 0, null)],
     ['paid as much as the rent', { rent_total: 400_000, paid_amount: 400_000 }, m(400_000, null, null)],
@@ -273,6 +282,16 @@ describe('the money of a check-in Claude read', () => {
     const before = read({ rent_total: 1_150_000, deposit: 200_000, deposit_included: 'yes' }).entries
     const [again] = read({ rent_total: 950_000, deposit: 200_000, deposit_included: 'yes' }, before).entries
     expect(again).toMatchObject({ rent_total: 950_000, deposit: 200_000 })
+
+    // the draft never had the deposit taken out, and now the message says it is inside: the rent is not kept with it
+    const inside = read({ rent_total: 950_000, deposit: 200_000 }).entries
+    const [said] = parseIntakeOutput(
+      reply([entry('checkin', { ...stay, rent_total: 950_000, deposit: 200_000, deposit_included: 'yes' })]),
+      ROOMS,
+      inside,
+      'itu sudah termasuk deposit',
+    ).entries
+    expect(said).toMatchObject({ rent_total: null, deposit: 200_000, warnings: expect.arrayContaining([expect.stringContaining('termasuk deposit')]) })
 
     const part = read({ rent_total: 450_000, paid_amount: 100_000, deposit: 200_000 }).entries
     const asked = parseIntakeRequest({ orgId: ORG, text: 'tunai', today: '2026-12-31', rooms: ROOMS, draft: part })

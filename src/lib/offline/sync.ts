@@ -145,6 +145,9 @@ function alreadyApplied(patch: Record<string, unknown>, server: Record<string, u
 }
 
 /** A step of a run: delivered (the entry is gone), or the run must end. */
+/** the server did not accept the login itself (401, "JWT expired"): nothing is said about what was sent */
+const isAuthFailure = (message: string) => /\bJWT\b|\b401\b|\bunauthorized\b|PGRST30\d|token (?:is |has )?expired/i.test(message)
+
 type Step = { kind: 'sent' } | { kind: 'dropped' } | { kind: 'skipped' } | { kind: 'network' } | { kind: 'held'; entry: OutboxEntry; reason: string } | { kind: 'cleared' }
 
 export class OutboxSync {
@@ -583,6 +586,8 @@ export class OutboxSync {
       const message = messageOf(err)
       // a chat message is never held, so it leaves here: whatever its refusal says, the records behind it go on
       if (entry.table === 'intake_messages') {
+        // an expired login is not the server refusing this message: wait for a fresh one, as without a connection
+        if (isAuthFailure(message)) return { kind: 'network' }
         // the id is the device's, so a repeat means the server has it (a lost response)
         return isDuplicateKey(message, entry.table) ? this.finish(entry, null, generation) : this.refusedMessage(entry, generation)
       }

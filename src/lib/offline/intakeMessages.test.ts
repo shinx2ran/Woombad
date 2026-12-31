@@ -131,4 +131,19 @@ describe('a chat message without a connection', () => {
     expect(await outbox.entries()).toEqual([])
     expect(await server.list('intake_messages')).toEqual([])
   })
+
+  it.each(['JWT expired', 'Unauthorized', 'PGRST301: invalid JWT'])('waits while the login has expired (%s): no try is counted', async (text) => {
+    const { rawRepo, server, outbox, sync, ctl } = await makeDevice()
+    setOnline(false)
+    await rawRepo.insert('intake_messages', message('menunggu masuk lagi'))
+    setOnline(true)
+    for (let i = 0; i < 5; i++) ctl.errors.push({ key: 'insert:intake_messages', error: new Error(text) })
+
+    for (let i = 0; i < 5; i++) expect(await sync.run()).toMatchObject({ outcome: 'offline', sent: 0 })
+    expect((await outbox.entries()).map((e) => [e.state, e.attempts ?? 0])).toEqual([['pending', 0]])
+
+    ctl.errors.length = 0
+    expect(await sync.run()).toMatchObject({ outcome: 'done', sent: 1 })
+    expect(contents(await server.list('intake_messages'))).toEqual(['menunggu masuk lagi'])
+  })
 })

@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { ToastProvider } from '../../components/ui'
 import { parseIntakeByRules, type IntakeCheckIn } from '../../domain/intake'
+import { formatRupiah } from '../../lib/format'
 import { LocalRepo, emptyLocalDb } from '../../lib/repo/localRepo'
 import { bindOrg, type OrgRepo } from '../../lib/repo/types'
 import type { Room } from '../../types/db'
@@ -82,8 +83,8 @@ async function open(words: string) {
       deposit: figure(/^Uang jaminan/) ?? 0,
       depositReceived: (screen.queryByLabelText('Deposit sudah diterima') as HTMLInputElement | null)?.checked ?? null,
     }),
-    note: () => screen.getByTestId('quick-checkin-note').textContent ?? '',
-    save: () => fireEvent.click(screen.getByRole('button', { name: 'Simpan check-in' })),
+    note: () => [screen.getByTestId('quick-checkin-note'), screen.queryByTestId('quick-checkin-warnings')].map((n) => n?.textContent ?? '').join(' '),
+    save: () => fireEvent.click(screen.getByRole('button', { name: /^Simpan · terima Rp/ })),
   }
 }
 
@@ -120,7 +121,9 @@ describe('a check-in message, the form it fills and the rows a plain Save writes
       { deposit: 200_000, invoice: '950000 paid', payments: ['deposit 200000', 'rent 950000'] },
     ],
     ['harga 150rb/malam cash', { total: 450_000, full: true, dp: null, deposit: 0, depositReceived: null }, { deposit: 0, invoice: '450000 paid', payments: ['rent 450000'] }],
-    ['3 x 150rb', { total: 450_000, full: true, dp: null, deposit: 0, depositReceived: null }, { deposit: 0, invoice: '450000 paid', payments: ['rent 450000'] }],
+    ['3 x 150rb cash', { total: 450_000, full: true, dp: null, deposit: 0, depositReceived: null }, { deposit: 0, invoice: '450000 paid', payments: ['rent 450000'] }],
+    // a price alone does not say the money has come
+    ['3 x 150rb', { total: 450_000, full: false, dp: 0, deposit: 0, depositReceived: null }, { deposit: 0, invoice: '450000 unpaid', payments: [] }],
     ['bayar 1jt 200rb', { total: 1_200_000, full: true, dp: null, deposit: 0, depositReceived: null }, { deposit: 0, invoice: '1200000 paid', payments: ['rent 1200000'] }],
     [
       'sewa 450rb dp 100rb deposit 200rb',
@@ -156,6 +159,62 @@ describe('a check-in message, the form it fills and the rows a plain Save writes
     expect(await repo.list('leases')).toEqual([])
     // saying it is paid off is the person's own call
     fireEvent.click(screen.getByLabelText('Sudah dibayar lunas'))
+    sheet.save()
+    expect(await written()).toEqual({ deposit: 0, invoice: '600000 paid', payments: ['rent 600000'] })
+  })
+})
+
+// SPEC 7.36: the reproduced cases, proven to the saved rows. Columns: invoice, rent received, deposit received.
+describe('money that is not affirmed is not written', () => {
+  it.each([
+    ['950rb termasuk deposit 200rb belum bayar', 750_000, 0, 0],
+    ['total 950rb termasuk deposit 200rb, baru bayar 500rb', 750_000, 500_000, 0],
+    ['total 950rb termasuk deposit 200rb, bayar besok', 750_000, 0, 0],
+    ['sewa 600rb, bayar minggu depan', 600_000, 0, 0],
+    ['sewa 600rb nanti ditransfer', 600_000, 0, 0],
+    ['sewa 600rb besok transfer', 600_000, 0, 0],
+    ['sewa 600rb bayar tanggal 5', 600_000, 0, 0],
+    ['sewa 600rb msh kurang', 600_000, 0, 0],
+    ['sewa 600rb bayar separo', 600_000, 0, 0],
+    ['sewa 600rb bayar 2x', 600_000, 0, 0],
+    ['sewa 600rb baru 300', 600_000, 300_000, 0],
+    // the rent is not said: the form holds the room's rate
+    ['bayar 300rb, besok lagi', 600_000, 300_000, 0],
+  ])('%s', async (words, invoice, rent, deposit) => {
+    const sheet = await open(words)
+    expect(screen.getByTestId('quick-checkin-warnings').textContent).not.toBe('')
+    const total = rent + deposit
+    expect(screen.getByRole('button', { name: /^Simpan · terima/ }).textContent).toBe(`Simpan · terima ${formatRupiah(total)}`)
+    expect(screen.getByTestId('quick-checkin-received').textContent).toContain(total > 0 ? `Uang diterima sekarang: ${formatRupiah(total)}` : 'Belum ada uang diterima')
+    sheet.save()
+    const confirm = screen.queryByRole('checkbox', { name: /Ya, harganya benar/ })
+    if (confirm) {
+      fireEvent.click(confirm)
+      sheet.save()
+    }
+    const rows = await written()
+    expect(rows.invoice.split(' ')[0]).toBe(String(invoice))
+    expect(rows.payments).toEqual([...(deposit ? [`deposit ${deposit}`] : []), ...(rent ? [`rent ${rent}`] : [])])
+  })
+
+  it('shows rent and deposit apart, and follows what is changed in the form', async () => {
+    await open('bayar 950rb deposit 200rb cash')
+    const box = () => screen.getByTestId('quick-checkin-received').textContent
+    expect(box()).toContain('Uang diterima sekarang: Rp 1.150.000')
+    expect(box()).toContain('sewa Rp 950.000, deposit Rp 200.000')
+    expect(box()).toContain('Tagihan Rp 950.000 · belum dibayar Rp 0')
+    fireEvent.click(screen.getByLabelText('Deposit sudah diterima'))
+    expect(box()).toContain('Uang diterima sekarang: Rp 950.000')
+    expect(box()).toContain('deposit Rp 200.000 belum diterima')
+    expect(screen.getByRole('button', { name: 'Simpan · terima Rp 950.000' })).toBeTruthy()
+  })
+
+  it('saves a DP that equals the rent only after "Sudah saya periksa"', async () => {
+    const sheet = await open('dp 600rb')
+    sheet.save()
+    await new Promise((r) => setTimeout(r, 30))
+    expect(await repo.list('leases')).toEqual([])
+    fireEvent.click(screen.getByLabelText('Sudah saya periksa'))
     sheet.save()
     expect(await written()).toEqual({ deposit: 0, invoice: '600000 paid', payments: ['rent 600000'] })
   })
