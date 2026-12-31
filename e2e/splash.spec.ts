@@ -62,8 +62,10 @@ test.describe('Layar pembuka EG Kost (SPEC 7.10)', () => {
       await expect.poll(async () => (await splashLog(page)).goneAt).toBeDefined()
       const log = await splashLog(page)
       expect(log.themeAtStart).toBe('#0b0a08')
-      // the letters drew themselves, filled and beat a whole heartbeat before it went (BOOT_MIN_MS from its own first frame)
-      expect(log.animAtOut!).toBeGreaterThanOrEqual(2640)
+      // the letters drew themselves, filled and beat a whole heartbeat before it went (BOOT_MIN_MS, 2650 ms, from its own
+      // first frame). currentTime is sampled per frame, so it trails the timer by up to a frame or two of 16.7 ms (CI
+      // measured 2633.28): two frames are allowed.
+      expect(log.animAtOut!).toBeGreaterThanOrEqual(2616)
       // and it faded out
       expect(log.goneAt! - log.outAt!).toBeGreaterThan(300)
       expect(await theme(page)).toBe('#0f766e')

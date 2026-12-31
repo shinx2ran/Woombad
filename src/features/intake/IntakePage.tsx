@@ -387,6 +387,8 @@ export function IntakePage() {
           mode="create"
           title="Catat pengeluaran"
           initial={sheet.draft}
+          // an amount read from the message is attested by the person; the empty form's own is typed by them
+          confirmAmount={sheet.entry !== null && sheet.draft.amount > 0}
           onClose={() => setSheet(null)}
           onSaved={(_date, saved) => expenseSaved(saved, sheet.entry)}
         />

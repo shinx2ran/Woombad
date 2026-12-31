@@ -80,7 +80,12 @@ export interface QuickCheckInInitial {
   warnings?: string[]
 }
 
-/** A DP from a message that says "not paid off" must not add up to the whole rent without the person saying so. */
+/** how the attested money came, inside the sentence of the tick */
+const METHOD_IN_WORDS: Record<PaymentMethod, string> = { cash: 'tunai', transfer: 'transfer', qris: 'QRIS', deposit: 'potong jaminan', other: 'cara lain' }
+/** SPEC 7.36.3: why Save waits, beside the button */
+export const RECEIPT_UNTICKED_MESSAGE = 'Centang dulu bahwa uangnya sudah diterima.'
+
+/** A DP from a message that says "not paid off" must not add up to the whole rent without the person attesting it. */
 export const NOT_PAID_OFF_MESSAGE = 'Pesan menyebut belum lunas: isi Total bayar yang benar, atau centang Sudah dibayar lunas bila memang sudah lunas.'
 
 /** What a check-in that stayed on the calling page saved (Catat, SPEC 7.36). */
@@ -110,7 +115,8 @@ export interface QuickCheckInSaved {
  * tenant only gets the columns still empty on his record. "Scan ulang" adds to the
  * earlier scan; "Hapus hasil scan" drops it. Saved through the Rencana booking path (bookStay: a fresh room check, then
  * the same rows as the Sewa baru wizard). Add-ons use the full form. `initial` only pre-fills the fields (Catat,
- * SPEC 7.36): everything stays editable and is checked the same way on save. `initialPhoto` puts a proof photo already
+ * SPEC 7.36): everything stays editable and is checked the same way on save, and money recorded as received waits for the
+ * person's own tick. `initialPhoto` puts a proof photo already
  * picked in the chat into its field. With `onSaved` the page stays after a save (no jump to the lease).
  */
 export function QuickCheckInModal({
@@ -170,10 +176,11 @@ export function QuickCheckInModal({
   const [photo, setPhoto] = useState<File | null>(initialPhoto ?? null)
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
-  /** SPEC 7.36: "Sudah saya periksa", for a DP from a message that adds up to the whole rent */
-  const [checked, setChecked] = useState(false)
   /** opened from a chat message: what will be recorded as received stays in view beside Save */
   const fromChat = initial !== undefined
+  /** SPEC 7.36.3: the receipt the person ticked ("Uang Rp Z sudah saya terima ..."), null while unticked */
+  const [attested, setAttested] = useState<string | null>(null)
+  const receiptRef = useRef<HTMLInputElement>(null)
 
   const periodType = periodTypeOf(kind)
   const unit = PERIOD_UNIT_LABEL[periodType]
@@ -181,6 +188,12 @@ export function QuickCheckInModal({
   const total = typedTotal ?? (rate ?? 0) * quantity
   const paidAmount = paidFull ? total : dp
   const deposit = depositAmount > 0 ? { amount: depositAmount, paidNow: depositNow } : null
+  const depositReceived = deposit?.paidNow ? deposit.amount : 0
+  const received = Math.max(0, paidAmount) + depositReceived
+  // the reader only proposes figures: a person attests this very sum, method and split, and any change asks again
+  const receiptText = `Uang ${formatRupiah(received)} sudah saya terima ${METHOD_IN_WORDS[method]} (sewa ${formatRupiah(Math.max(0, paidAmount))}, deposit ${formatRupiah(depositReceived)})`
+  if (attested !== null && attested !== receiptText) setAttested(null)
+  const receiptMissing = fromChat && received > 0 && attested !== receiptText
   // SPEC 7.30: what the stay carries for the tenant: the scan's values with the number in the NIK field (a valid one)
   const identity = useMemo(() => stayIdentity(scanned, idNumber), [scanned, idNumber])
   const card = identity.prefill
@@ -298,7 +311,7 @@ export function QuickCheckInModal({
   }
   const errors = validateStayBooking(input, data.leases, today)
   const notPaidOff = initial?.paidAmount !== undefined && !paidFull && dp > 0 && total > 0 && dp >= total
-  if (notPaidOff && !checked) errors.paid ??= NOT_PAID_OFF_MESSAGE
+  if (notPaidOff && receiptMissing) errors.paid ??= NOT_PAID_OFF_MESSAGE
   // the NIK field is optional; a number typed into it must be one the tenant form would accept
   const idError = identity.error
   // SPEC 7.20: the room may be booked for later: it is let until that guest arrives (a booking ahead of today, not a
@@ -312,8 +325,6 @@ export function QuickCheckInModal({
   const hasErrors = Object.keys(errors).length > 0 || idError !== null
   /** a payment row is written with this check-in */
   const collects = paidAmount > 0 || (deposit?.paidNow ?? false)
-  const depositReceived = deposit?.paidNow ? deposit.amount : 0
-  const received = Math.max(0, paidAmount) + depositReceived
   // SPEC 7.14: the price per night / week / month the total works out to, against the room's rate
   const priceCheck = usePriceConfirm(plan?.pricePerPeriod ?? 0, rate, unit)
 
@@ -343,6 +354,10 @@ export function QuickCheckInModal({
     }
     if (!priceCheck.ok) {
       priceCheck.focus()
+      return
+    }
+    if (receiptMissing) {
+      receiptRef.current?.focus()
       return
     }
     if (collects && inputOnly && !photo) return
@@ -412,7 +427,7 @@ export function QuickCheckInModal({
       </Button>
     </>
   )
-  /** SPEC 7.36: the parser's doubts, then what a plain Save records as received, right above the button */
+  /** SPEC 7.36: the parser's doubts, what Save records as received, and the tick for it right above the button */
   const moneyCheck = fromChat && !data.isPending && (
     <>
       {initial.warnings?.length ? (
@@ -439,10 +454,10 @@ export function QuickCheckInModal({
           {deposit && !deposit.paidNow ? ` · deposit ${formatRupiah(deposit.amount)} belum diterima` : ''}
         </p>
       </div>
-      {notPaidOff && (
-        <label className="flex items-center gap-2 text-sm text-slate-700">
-          <input type="checkbox" checked={checked} onChange={(e) => setChecked(e.target.checked)} />
-          Sudah saya periksa
+      {received > 0 && (
+        <label className="flex items-start gap-2 text-sm font-medium text-slate-900">
+          <input ref={receiptRef} type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-brand-700" checked={!receiptMissing} onChange={(e) => setAttested(e.target.checked ? receiptText : null)} />
+          {receiptText}
         </label>
       )}
     </>
@@ -458,7 +473,14 @@ export function QuickCheckInModal({
         fromChat ? (
           <div className="flex w-full flex-col gap-2">
             {moneyCheck}
-            <div className="flex justify-end gap-2">{buttons}</div>
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {receiptMissing && !data.isPending && (
+                <p className="order-last w-full text-right text-xs text-red-700 sm:order-first sm:mr-auto sm:w-auto" role="status" data-testid="quick-checkin-unticked">
+                  {RECEIPT_UNTICKED_MESSAGE}
+                </p>
+              )}
+              {buttons}
+            </div>
           </div>
         ) : (
           buttons

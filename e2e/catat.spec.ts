@@ -82,7 +82,14 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(form.getByLabel('Uang jaminan (deposit)')).toHaveValue('200.000')
     await expect(form.getByLabel('Metode')).toHaveValue('cash')
     await expect(form.getByAltText('Pratinjau foto bukti')).toBeVisible()
-    await form.getByRole('button', { name: /^Simpan · terima Rp/ }).click()
+    // Save waits for a person to say that the money is here
+    const save = form.getByRole('button', { name: /^Simpan · terima Rp/ })
+    await save.click()
+    await expect(form.getByTestId('quick-checkin-unticked')).toHaveText('Centang dulu bahwa uangnya sudah diterima.')
+    await expect(form).toBeVisible()
+    await form.getByRole('checkbox', { name: /^Uang Rp\s?1\.150\.000 sudah saya terima tunai/ }).check()
+    expect(await noSidewaysScroll(page)).toBe(true)
+    await save.click()
 
     // the chat stays; the entry is done
     await expect(answers(page).filter({ hasText: 'Tersimpan: check-in kamar A3, Imran' })).toBeVisible()
@@ -113,6 +120,7 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(form.getByLabel('Deskripsi')).toHaveValue('Beli sabun')
     await expect(form.getByLabel('Tanggal')).toHaveValue('2026-12-29')
     await form.getByLabel(/^Kos/).selectOption({ label: 'Kos Melati' })
+    await form.getByRole('checkbox', { name: /^Pengeluaran Rp\s?25\.000 sudah benar$/ }).check()
     await form.getByRole('button', { name: 'Simpan' }).click()
     await expect(answers(page).filter({ hasText: /Tersimpan: pengeluaran Rp\s?25\.000, Beli sabun/ })).toBeVisible()
     await expect(cards(page)).toHaveCount(1)
@@ -159,6 +167,7 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await attachProof(page)
     await expect(save).toBeEnabled()
     await save.click()
+    await page.getByRole('dialog').getByRole('checkbox', { name: /^Uang Rp.+ sudah saya terima/ }).check()
     await page.getByRole('dialog').getByRole('button', { name: /^Simpan · terima Rp/ }).click()
     await expect(answers(page).filter({ hasText: 'Tersimpan: check-in kamar A3, Imran' })).toBeVisible()
     await page.goto('/pengaturan/riwayat-catat')
@@ -199,6 +208,7 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(form.getByTestId('quick-checkin-received')).toContainText('Uang diterima sekarang: Rp 200.000')
     await expect(form.getByTestId('quick-checkin-received')).toContainText('belum dibayar Rp 100.000')
     await expect(form.getByRole('button', { name: 'Simpan · terima Rp 200.000' })).toBeVisible()
+    await form.getByRole('checkbox', { name: /^Uang Rp.+ sudah saya terima/ }).check()
     await form.getByRole('button', { name: /^Simpan · terima Rp/ }).click()
     await expect(answers(page).filter({ hasText: /Tersimpan: check-in kamar A3, Imran.*dibayar Rp\s?200\.000/ })).toBeVisible()
     const rows = await page.evaluate(() => {
