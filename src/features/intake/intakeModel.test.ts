@@ -19,25 +19,18 @@ const checkin: IntakeCheckIn = {
 
 describe('checkInInitial', () => {
   it('fills every field the message gives; the rent is the total as written', () => {
-    const { initial, unclear } = checkInInitial(checkin)
+    const initial = checkInInitial(checkin)
     expect(initial).toMatchObject({ name: 'Tamu Contoh', startDate: '2026-12-28', kind: 'daily', quantity: 2, total: 300_000, deposit: 200_000, method: 'cash' })
     expect(initial.note).toContain('periksa semua isian')
-    expect(unclear).toEqual([])
   })
 
-  it('leaves the total empty (0) when the rent does not split over the nights, and says so', () => {
-    const { initial, unclear } = checkInInitial({ ...checkin, quantity: 7, rent_total: 950_000 })
-    expect(initial.total).toBe(0)
-    expect(unclear).toEqual(['Sewa Rp 950.000 tidak habis dibagi 7 malam: ketik Total bayar sendiri.'])
-    expect(initial.note).toContain(unclear[0])
-  })
-
-  it('takes the rent as the total when the number of periods is not said', () => {
-    expect(checkInInitial({ ...checkin, quantity: null }).initial.total).toBe(300_000)
+  it('takes the rent as the total also when it does not split over the nights, or the number is not said', () => {
+    expect(checkInInitial({ ...checkin, quantity: 7, rent_total: 950_000 })).toMatchObject({ quantity: 7, total: 950_000 })
+    expect(checkInInitial({ ...checkin, quantity: null }).total).toBe(300_000)
   })
 
   it('leaves out what the message does not give, so the form keeps its own defaults', () => {
-    const { initial } = checkInInitial({
+    const initial = checkInInitial({
       ...checkin,
       tenant_name: null,
       start_date: null,
@@ -52,7 +45,7 @@ describe('checkInInitial', () => {
   })
 
   it('never adds extras to the rent', () => {
-    expect(checkInInitial({ ...checkin, extras: [{ name: 'extra bed', amount: 100_000 }] }).initial.total).toBe(300_000)
+    expect(checkInInitial({ ...checkin, extras: [{ name: 'extra bed', amount: 100_000 }] }).total).toBe(300_000)
     expect(extraReminder({ name: 'extra bed', amount: 100_000 })).toBe(
       'Biaya tambahan belum tercatat: extra bed Rp 100.000. Setelah check-in, buka sewa itu lalu pilih Biaya tambahan.',
     )

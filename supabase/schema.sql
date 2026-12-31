@@ -643,6 +643,28 @@ create table if not exists public.payments (
   foreign key (org_id, lease_id) references public.leases (org_id, id) on delete restrict
 );
 
+-- Bukti bayar (SPEC 7.36 stage 2; the create above is a no-op on an existing installation): the proof photo of a payment in
+-- the receipts bucket ('<org_id>/bukti/<uuid>.jpg'; several payments may share one photo) and what reading it found:
+-- pending = not checked yet, match, mismatch, unreadable. An input-only member must attach a photo (restrictive policy
+-- below); everyone else may. The result never blocks a payment. Added without dropping anything.
+alter table public.payments add column if not exists proof_path text;
+alter table public.payments add column if not exists proof_status text;
+alter table public.payments add column if not exists proof_note text;
+alter table public.payments add column if not exists proof_checked_at timestamptz;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.payments'::regclass and conname = 'payments_proof_status_check') then
+    alter table public.payments add constraint payments_proof_status_check
+      check (proof_status in ('pending', 'match', 'mismatch', 'unreadable'));
+  end if;
+  -- the photo lies in the bukti folder of the payment's own organisation: check-proof reads it with the secret key, so a
+  -- row must never point at another organisation's file
+  if not exists (select 1 from pg_constraint where conrelid = 'public.payments'::regclass and conname = 'payments_proof_path_check') then
+    alter table public.payments add constraint payments_proof_path_check
+      check (proof_path is null or proof_path ~ ('^' || org_id::text || '/bukti/[A-Za-z0-9_-]+[.](jpg|jpeg|png|webp)$'));
+  end if;
+end $$;
+
 create table if not exists public.expenses (
   id uuid primary key default gen_random_uuid(),
   org_id uuid not null references public.organizations(id) on delete cascade,
@@ -727,6 +749,34 @@ create table if not exists public.history_income (
   foreign key (org_id, property_id) references public.properties (org_id, id) on delete set null (property_id)
 );
 create index if not exists history_income_org_paid_idx on public.history_income (org_id, paid_at);
+
+-- Riwayat chat Catat (SPEC 7.36 stage 2): what a member wrote on the Catat page and what the assistant answered. A member
+-- reads the own rows, owners/admins all rows of the organisation; rows are added by their writer only, and nobody can
+-- change or delete one through the API. Kept 60 days, then deleted by purge_old_intake_messages() (the owner ordered this
+-- automatic deletion, for these messages only). Not in audit_log and not in export_backup: a copy of the chat text there
+-- would outlive the 60 days.
+create table if not exists public.intake_messages (
+  id uuid primary key default gen_random_uuid(),
+  org_id uuid not null references public.organizations(id) on delete cascade,
+  user_id uuid not null default auth.uid(),
+  role text not null check (role in ('user', 'assistant')),
+  content text not null check (char_length(content) between 1 and 4000),
+  payload jsonb,
+  created_at timestamptz not null default now()
+);
+create index if not exists intake_messages_org_idx on public.intake_messages (org_id, created_at);
+
+-- the daily job (end of this file) and the operator only: no API role may run it
+create or replace function public.purge_old_intake_messages()
+returns integer language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  removed integer;
+begin
+  delete from public.intake_messages where created_at < now() - interval '60 days';
+  get diagnostics removed = row_count;
+  return removed;
+end $$;
+revoke all on function public.purge_old_intake_messages() from public, anon, authenticated;
 
 -- Deleting a property clears only property_id on its tenants and expenses (v0.2 cleared org_id too,
 -- which failed). Replace older constraints in place.
@@ -913,6 +963,52 @@ drop trigger if exists leases_terms_guard on public.leases;
 create trigger leases_terms_guard
   before update on public.leases
   for each row execute function public.leases_terms_guard();
+
+-- Bukti bayar (SPEC 7.36): the result of checking a proof photo is never the client's to claim. A new row with a photo
+-- is 'pending' whatever was sent; afterwards the photo cannot be swapped, and only owners/admins may change the result
+-- (they mark it checked with proof_status = 'match'). check-proof writes it with the secret key (auth.uid() is null).
+create or replace function public.payments_proof_insert()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is not null then
+    new.proof_status := case when new.proof_path is not null then 'pending' end;
+    new.proof_note := null;
+    new.proof_checked_at := null;
+  end if;
+  return new;
+end $$;
+
+create or replace function public.payments_proof_guard()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is null then return new; end if;
+  if old.proof_path is not null and new.proof_path is distinct from old.proof_path then
+    raise exception 'Foto bukti pembayaran tidak dapat diganti atau dihapus.';
+  end if;
+  if (new.proof_status is distinct from old.proof_status
+       or new.proof_note is distinct from old.proof_note
+       or new.proof_checked_at is distinct from old.proof_checked_at)
+     and not public.is_org_admin(old.org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat menandai bukti bayar sudah dicek.';
+  end if;
+  -- a photo added to an older payment has not been checked yet
+  if old.proof_path is null and new.proof_path is not null then
+    new.proof_status := 'pending';
+    new.proof_note := null;
+    new.proof_checked_at := null;
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists payments_proof_insert on public.payments;
+create trigger payments_proof_insert
+  before insert on public.payments
+  for each row execute function public.payments_proof_insert();
+
+drop trigger if exists payments_proof_guard on public.payments;
+create trigger payments_proof_guard
+  before update on public.payments
+  for each row execute function public.payments_proof_guard();
 
 -- ---------- lease start correction (SPEC 7.6) ----------
 -- The owner typed a wrong start date and noticed months later. The app plans the new dates of the lease and of every
@@ -1255,6 +1351,7 @@ alter table public.audit_log enable row level security;
 alter table public.waitlist enable row level security;
 alter table public.scan_usage enable row level security;
 alter table public.history_income enable row level security;
+alter table public.intake_messages enable row level security;
 -- invitation_codes, app_settings, join_attempts: no policies (and no grants) on purpose
 
 -- organizations: created only by join_with_code() (security definer)
@@ -1293,6 +1390,15 @@ drop policy if exists history_income_select on public.history_income;
 create policy history_income_select on public.history_income for select using (public.is_org_member(org_id));
 drop policy if exists history_income_update on public.history_income;
 create policy history_income_update on public.history_income for update using (public.is_org_admin(org_id)) with check (public.is_org_admin(org_id));
+
+-- intake_messages (SPEC 7.36): own rows, or every row of the organisation for owners/admins; each member adds only rows
+-- in the own name; no update and no delete policy
+drop policy if exists intake_messages_select on public.intake_messages;
+create policy intake_messages_select on public.intake_messages for select
+  using (public.is_org_member(org_id) and (user_id = auth.uid() or public.is_org_admin(org_id)));
+drop policy if exists intake_messages_insert on public.intake_messages;
+create policy intake_messages_insert on public.intake_messages for insert
+  with check (public.is_org_member(org_id) and user_id = auth.uid());
 
 -- business tables
 do $$
@@ -1347,7 +1453,8 @@ create policy waitlist_delete on public.waitlist for delete using (public.is_org
 -- tenants or lease add-ons, and cannot update rooms or organisations. Of the expenses it reads only the rows it
 -- recorded itself (the app's insert asks for the row back, which needs a select) and the money returned to tenants
 -- (deposit_refund, rent_refund): without those the check-out screens would compute a deposit that was already
--- returned as still held, and a rent refund could be recorded twice. Created once; nothing is dropped.
+-- returned as still held, and a rent refund could be recorded twice. A payment it records must carry a proof photo
+-- (SPEC 7.36 stage 2). Created once; nothing is dropped.
 do $$
 declare p record;
 begin
@@ -1364,7 +1471,9 @@ begin
       ('rooms', 'rooms_input_only_update',
        'for update using (not public.is_input_only(org_id)) with check (not public.is_input_only(org_id))'),
       ('organizations', 'organizations_input_only_update',
-       'for update using (not public.is_input_only(id)) with check (not public.is_input_only(id))')
+       'for update using (not public.is_input_only(id)) with check (not public.is_input_only(id))'),
+      ('payments', 'payments_input_only_insert',
+       'for insert with check (not public.is_input_only(org_id) or proof_path is not null)')
     ) as v(tbl, name, rule)
   loop
     if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = p.tbl and policyname = p.name) then
@@ -1414,6 +1523,21 @@ create policy storage_org_delete on storage.objects for delete
     (bucket_id in ('ktp', 'receipts') and public.is_org_member(public.path_org_id(name)))
     or (bucket_id = 'logos' and public.is_org_admin(public.path_org_id(name)))
   );
+
+-- "Hanya input": such a member only uploads new files. It can neither replace nor delete one in any bucket, so a proof
+-- photo cannot be swapped after the payment was recorded. RESTRICTIVE, created once.
+do $$
+begin
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_input_only_update') then
+    create policy storage_input_only_update on storage.objects as restrictive for update to authenticated
+      using (not public.is_input_only(public.path_org_id(name)))
+      with check (not public.is_input_only(public.path_org_id(name)));
+  end if;
+  if not exists (select 1 from pg_policies where schemaname = 'storage' and tablename = 'objects' and policyname = 'storage_input_only_delete') then
+    create policy storage_input_only_delete on storage.objects as restrictive for delete to authenticated
+      using (not public.is_input_only(public.path_org_id(name)));
+  end if;
+end $$;
 
 -- ---------- keep-alive ----------
 -- Free Supabase projects are paused after about a week with too little database activity. A scheduled GitHub
@@ -1496,6 +1620,8 @@ grant select, insert, update, delete on public.properties, public.rooms, public.
 grant select, insert, update, delete on public.waitlist to authenticated;
 grant select on public.audit_log to authenticated;
 grant select on public.scan_usage to authenticated;
+-- chat history (SPEC 7.36): read and add; never change or delete
+grant select, insert on public.intake_messages to authenticated;
 -- history_income (SPEC 7.34): read, and update of status and remark only; no insert or delete
 grant select on public.history_income to authenticated;
 grant update (status, remark) on public.history_income to authenticated;
@@ -1531,3 +1657,20 @@ alter default privileges in schema public revoke all on sequences from anon, aut
 alter default privileges in schema public revoke execute on functions from public, anon, authenticated;
 
 commit;
+
+-- ---------- chat history retention (SPEC 7.36) ----------
+-- Every day at 19:17 UTC (02:17 WIB) pg_cron deletes chat messages older than 60 days. Outside the transaction above, so
+-- nothing here can undo the schema. Where pg_cron does not exist (local tests) nothing happens; where it exists but
+-- cannot be set up, a warning says why. A job of that name is created once.
+do $$
+begin
+  if not exists (select 1 from pg_available_extensions where name = 'pg_cron') then
+    return;
+  end if;
+  create extension if not exists pg_cron;
+  if not exists (select 1 from cron.job where jobname = 'purge-intake-messages') then
+    perform cron.schedule('purge-intake-messages', '17 19 * * *', 'select public.purge_old_intake_messages()');
+  end if;
+exception when others then
+  raise warning 'Jadwal hapus riwayat chat (pg_cron) belum terpasang: %', sqlerrm;
+end $$;

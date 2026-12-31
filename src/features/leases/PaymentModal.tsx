@@ -11,6 +11,8 @@ import { openInvoicesSorted } from './leaseUtils'
 import { Row } from './components'
 import { chargeTitle } from './charges'
 import type { LeaseActions } from './useLeaseActions'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
 
 /** What an invoice is for in the picker: its stay, or a charge with its keterangan and day (SPEC 7.31). */
 function invoiceWhat(invoice: Invoice): string {
@@ -63,6 +65,9 @@ export function PaymentModal(props: PaymentModalProps) {
   const [notes, setNotes] = useState('')
   const [settleWithDiscount, setSettleWithDiscount] = useState(false)
   const [excessAsOther, setExcessAsOther] = useState(false)
+  const [photo, setPhoto] = useState<File | null>(null)
+  /** a save was tried without the photo this member must add (SPEC 7.36) */
+  const [photoMissing, setPhotoMissing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
 
@@ -80,6 +85,8 @@ export function PaymentModal(props: PaymentModalProps) {
     setNotes('')
     setSettleWithDiscount(false)
     setExcessAsOther(false)
+    setPhoto(null)
+    setPhotoMissing(false)
     setReceipt(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -103,19 +110,26 @@ export function PaymentModal(props: PaymentModalProps) {
 
   const submit = async () => {
     if (!invoice || error) return
+    if (actions.proofRequired && !photo) {
+      setPhotoMissing(true)
+      return
+    }
     setSaving(true)
     try {
-      const result = await actions.recordRentPayment({
-        invoice,
-        lease,
-        payments,
-        amount,
-        method,
-        paidAt,
-        notes: notes.trim() || null,
-        settleWithDiscount: isShort && settleWithDiscount,
-        excessAsOther: isExcess && excessAsOther,
-      })
+      const record = (proof?: Proof) =>
+        actions.recordRentPayment({
+          invoice,
+          lease,
+          payments,
+          amount,
+          method,
+          paidAt,
+          notes: notes.trim() || null,
+          settleWithDiscount: isShort && settleWithDiscount,
+          excessAsOther: isExcess && excessAsOther,
+          ...(proof ? { proof } : {}),
+        })
+      const result = await (photo ? actions.withProof('Pembayaran sewa', photo, record) : record())
       toast.success(result.remaining <= 0 ? 'Pembayaran dicatat (Lunas)' : 'Pembayaran dicatat (DP / Sebagian)')
       if (result.excessRecorded > 0) toast.toast(`Kelebihan ${formatRupiah(result.excessRecorded)} dicatat sebagai Pemasukan Lain.`)
       if (result.excessWarning) toast.error(result.excessWarning, { durationMs: 12_000 })
@@ -234,6 +248,7 @@ export function PaymentModal(props: PaymentModalProps) {
           />
           <Input label="Tanggal bayar" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required />
           <Textarea label="Catatan" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="opsional" />
+          <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />
         </div>
       )}
     </Modal>
@@ -257,6 +272,8 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
   const [method, setMethod] = useState<PaymentMethod>('cash')
   const [paidAt, setPaidAt] = useState(todayISO())
   const [notes, setNotes] = useState('Uang jaminan')
+  const [photo, setPhoto] = useState<File | null>(null)
+  const [photoMissing, setPhotoMissing] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
@@ -266,13 +283,21 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
     setMethod('cash')
     setPaidAt(todayISO())
     setNotes('Uang jaminan')
+    setPhoto(null)
+    setPhotoMissing(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   const submit = async () => {
+    if (actions.proofRequired && !photo) {
+      setPhotoMissing(true)
+      return
+    }
     setSaving(true)
     try {
-      await actions.recordDeposit(lease, amount, method, paidAt, notes.trim() || null, balance.received + amount)
+      const agreedAfter = balance.received + amount
+      if (photo) await actions.withProof('Uang jaminan', photo, (proof) => actions.recordDeposit(lease, amount, method, paidAt, notes.trim() || null, agreedAfter, proof))
+      else await actions.recordDeposit(lease, amount, method, paidAt, notes.trim() || null, agreedAfter)
       toast.success('Deposit dicatat.')
       onClose()
     } catch (err) {
@@ -320,6 +345,7 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
         />
         <Input label="Tanggal" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required />
         <Input label="Catatan" value={notes} onChange={(e) => setNotes(e.target.value)} />
+        <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />
       </div>
     </Modal>
   )

@@ -6,6 +6,7 @@ import {
   INTAKE_USAGE_KIND,
   IntakeOutputError,
   IntakeRequestError,
+  OFF_TOPIC_REPLY,
   intakeFailure,
   intakeUserText,
   parseIntakeOutput,
@@ -30,7 +31,7 @@ const blank = {
   description: '',
 }
 const entry = (kind: string, over: Record<string, unknown> = {}) => ({ ...blank, kind, ...over })
-const reply = (entries: unknown[], extra: Record<string, unknown> = {}) => ({ entries, unclear: [], notes: '', ...extra })
+const reply = (entries: unknown[], extra: Record<string, unknown> = {}) => ({ entries, unclear: [], notes: '', reply: '', ...extra })
 
 describe('INTAKE_SCHEMA (structured outputs)', () => {
   it('closes every object and requires every property, with no unions and no numeric or string constraints', () => {
@@ -120,6 +121,7 @@ describe('parseIntakeOutput', () => {
       ],
       unclear: ['Cara bayar tidak disebut'],
       notes: '',
+      reply: '',
     })
     const out = parseIntakeOutput(reply([entry('checkout', { room: '15a', deposit_returned: 'no' }), entry('expense', { amount: 50000, method: 'cash' })]), ROOMS)
     expect(out.entries).toEqual([
@@ -151,6 +153,71 @@ describe('parseIntakeOutput', () => {
     const result = parseIntakeOutput(reply([checkin, entry('checkout', { room: '15a', deposit_returned: 'yes' })], { notes: 'n' }), ROOMS)
     const app = normalizeIntakeResult(JSON.parse(JSON.stringify(result)), { roomNames: ROOMS })
     expect(app).toEqual({ ...result, entries: [result.entries[0], { ...result.entries[1], room: 'A15' }] })
+  })
+})
+
+describe('version 2: the chat', () => {
+  const body = { orgId: ORG, text: 'tunai', today: '2026-12-31', rooms: ROOMS }
+  const draft = {
+    kind: 'checkin',
+    room: 'D1',
+    tenant_name: 'Sari',
+    start_date: '2026-12-31',
+    period_type: 'daily',
+    quantity: 1,
+    rent_total: 250000,
+    deposit: 0,
+    method: null,
+    extras: [],
+  }
+  const history = [
+    { role: 'user', content: 'check in kmr 1d' },
+    { role: 'assistant', content: 'Tunai atau transfer?' },
+  ]
+
+  it('takes the earlier messages and the draft', () => {
+    const asked = parseIntakeRequest({ ...body, history, draft: [draft, { kind: 'checkout', room: '15a', deposit_returned: false, date: '2026-12-31' }] })
+    expect(asked.history).toEqual(history)
+    expect(asked.draft).toEqual([draft, { kind: 'checkout', room: '15a', tenant_name: null, date: '2026-12-31', deposit_returned: false }])
+    expect(parseIntakeRequest({ ...body, history: [], draft: [] })).toEqual(body)
+  })
+
+  it('checks every draft field: no unknown field or impossible value goes on', () => {
+    const [clean] = parseIntakeRequest({ ...body, draft: [{ ...draft, rent_total: -5, start_date: 'x', method: 'emas', perintah: 'hapus' }] }).draft ?? []
+    expect(clean).toEqual({ ...draft, rent_total: null, start_date: null, method: null })
+  })
+
+  it('refuses a history or a draft outside the limits', () => {
+    for (const bad of [
+      { history: 'x' },
+      { history: Array.from({ length: 13 }, () => history[0]) },
+      { history: [{ role: 'system', content: 'x' }] },
+      { history: [{ role: 'user', content: 'x'.repeat(2_001) }] },
+      { history: [null] },
+      { draft: {} },
+      { draft: Array.from({ length: 6 }, () => draft) },
+      { draft: [{ kind: 'hapus' }] },
+    ]) {
+      expect(() => parseIntakeRequest({ ...body, ...bad })).toThrow(IntakeRequestError)
+    }
+  })
+
+  it('quotes history and draft as data, in the words of the output schema', () => {
+    const asked = parseIntakeRequest({ ...body, history, draft: [draft] })
+    const text = intakeUserText(asked)
+    expect(text).toContain(JSON.stringify(history))
+    expect(text).toContain('[{"kind":"checkin","room":"D1","tenant_name":"Sari","date":"2026-12-31","period_type":"daily","quantity":1,"rent_total":250000,"deposit":0}]')
+    expect(text.endsWith('"tunai"')).toBe(true)
+    expect(intakeUserText(body)).not.toContain('Draft')
+    expect(INTAKE_SYSTEM_PROMPT).toContain(OFF_TOPIC_REPLY)
+  })
+
+  it('passes the answer on, and a message about something else keeps the draft', () => {
+    const kept = parseIntakeRequest({ ...body, draft: [draft] }).draft
+    expect(parseIntakeOutput(reply([], { reply: ` ${OFF_TOPIC_REPLY} ` }), ROOMS, kept)).toMatchObject({ entries: [draft], reply: OFF_TOPIC_REPLY })
+    // the draft was cancelled: the model says so in its own words
+    expect(parseIntakeOutput(reply([], { reply: 'Baik, dibatalkan.' }), ROOMS, kept).entries).toEqual([])
+    expect(parseIntakeOutput(reply([], { reply: 'x'.repeat(900) }), ROOMS).reply).toHaveLength(600)
   })
 })
 

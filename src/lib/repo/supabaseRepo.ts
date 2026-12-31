@@ -19,6 +19,7 @@ import {
   normalizeCode,
 } from './types'
 import type { MemberRole } from '../../types/db'
+import { isAlreadyStored, isProofFile } from './proofFiles'
 
 /** The parts of a PostgREST/Postgres error worth reading (Postgres puts "still referenced" in details). */
 export interface DbError {
@@ -173,8 +174,10 @@ export class SupabaseRepo implements Repo {
   }
 
   async uploadFile(bucket: StorageBucket, path: string, file: Blob, contentType?: string): Promise<string | null> {
-    const { error } = await this.sb.storage.from(bucket).upload(path, file, { upsert: true, contentType })
-    if (error) throw new Error(translateDbError(error))
+    // a proof photo is never overwritten; "already there" means this very upload arrived before (SPEC 7.36)
+    const proof = isProofFile(bucket, path)
+    const { error } = await this.sb.storage.from(bucket).upload(path, file, { upsert: !proof, contentType })
+    if (error && !(proof && isAlreadyStored(error.message))) throw new Error(translateDbError(error))
     return path
   }
 

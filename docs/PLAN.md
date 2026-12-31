@@ -80,3 +80,20 @@ Urutan peluncuran:
 3. Gabungkan aplikasi, lalu pasang ulang / buka ulang PWA di Android supaya "Bagikan ke Woombad" muncul.
 
 Menyusul bila perlu: jenis `scan_usage` sendiri untuk pembacaan pesan (sekarang 'chat'); membatasi baca pembayaran dan tagihan untuk anggota "Hanya input".
+
+## Tahap 2: percakapan, riwayat 60 hari, bukti bayar (SPEC 7.36)
+
+Urutan peluncuran (tiap langkah sebelum yang berikutnya):
+
+1. Database live, tambahan saja (tanpa `DROP`), dalam satu transaksi dan sudah dilatih di Postgres lokal: tabel
+   `intake_messages` dengan RLS dan hak akses, fungsi hapus 60 hari, empat kolom `proof_*` di `payments` dengan batasan
+   dan dua pemicu (buat pemicu tanpa `drop trigger`), kebijakan Storage "Hanya input". Lalu `notify pgrst` dan periksa.
+2. Jadwal `pg_cron` `purge-intake-messages`; periksa ada di `cron.job`.
+3. Pasang `check-proof` (`verify_jwt = false`) dan `parse-intake` versi 2.
+4. Gabungkan aplikasi; pastikan perangkat bibi sudah memuat versi baru.
+5. **Baru sesudah itu** kebijakan `payments_input_only_insert` (wajib foto): dipasang lebih awal, aplikasi lama tidak
+   bisa lagi mencatat pembayaran dari anggota "Hanya input".
+
+Menyusul bila perlu: memberi foto KTP dari percakapan langsung ke pemindai; menggabungkan jawaban berisi tanggal atau lama
+saja tanpa AI.
+

@@ -31,6 +31,8 @@ import { DepositSettlementForm, PriceField, Row } from './components'
 import type { LeaseActions, PartialDecision } from './useLeaseActions'
 import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
 
 const emptySettlement = (held: number): DepositSettlement => ({ refund: Math.max(0, held), rent: 0, damage: 0, damageNotes: '' })
 
@@ -131,6 +133,9 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   const [decisions, setDecisions] = useState<Record<string, PartialDecision>>({})
   const [settlement, setSettlement] = useState<DepositSettlement>(emptySettlement(balance.held))
   const [saving, setSaving] = useState(false)
+  /** SPEC 7.36: the proof photo of what is taken from the deposit (those are payments too) */
+  const [photo, setPhoto] = useState<File | null>(null)
+  const [photoMissing, setPhotoMissing] = useState(false)
   /** SPEC 7.15: the sheet closes for "Catat deposit diterima" and comes back: keep what was typed */
   const resumeRef = useRef(false)
 
@@ -144,6 +149,8 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
     }
     setDate(initialDate ?? planned ?? todayISO())
     setDecisions({})
+    setPhoto(null)
+    setPhotoMissing(false)
     setSettlement(emptySettlement(balance.held))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -165,18 +172,26 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   // Invoices after the checkout date must be voided or settled, which only owners/admins may do (SPEC 6.2).
   const needsAdmin = !actions.canEditInvoices && (future.toVoid.length > 0 || future.partial.length > 0)
 
+  const takesDeposit = balance.held > 0 && (settlement.rent > 0 || settlement.damage > 0)
   const submit = async () => {
     if (dateError || settlementError || missing || needsAdmin) return
+    if (takesDeposit && actions.proofRequired && !photo) {
+      setPhotoMissing(true)
+      return
+    }
     setSaving(true)
     try {
-      await actions.checkout({
-        lease,
-        checkoutDate: date,
-        invoices,
-        payments,
-        settlement: balance.held > 0 ? settlement : emptySettlement(0),
-        partialDecisions: decisions,
-      })
+      const save = (proof?: Proof) =>
+        actions.checkout({
+          lease,
+          checkoutDate: date,
+          invoices,
+          payments,
+          settlement: balance.held > 0 ? settlement : emptySettlement(0),
+          partialDecisions: decisions,
+          ...(proof ? { proof } : {}),
+        })
+      await (takesDeposit && photo ? actions.withProof('Check-out', photo, save) : save())
       toast.success('Checkout dicatat. Sewa selesai.')
       onDone?.(date)
       onClose()
@@ -295,6 +310,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
           </div>
         )}
         <DepositSettlementForm balance={balance} value={settlement} onChange={setSettlement} rentCapacity={rentCapacity} error={settlementError} />
+        {takesDeposit && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
       </div>
     </Modal>
   )
@@ -312,6 +328,8 @@ export function CancelLeaseModal({ open, onClose, lease, invoices, payments, exp
   const [decisions, setDecisions] = useState<Record<string, PartialDecision>>({})
   const [settlement, setSettlement] = useState<DepositSettlement>(emptySettlement(balance.held))
   const [saving, setSaving] = useState(false)
+  const [photo, setPhoto] = useState<File | null>(null)
+  const [photoMissing, setPhotoMissing] = useState(false)
 
   const leaseInvoices = useMemo(() => invoices.filter((i) => i.lease_id === lease.id && i.status !== 'void'), [invoices, lease.id])
   const unpaid = leaseInvoices.filter((i) => paidAmountFor(i.id, payments) === 0)
@@ -325,6 +343,8 @@ export function CancelLeaseModal({ open, onClose, lease, invoices, payments, exp
     if (!open) return
     setDate(todayISO())
     setDecisions({})
+    setPhoto(null)
+    setPhotoMissing(false)
     setSettlement(emptySettlement(balance.held))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -338,11 +358,18 @@ export function CancelLeaseModal({ open, onClose, lease, invoices, payments, exp
   // the rule every screen uses after saving (isCancelledWithoutStay): end_date clamped to start_date = no night stayed
   const noStay = cancelEnd !== null && isCancelledWithoutStay({ status: 'cancelled', start_date: lease.start_date, end_date: cancelEnd })
 
+  const takesDeposit = balance.held > 0 && settlement.damage > 0
   const submit = async () => {
     if (missing || settlementError || dateError) return
+    if (takesDeposit && actions.proofRequired && !photo) {
+      setPhotoMissing(true)
+      return
+    }
     setSaving(true)
     try {
-      await actions.cancelLease({ lease, invoices, payments, partialDecisions: decisions, settlement: balance.held > 0 ? settlement : emptySettlement(0), dateISO: date })
+      const save = (proof?: Proof) =>
+        actions.cancelLease({ lease, invoices, payments, partialDecisions: decisions, settlement: balance.held > 0 ? settlement : emptySettlement(0), dateISO: date, ...(proof ? { proof } : {}) })
+      await (takesDeposit && photo ? actions.withProof('Batalkan sewa', photo, save) : save())
       toast.success('Sewa dibatalkan.')
       onClose()
     } catch (err) {
@@ -392,6 +419,7 @@ export function CancelLeaseModal({ open, onClose, lease, invoices, payments, exp
         <PartialDecisionList invoices={partial} payments={payments} decisions={decisions} onChange={setDecisions} />
         <UnrecordedRefundsNote refunds={unrecorded} />
         <DepositSettlementForm balance={balance} value={settlement} onChange={setSettlement} rentCapacity={0} error={settlementError} />
+        {takesDeposit && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
       </div>
     </Modal>
   )

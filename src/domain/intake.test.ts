@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchRoomName, normalizeIntakeResult, parseIntakeByRules, type IntakeCheckIn, type IntakeCheckOut, type IntakeExpense } from './intake'
+import { composeReply, matchRoomName, normalizeIntakeResult, OFF_TOPIC_REPLY, parseIntakeByRules, type IntakeCheckIn, type IntakeCheckOut, type IntakeEntry, type IntakeExpense } from './intake'
 
 // Pesan bibi -> isian form. Invented names and figures only.
 const ROOMS = ['A15', 'D1', 'D2', 'D08', 'B3', '101']
@@ -242,11 +242,11 @@ describe('normalizeIntakeResult', () => {
   const good = { kind: 'checkin', room: '1d', tenant_name: ' Budi  ', start_date: '2026-12-31', period_type: 'daily', quantity: 1, rent_total: 300000, deposit: 0, method: 'cash', extras: [] }
 
   it.each([null, undefined, 'hai', 42, [], {}, { entries: 'x', unclear: 5, notes: {} }])('%j gives an empty result', (raw) => {
-    expect(clean(raw)).toEqual({ entries: [], unclear: [], notes: '' })
+    expect(clean(raw)).toEqual({ entries: [], unclear: [], notes: '', reply: '' })
   })
 
   it('keeps a good entry, with the room by its name in the list', () => {
-    expect(clean({ entries: [good], unclear: ['Cek nama'], notes: 'n' })).toEqual({ entries: [{ ...good, room: 'D1', tenant_name: 'Budi' }], unclear: ['Cek nama'], notes: 'n' })
+    expect(clean({ entries: [good], unclear: ['Cek nama'], notes: 'n' })).toEqual({ entries: [{ ...good, room: 'D1', tenant_name: 'Budi' }], unclear: ['Cek nama'], notes: 'n', reply: '' })
   })
 
   it('drops malformed entries and says so', () => {
@@ -294,5 +294,137 @@ describe('normalizeIntakeResult', () => {
 
   it('caps the entries at 5', () => {
     expect(clean({ entries: Array.from({ length: 50 }, () => good) }).entries).toHaveLength(5)
+  })
+})
+
+describe('normalizeIntakeResult: the chat answer', () => {
+  const reply = (v: unknown) => normalizeIntakeResult({ entries: [], reply: v }, { roomNames: ROOMS }).reply
+
+  it('passes it through, keeping line breaks, at most 600 characters', () => {
+    expect(reply('  Terbaca:  check-in.\n\n Tunai atau transfer? ')).toBe('Terbaca: check-in.\nTunai atau transfer?')
+    expect(reply('a'.repeat(900))).toHaveLength(600)
+    expect(reply(7)).toBe('')
+    expect(reply(undefined)).toBe('')
+  })
+})
+
+describe('an amount followed by "hari ini" is money', () => {
+  it('in an expense and in a check-in', () => {
+    expect(expense('beli sabun 25rb hari ini cash')).toMatchObject({ amount: 25_000, date: '2026-12-31', method: 'cash', description: 'Beli sabun' })
+    expect(expense('beli galon, total 250 hari ini')).toMatchObject({ amount: 250_000 })
+    expect(checkIn('check in kmr 1d, bayar 250rb hari ini')).toMatchObject({ rent_total: 250_000, start_date: '2026-12-31' })
+    expect(checkIn('check in kmr 1d, bayar 250 hari ini')).toMatchObject({ rent_total: 250_000 })
+  })
+
+  it('a length stays a length', () => {
+    expect(checkIn('check in kmr 1d 1 hari ini bayar 250rb')).toMatchObject({ rent_total: 250_000, quantity: null })
+    expect(checkIn('check in kmr 1d bayar 2 hari')).toMatchObject({ rent_total: null, quantity: 2 })
+    expect(checkIn('check in kmr 1d sewa 7 hari ini')).toMatchObject({ rent_total: null })
+    expect(expense('beli sabun 250 hari')).toBeUndefined()
+  })
+})
+
+describe('parseIntakeByRules: follow-ups in the chat', () => {
+  const draftIn: IntakeCheckIn = {
+    kind: 'checkin',
+    room: null,
+    tenant_name: 'Sari',
+    start_date: '2026-12-31',
+    period_type: 'daily',
+    quantity: 1,
+    rent_total: null,
+    deposit: null,
+    method: null,
+    extras: [],
+  }
+  const follow = (text: string, draft: IntakeEntry[]) => parseIntakeByRules(text, { today: '2026-12-31', roomNames: ROOMS, draft })
+
+  it.each([
+    ['tunai', { method: 'cash' }],
+    ['transfer bu', { method: 'transfer' }],
+    ['kamar 2d', { room: 'D2' }],
+    ['15a', { room: 'A15' }],
+    ['101', { room: '101' }],
+    ['250rb', { rent_total: 250_000 }],
+    ['bayar 250rb hari ini', { rent_total: 250_000 }],
+    ['Rp 250.000', { rent_total: 250_000 }],
+    ['300', { rent_total: 300_000 }],
+    ['deposit 200rb', { deposit: 200_000 }],
+    ['sudah bayar 250rb cash', { rent_total: 250_000, method: 'cash' }],
+  ])('%s is filled into the draft', (text, change) => {
+    const out = follow(text, [draftIn])
+    expect(out.entries).toEqual([{ ...draftIn, ...change }])
+    expect(out.reply).toContain('Terbaca: check-in')
+    // the draft given in is left as it was
+    expect(draftIn.method).toBeNull()
+  })
+
+  it('never replaces a sum already written, but corrects a room or a method', () => {
+    const full: IntakeCheckIn = { ...draftIn, room: 'D1', rent_total: 250_000, method: 'cash' }
+    const out = follow('300rb', [full])
+    expect(out.entries).toEqual([full])
+    expect(out.unclear[0]).toMatch(/Jumlah uang belum dipasang/)
+    expect(follow('transfer', [full]).entries).toEqual([{ ...full, method: 'transfer' }])
+    expect(follow('kamar 2d', [full]).entries).toEqual([{ ...full, room: 'D2' }])
+  })
+
+  it('a bare small number is not a sum', () => {
+    expect(follow('3', [draftIn]).entries).toEqual([draftIn])
+  })
+
+  it('anything else leaves the draft and says it could not be read', () => {
+    for (const text of ['halo bu', 'kamar 9z', 'tunai tapi besok saja', 'jangan lupa transfer ya nanti']) {
+      const out = follow(text, [draftIn])
+      expect(out.entries, text).toEqual([draftIn])
+      expect(out.reply, text).toContain(OFF_TOPIC_REPLY)
+    }
+  })
+
+  it('a new event is added to the draft, the same event again replaces it', () => {
+    const first: IntakeCheckIn = { ...draftIn, room: 'D1' }
+    const added = follow('beli sabun 25rb hari ini cash', [first])
+    expect(added.entries.map((e) => e.kind)).toEqual(['checkin', 'expense'])
+    const again = follow('check in kmr 1d bayar 250rb tf', [first])
+    expect(again.entries).toHaveLength(1)
+    expect(again.entries[0]).toMatchObject({ room: 'D1', rent_total: 250_000, method: 'transfer' })
+    const full = Array.from({ length: 5 }, () => first)
+    expect(follow('beli sabun 25rb', full).entries).toHaveLength(5)
+    expect(follow('beli sabun 25rb', full).unclear.join(' ')).toMatch(/Simpan dulu/)
+  })
+})
+
+describe('composeReply', () => {
+  const PROOF = /foto bukti bayar/
+
+  it('says what was read, asks one question and asks for the proof of a payment', () => {
+    const out = read('check in kamar 2d\nimran\ntanggal 28 des sampai tanggal 4 (7 hari)\nbayar 950 rb dan deposit 200rb')
+    expect(out.reply).toBe(composeReply(out))
+    expect(out.reply).toContain('Terbaca: check-in kamar D2, Imran, masuk 28 Des, 7 malam, sewa Rp 950.000, deposit Rp 200.000.')
+    expect(out.reply).toContain('Bayarnya tunai atau transfer?')
+    expect(out.reply).toMatch(PROOF)
+    expect(out.reply.match(/\?/g)).toHaveLength(1)
+  })
+
+  it('asks in order: room, dates, amount, method', () => {
+    expect(read('check in bayar 250rb').reply).toContain('Kamar berapa yang check-in?')
+    expect(read('check in kmr 1d').reply).toContain('Tanggal berapa masuknya?')
+    expect(read('check in kmr 1d hari ini').reply).toContain('Menginap berapa lama?')
+    expect(read('check in kmr 1d hari ini 2 malam').reply).toContain('Berapa harga sewanya?')
+    expect(read('check out kamar 2d').reply).toContain('Tanggal berapa keluarnya?')
+  })
+
+  it('asks for no proof when nothing is paid to the kos', () => {
+    expect(read('beli sabun 25rb hari ini').reply).not.toMatch(PROOF)
+    expect(read('beli sabun 25rb hari ini').reply).toContain('Periksa isiannya')
+    expect(read('15a sudah checkout hari ini').reply).not.toMatch(PROOF)
+  })
+
+  it('answers something else with what it is for, and keeps within 600 characters', () => {
+    expect(read('halo bu apa kabar').reply).toBe(OFF_TOPIC_REPLY)
+    expect(read('token listrik habis').reply).toMatch(/tanpa jumlah uang/)
+    const long: IntakeExpense = { kind: 'expense', date: null, amount: 1000, description: 'x'.repeat(200), method: null }
+    const reply = composeReply({ entries: [long, long, long, long, long], unclear: [] })
+    expect(reply.length).toBeLessThanOrEqual(600)
+    expect(reply).toContain('Tanggal berapa pengeluarannya?')
   })
 })

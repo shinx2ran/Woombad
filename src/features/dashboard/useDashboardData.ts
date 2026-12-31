@@ -7,6 +7,7 @@ import { cashflowSeries, comparePeriods, summarizeFinance, type CashflowPoint, t
 import { sumUnbilledLate, unbilledLateRent } from '../../domain/billing'
 import { roomOccupancy, type OccupancySnapshot } from '../../domain/occupancy'
 import { comparableRanges, rangeForPreset } from '../../domain/period'
+import { proofsToCheck } from '../proof/proofStatus'
 import {
   buildAttentionSections,
   buildExpiringItems,
@@ -34,6 +35,8 @@ export interface DashboardData {
   vacant: VacantRoomGroup[]
   vacantCount: number
   recentPayments: RecentPaymentItem[]
+  /** SPEC 7.36: payments whose proof photo wants a look (shown to owner/admin) */
+  proofs: RecentPaymentItem[]
   cashflow: CashflowPoint[]
   /** org-wide counts for the first-run checklist (ignore the kos filter) */
   totals: { properties: number; rooms: number; leases: number }
@@ -86,6 +89,9 @@ export function useDashboardData() {
     const expiring = buildExpiringItems(filteredLeases, attentionIds, lookups, today)
     const vacant = buildVacantGroups(filteredRooms, leases.data, lookups, properties, today)
     const recentPayments = buildRecentPayments(filteredPayments, leases.data, lookups, 5)
+    // "pending for more than a day" is measured at the last read of the payments
+    const toCheck = proofsToCheck(filteredPayments, new Date(payments.dataUpdatedAt))
+    const proofs = buildRecentPayments(toCheck, leases.data, lookups, toCheck.length)
     const cashflow = cashflowSeries(payments.data, expenses.data, lastSixMonthsRange(today), 'month', financePropertyIds, historyRows)
 
     return {
@@ -101,10 +107,11 @@ export function useDashboardData() {
       vacant,
       vacantCount: vacant.reduce((n, g) => n + g.rooms.length, 0),
       recentPayments,
+      proofs,
       cashflow,
       totals: { properties: properties.length, rooms: rooms.data.length, leases: leases.data.length },
     }
-  }, [rooms.data, leases.data, invoices.data, payments.data, expenses.data, tenants.data, addons.data, history.rows, properties, propertyFilterIds, financePropertyIds, today])
+  }, [rooms.data, leases.data, invoices.data, payments.data, payments.dataUpdatedAt, expenses.data, tenants.data, addons.data, history.rows, properties, propertyFilterIds, financePropertyIds, today])
 
   return { data, isPending, error }
 }

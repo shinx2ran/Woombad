@@ -1,6 +1,7 @@
 /**
- * Edge Function "parse-intake": reads a pasted WhatsApp message of the housekeeper with Claude and returns the check-ins,
- * check-outs and expenses it reports as data for a pre-filled form, which a person confirms. Nothing is saved here. What
+ * Edge Function "parse-intake": reads a message of the housekeeper (typed in the Catat chat or pasted from WhatsApp) with
+ * Claude and returns the check-ins, check-outs and expenses as data for a pre-filled form, which a person confirms, with a
+ * short chat answer. The request may carry the earlier messages and the unsaved entries. Nothing is saved here. What
  * each billed reply cost is recorded in scan_usage (SPEC 7.17) with the project's secret key, after the reply is sent;
  * the log keeps counts only, never the message or what was read.
  *
@@ -198,7 +199,7 @@ Deno.serve(async (req) => {
   }
   let result: ParsedIntake
   try {
-    result = parseIntakeOutput(JSON.parse(textBlock.text), asked.rooms)
+    result = parseIntakeOutput(JSON.parse(textBlock.text), asked.rooms, asked.draft)
   } catch (err) {
     // a JSON.parse message quotes the text it failed on: only our own messages are logged
     console.error('parse-intake output', err instanceof IntakeOutputError ? err.message : 'not JSON')

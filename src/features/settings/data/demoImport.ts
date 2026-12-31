@@ -233,6 +233,11 @@ const COLUMNS: { [T in ImportTable]: { [K in DataColumns<T>]: Col } } = {
     method: { type: PAYMENT_METHODS, def: 'cash' },
     kind: { type: PAYMENT_KINDS, def: 'rent' },
     notes: text,
+    // Bukti bayar (SPEC 7.36): the photo does not come along, so neither does what reading it found
+    proof_path: { type: 'text', clear: true },
+    proof_status: { type: 'text', clear: true },
+    proof_note: { type: 'text', clear: true },
+    proof_checked_at: { type: 'text', clear: true },
   },
   expenses: {
     property_id: uuid,

@@ -13,6 +13,10 @@ import { usePriceConfirm } from '../leases/usePriceConfirm'
 import { PriceConfirm } from '../leases/PriceConfirm'
 import { rateText, type PlannedStay } from './availability'
 import { useRencanaActions } from './useRencanaActions'
+import { useOrg } from '../../hooks/useOrg'
+import { useInvalidate } from '../../hooks/useTable'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE, withProof, type Proof } from '../proof/proofUpload'
 
 const NEW_TENANT = 'baru'
 const DP_METHODS: PaymentMethod[] = ['cash', 'transfer', 'qris']
@@ -38,6 +42,8 @@ export interface BookingSheetProps {
  */
 export function BookingSheet({ room, property, stay, rate, entry, tenants, tenantById, orgInvoices, onClose }: BookingSheetProps) {
   const actions = useRencanaActions()
+  const { repo, inputOnly } = useOrg()
+  const invalidate = useInvalidate()
   const toast = useToast()
   const navigate = useNavigate()
   const today = todayISO()
@@ -51,6 +57,8 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
   const [typedTotal, setTypedTotal] = useState<number | null>(null)
   const [dp, setDp] = useState(0)
   const [method, setMethod] = useState<PaymentMethod>('cash')
+  /** SPEC 7.36: the proof photo of the DP */
+  const [photo, setPhoto] = useState<File | null>(null)
   const [notes, setNotes] = useState(entry?.notes ?? '')
   /** optional, check-in today only (SPEC 7.11): a later guest's vehicle is filled in on the lease page when he comes */
   const [plate, setPlate] = useState('')
@@ -85,10 +93,12 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
       priceCheck.focus()
       return
     }
+    if (dp > 0 && inputOnly && !photo) return
     setSaving(true)
     try {
-      const { lease, invoice, waitlistError } = await actions.bookStay({
+      const book = (proof?: Proof) => actions.bookStay({
         actionLabel: 'Booking kamar',
+        ...(proof ? { proof } : {}),
         room,
         periodType: stay.periodType,
         startDate: stay.start,
@@ -105,6 +115,7 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
         waitlistId: entry?.id ?? null,
         today,
       })
+      const { lease, invoice, waitlistError } = await (dp > 0 && photo ? withProof(repo, `Booking ${room.name}`, photo, book, () => invalidate('payments')) : book())
       const noPhone = !existing && !phone.trim() ? ' HP penyewa belum diisi: lengkapi di halaman penyewa.' : ''
       const paid = dp <= 0 ? ' belum dibayar' : dp >= invoice.total_amount ? ' lunas' : ` DP ${formatRupiah(dp)}`
       toast.success(
@@ -238,6 +249,7 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
             </div>
           </div>
         )}
+        {dp > 0 && <ProofPhotoField value={photo} onChange={setPhoto} required={inputOnly} error={touched && inputOnly ? PROOF_REQUIRED_MESSAGE : undefined} />}
         {isToday && <PlateInput value={plate} onChange={setPlate} />}
         <Textarea label="Catatan (opsional)" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} />
 

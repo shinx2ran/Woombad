@@ -11,6 +11,7 @@ import { KosShortcutCard } from './KosShortcutCard'
 import { ScanCreditCard } from './ScanCreditCard'
 import { KtpScanCard } from './KtpScanCard'
 import { OutboxCard } from './OutboxCard'
+import { RiwayatCatatCard } from './RiwayatCatatCard'
 
 export function SettingsPage() {
   const { org, role, inputOnly, repo, isLocalMode } = useOrg()
@@ -45,6 +46,7 @@ export function SettingsPage() {
         <DataCard isLocalMode={isLocalMode} isAdmin={isAdmin} />
         <InstallCard />
         {account}
+        {isAdmin && <RiwayatCatatCard />}
         {isAdmin && <AuditCard isLocalMode={isLocalMode} />}
       </div>
     </>

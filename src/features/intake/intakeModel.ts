@@ -6,7 +6,7 @@
 import type { IntakeCheckIn, IntakeExpense, IntakeExtra } from '../../domain/intake'
 import { isLeaseActiveOn } from '../../domain/occupancy'
 import { formatCheckout, formatDate, formatRupiah } from '../../lib/format'
-import { PERIOD_UNIT_LABEL, type Lease, type Room } from '../../types/db'
+import type { Lease, Room } from '../../types/db'
 import type { ExpenseDraft } from '../expenses/expenseUtils'
 import type { RoomDisplayState } from '../properties/roomUtils'
 import type { QuickCheckInInitial } from '../quick/QuickCheckInModal'
@@ -15,34 +15,22 @@ const FROM_MESSAGE = 'Diisi dari pesan: periksa semua isian sebelum menyimpan.'
 
 /**
  * The quick check-in form's starting values for a read check-in; a value the message does not give is left out, so the
- * form keeps its own default. The rent is the total for the stay and is filled in only when it splits exactly over the
- * number of periods (or the number is not said); otherwise the form opens with an empty total for the person to type,
- * and `unclear` says why.
+ * form keeps its own default. The rent is the form's "Total bayar" as written, also when it does not split evenly over
+ * the nights (the form works with the total).
  */
-export function checkInInitial(entry: IntakeCheckIn): { initial: QuickCheckInInitial; unclear: string[] } {
+export function checkInInitial(entry: IntakeCheckIn): QuickCheckInInitial {
   const initial: QuickCheckInInitial = {}
-  const unclear: string[] = []
   const notes = [FROM_MESSAGE]
-  const quantity = entry.quantity !== null && entry.quantity >= 1 ? entry.quantity : null
   if (entry.tenant_name) initial.name = entry.tenant_name
   if (entry.start_date) initial.startDate = entry.start_date
   if (entry.period_type) initial.kind = entry.period_type
-  if (quantity !== null) initial.quantity = quantity
-  if (entry.rent_total !== null) {
-    if (quantity === null || entry.rent_total % quantity === 0) initial.total = entry.rent_total
-    else {
-      // 0 is the form's empty total: it refuses to save until a sum is typed
-      initial.total = 0
-      const unit = PERIOD_UNIT_LABEL[entry.period_type ?? 'daily']
-      const line = `Sewa ${formatRupiah(entry.rent_total)} tidak habis dibagi ${quantity} ${unit}: ketik Total bayar sendiri.`
-      unclear.push(line)
-      notes.push(line)
-    }
-  } else notes.push('Harga sewa tidak ada di pesan: Total bayar mengikuti tarif kamar.')
+  if (entry.quantity !== null && entry.quantity >= 1) initial.quantity = entry.quantity
+  if (entry.rent_total !== null) initial.total = entry.rent_total
+  else notes.push('Harga sewa tidak ada di pesan: Total bayar mengikuti tarif kamar.')
   if (entry.deposit !== null) initial.deposit = entry.deposit
   if (entry.method) initial.method = entry.method
   initial.note = notes.join(' ')
-  return { initial, unclear }
+  return initial
 }
 
 /** The expense form's starting values. The category is left at "Lain-lain" for the person to pick. */

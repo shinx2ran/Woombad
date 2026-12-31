@@ -41,12 +41,22 @@ export interface IntakeResult {
   entries: IntakeEntry[]
   unclear: string[]
   notes: string
+  /** the chat answer: what was read, then one question about what is missing (composeReply when there is no other) */
+  reply: string
   engine: 'ai' | 'rules'
+}
+export interface IntakeHistoryItem {
+  role: 'user' | 'assistant'
+  content: string
 }
 
 export const MAX_INTAKE_ENTRIES = 5
 /** the same limit as the Edge Function's */
 export const MAX_INTAKE_TEXT_CHARS = 4_000
+/** the same limits as the Edge Function's for the earlier messages of the chat */
+export const MAX_INTAKE_HISTORY = 12
+export const MAX_INTAKE_HISTORY_CHARS = 2_000
+export const MAX_REPLY_CHARS = 600
 
 const MAX_QUANTITY = 366
 const MAX_EXTRAS = 10
@@ -56,6 +66,8 @@ const MAX_UNCLEAR = 20
 const MAX_NOTES_CHARS = 500
 
 const NOT_RECOGNISED = 'Pesan tidak dikenali sebagai check-in, check-out, atau pengeluaran. Isi lewat formulir biasa.'
+/** the same sentence as the Edge Function's prompt */
+export const OFF_TOPIC_REPLY = 'Saya hanya membantu mencatat check-in, check-out, dan pengeluaran kos.'
 
 // ---------- rooms ----------
 
@@ -243,9 +255,15 @@ function readDates(t: string, today: number): DateRead {
 
 // ---------- money ----------
 
-/** a number with an optional unit; captures (number, unit) */
+/**
+ * A number with an optional unit; captures (number, unit). A number followed by a length or a head count is not a sum,
+ * except before "hari ini" (today): '25rb hari ini' and '250 hari ini' are money, '1 hari ini' is still a length.
+ */
 const MONEY =
-  '(?:rp\\.?\\s*)?(?<![a-z\\d.,])(\\d+(?:[.,]\\d+)*)\\s*(rb|ribu|k|jt|juta)?(?![a-z0-9])(?!\\s*(?:hari|hr|malam|mlm|minggu|mgg|bulan|bln|org|orang)(?![a-z]))'
+  '(?:rp\\.?\\s*)?(?<![a-z\\d.,])(\\d+(?:[.,]\\d+)*)\\s*(rb|ribu|k|jt|juta)?(?![a-z0-9])' +
+  '(?!\\s*(?:malam|mlm|minggu|mgg|bulan|bln|org|orang)(?![a-z]))' +
+  '(?!\\s*(?:hari|hr)(?![a-z])(?!\\s*ini(?![a-z])))' +
+  '(?!(?<=(?<![a-z\\d.,])\\d{1,2})\\s*(?:hari|hr)(?![a-z]))'
 
 /** rupiah, or null when the number cannot be read safely. A bare number under 10.000 means thousands. */
 function toRupiah(num: string, unit: string | undefined): number | null {
@@ -452,14 +470,36 @@ function readCheckIn(t: string, today: number, roomNames: string[]): BlockRead {
     method: readMethod(t),
     extras,
   }
-  if (!entry.room) unclear.push(roomUnclear(room))
-  if (!entry.tenant_name) unclear.push('Nama penyewa tidak disebut')
-  if (!entry.start_date) unclear.push('Tanggal masuk tidak disebut')
-  if (!entry.period_type || entry.quantity === null) unclear.push('Lama menginap tidak disebut')
-  if (entry.rent_total === null) unclear.push('Harga sewa tidak disebut')
-  if (entry.deposit === null) unclear.push('Deposit tidak disebut')
-  if (!entry.method) unclear.push('Cara bayar tidak disebut')
-  return { entry, unclear }
+  return { entry, unclear: [...unclear, ...missingLines(entry, roomUnclear(room))] }
+}
+
+/** what an entry still lacks, one line each; `roomLine` says why there is no room */
+function missingLines(entry: IntakeEntry, roomLine: string): string[] {
+  const lines: (string | false)[] =
+    entry.kind === 'checkin'
+      ? [
+          !entry.room && roomLine,
+          !entry.tenant_name && 'Nama penyewa tidak disebut',
+          !entry.start_date && 'Tanggal masuk tidak disebut',
+          (!entry.period_type || entry.quantity === null) && 'Lama menginap tidak disebut',
+          entry.rent_total === null && 'Harga sewa tidak disebut',
+          entry.deposit === null && 'Deposit tidak disebut',
+          !entry.method && 'Cara bayar tidak disebut',
+        ]
+      : entry.kind === 'checkout'
+        ? [
+            !entry.room && roomLine,
+            !entry.tenant_name && 'Nama penyewa tidak disebut',
+            !entry.date && 'Tanggal keluar tidak disebut',
+            entry.deposit_returned === null && 'Pengembalian deposit tidak disebut',
+          ]
+        : [
+            !entry.date && 'Tanggal tidak disebut',
+            entry.amount === null && 'Ada lebih dari satu jumlah uang. Isi jumlahnya sendiri.',
+            !entry.description && 'Keterangan tidak disebut',
+            !entry.method && 'Cara bayar tidak disebut',
+          ]
+  return lines.filter((line): line is string => Boolean(line))
 }
 
 const severalRooms = (): BlockRead => ({ entry: null, unclear: ['Lebih dari satu kamar disebut. Tempel satu kejadian setiap kali.'] })
@@ -485,12 +525,7 @@ function readCheckOut(t: string, today: number, roomNames: string[]): BlockRead 
     date: day === null ? null : isoOf(day),
     deposit_returned: readDepositReturned(t),
   }
-  const unclear: string[] = []
-  if (!entry.room) unclear.push(roomUnclear(room))
-  if (!entry.tenant_name) unclear.push('Nama penyewa tidak disebut')
-  if (!entry.date) unclear.push('Tanggal keluar tidak disebut')
-  if (entry.deposit_returned === null) unclear.push('Pengembalian deposit tidak disebut')
-  return { entry, unclear }
+  return { entry, unclear: missingLines(entry, roomUnclear(room)) }
 }
 
 function readExpense(t: string, today: number): BlockRead {
@@ -516,29 +551,21 @@ function readExpense(t: string, today: number): BlockRead {
     description: description ? description.charAt(0).toUpperCase() + description.slice(1) : null,
     method: readMethod(t),
   }
-  const unclear: string[] = []
-  if (!entry.date) unclear.push('Tanggal tidak disebut')
-  if (entry.amount === null) unclear.push('Ada lebih dari satu jumlah uang. Isi jumlahnya sendiri.')
-  if (!entry.description) unclear.push('Keterangan tidak disebut')
-  if (!entry.method) unclear.push('Cara bayar tidak disebut')
-  return { entry, unclear }
+  return { entry, unclear: missingLines(entry, '') }
 }
 
-/**
- * A modest reading without AI. It recognises one check-in, check-out or expense (several only when each is its own
- * paragraph); what it cannot place stays null with a line in `unclear`, and a message it does not recognise gives no
- * entry at all.
- */
-export function parseIntakeByRules(text: string, opts: { today: string; roomNames: string[] }): IntakeResult {
-  const result = (entries: IntakeEntry[], unclear: string[]): IntakeResult => ({ entries, unclear: [...new Set(unclear)], notes: '', engine: 'rules' })
-  const today = parseIso(opts.today)
-  // every run of blanks becomes one space, newline or empty line: long runs would make the patterns below backtrack
-  const all = text
+// every run of blanks becomes one space, newline or empty line: long runs would make the patterns below backtrack
+const tidyMessage = (text: string) =>
+  text
     .slice(0, MAX_INTAKE_TEXT_CHARS)
     .replace(/\r\n?/g, '\n')
     .replace(/\s+/g, (run) => (!run.includes('\n') ? ' ' : run.indexOf('\n') === run.lastIndexOf('\n') ? '\n' : '\n\n'))
     .toLowerCase()
-  if (today === null || !all.trim()) return result([], [NOT_RECOGNISED])
+
+/** the events of one message */
+function readMessage(all: string, todayIso: string, roomNames: string[]): { entries: IntakeEntry[]; unclear: string[] } {
+  const today = parseIso(todayIso)
+  if (today === null || !all.trim()) return { entries: [], unclear: [NOT_RECOGNISED] }
 
   const paragraphs = all.split(/\n\s*\n/).filter((p) => p.trim())
   const blocks = paragraphs.length > 1 && paragraphs.every((p) => actionOf(p) !== null) ? paragraphs : [all]
@@ -549,9 +576,9 @@ export function parseIntakeByRules(text: string, opts: { today: string; roomName
     const action = actionOf(block)
     const read: BlockRead =
       action === 'checkin'
-        ? readCheckIn(block, today, opts.roomNames)
+        ? readCheckIn(block, today, roomNames)
         : action === 'checkout'
-          ? readCheckOut(block, today, opts.roomNames)
+          ? readCheckOut(block, today, roomNames)
           : action === 'expense'
             ? readExpense(block, today)
             : { entry: null, unclear: [action === 'both' ? 'Ada check-in dan check-out sekaligus. Tempel satu kejadian setiap kali.' : NOT_RECOGNISED] }
@@ -559,12 +586,246 @@ export function parseIntakeByRules(text: string, opts: { today: string; roomName
     unclear.push(...read.unclear)
   }
   if (blocks.length > MAX_INTAKE_ENTRIES) unclear.push(`Hanya ${MAX_INTAKE_ENTRIES} kejadian pertama yang dibaca`)
+  return { entries, unclear }
+}
+
+// ---------- a follow-up in the chat ----------
+
+/** words that may stand around a short answer without changing it */
+const FOLLOW_UP_FILLER_RE =
+  /\b(?:bayar|byr|dibayar|membayar|pakai|pake|pk|via|lewat|secara|uang|sewa|harga|total|nya|nye|ya|iya|yah|bu|ibu|pak|bapak|kak|sudah|udah|udh|sdh|dah|lunas|hari ini|tadi|barusan)\b/g
+const METHOD_WORDS_RE = /\b(?:cash|cas|tunai|kontan|transfer|trf|tfr|tf|qris)\b/g
+
+interface FollowUp {
+  method: IntakeMethod | null
+  room: string | null
+  amount: number | null
+  deposit: number | null
+}
+
+/**
+ * A message that only answers a question about the draft: a payment method, a room of the list, a sum, or those
+ * together. Anything else in it gives null (it is then read as a message of its own).
+ */
+function readFollowUp(all: string, roomNames: string[], roomMissing: boolean): FollowUp | null {
+  let rest = all.replace(/\n/g, ' ').replace(/[.!?;:,]+(?=\s|$)/g, ' ')
+  const method = readMethod(rest)
+  if (method) rest = rest.replace(METHOD_WORDS_RE, ' ')
+
+  let room: string | null = null
+  const prefixed = /\b(?:(?:kamar|kmr|kamr|kmar|km|room)(?![a-z])[\s.:#]*(?:(?:nomor|no)(?![a-z])[\s.:#]*)?)([a-z]{0,3}[\s.-]?\d{1,3}\s?[a-z]?)(?![a-z0-9])/.exec(rest)
+  if (prefixed) {
+    room = matchRoomName(prefixed[1], roomNames)
+    if (!room) return null
+    rest = rest.replace(prefixed[0], ' ')
+  } else {
+    // without "kamar": letters and digits ('15a'), or digits alone only while a room is being asked for
+    const bare = rest.replace(FOLLOW_UP_FILLER_RE, ' ').trim()
+    const hit = /[a-z]/.test(bare) || roomMissing ? matchRoomName(bare, roomNames) : null
+    if (hit) return { method, room: hit, amount: null, deposit: null }
+  }
+
+  let amount: number | null = null
+  let deposit: number | null = null
+  const forDeposit = new RegExp(`\\b${DEPOSIT_WORD}`).test(rest)
+  if (forDeposit) rest = rest.replace(new RegExp(`\\b${DEPOSIT_WORD}`, 'g'), ' ')
+  const sums = [...rest.matchAll(new RegExp(MONEY, 'g'))]
+  if (sums.length === 1) {
+    const [written, num, unit] = sums[0]
+    // a bare '3' is more likely a number of nights than Rp 3.000
+    const value = unit || num.replace(/[.,]/g, '').length >= 3 ? toRupiah(num, unit) : null
+    if (value !== null) {
+      if (forDeposit) deposit = value
+      else amount = value
+      rest = rest.replace(written, ' ')
+    }
+  }
+  if (forDeposit && deposit === null) return null
+  if (rest.replace(FOLLOW_UP_FILLER_RE, ' ').replace(/[\s=+-]+/g, '') !== '') return null
+  return method || room || amount !== null || deposit !== null ? { method, room, amount, deposit } : null
+}
+
+/** the first entry that lacks the value, else the only one that has such a field at all */
+function target<T extends IntakeEntry>(entries: T[], lacks: (e: T) => boolean): T | null {
+  return entries.find(lacks) ?? (entries.length === 1 ? entries[0] : null)
+}
+
+const sumLacking = (e: IntakeEntry) => (e.kind === 'checkin' ? e.rent_total === null : e.kind === 'expense' && e.amount === null)
+
+/** the draft with the answer filled in. A sum already written is never replaced: that is corrected in the form. */
+function applyFollowUp(draft: IntakeEntry[], answer: FollowUp): { entries: IntakeEntry[]; unclear: string[] } {
+  const entries = draft.map((e) => ({ ...e }))
+  const notes: string[] = []
+  const elsewhere = (what: string) => notes.push(`${what} belum dipasang. Isi atau ubah di formulirnya.`)
+  if (answer.room) {
+    const entry = target(
+      entries.filter((e) => e.kind !== 'expense'),
+      (e) => !e.room,
+    )
+    if (entry) entry.room = answer.room
+    else elsewhere('Kamar')
+  }
+  if (answer.method) {
+    const entry = target(
+      entries.filter((e) => e.kind !== 'checkout'),
+      (e) => !e.method,
+    )
+    if (entry) entry.method = answer.method
+    else elsewhere('Cara bayar')
+  }
+  if (answer.amount !== null) {
+    const entry = entries.find(sumLacking)
+    if (entry?.kind === 'checkin') entry.rent_total = answer.amount
+    else if (entry?.kind === 'expense') entry.amount = answer.amount
+    else elsewhere('Jumlah uang')
+  }
+  if (answer.deposit !== null) {
+    const entry = entries.find((e): e is IntakeCheckIn => e.kind === 'checkin' && e.deposit === null)
+    if (entry) entry.deposit = answer.deposit
+    else elsewhere('Deposit')
+  }
+  return { entries, unclear: [...notes, ...entries.flatMap((e) => missingLines(e, 'Kamar tidak disebut'))] }
+}
+
+/** a newly read event that says again what a draft entry says: it takes that entry's place */
+function sameEvent(a: IntakeEntry, b: IntakeEntry): boolean {
+  if (a.kind === 'expense') return b.kind === 'expense' && a.amount === b.amount && a.description === b.description && a.date === b.date
+  return b.kind === a.kind && a.room !== null && a.room === b.room
+}
+
+/**
+ * A modest reading without AI. It recognises one check-in, check-out or expense (several only when each is its own
+ * paragraph); what it cannot place stays null with a line in `unclear`, and a message it does not recognise gives no
+ * entry at all. With a `draft` (the chat's unsaved entries) the result is the state after this message: a short answer
+ * (method, room, sum) is filled into the draft, a new event is added to it, anything else leaves it as it was.
+ */
+export function parseIntakeByRules(text: string, opts: { today: string; roomNames: string[]; draft?: IntakeEntry[] }): IntakeResult {
+  const result = (entries: IntakeEntry[], unclear: string[], reply?: string): IntakeResult => {
+    const out = { entries, unclear: [...new Set(unclear)], notes: '', engine: 'rules' as const }
+    return { ...out, reply: reply ?? composeReply(out) }
+  }
+  const draft = (opts.draft ?? []).slice(0, MAX_INTAKE_ENTRIES)
+  const all = tidyMessage(text)
+  if (draft.length > 0 && parseIso(opts.today) !== null && actionOf(all) === null) {
+    const answer = readFollowUp(all, opts.roomNames, draft.some((e) => e.kind !== 'expense' && !e.room))
+    if (answer) {
+      const merged = applyFollowUp(draft, answer)
+      return result(merged.entries, merged.unclear)
+    }
+  }
+  const read = readMessage(all, opts.today, opts.roomNames)
+  if (draft.length === 0) return result(read.entries, read.unclear)
+  if (read.entries.length === 0) {
+    // nothing new: the draft stays, and the answer says why
+    const why = read.unclear[0] === NOT_RECOGNISED ? `Yang ini belum bisa saya baca tanpa AI, isi atau ubah di formulirnya. ${OFF_TOPIC_REPLY}` : read.unclear[0]
+    return result(draft, read.unclear, why)
+  }
+  const entries = [...draft]
+  const unclear = [...read.unclear]
+  for (const entry of read.entries) {
+    const at = entries.findIndex((e) => sameEvent(e, entry))
+    if (at >= 0) entries[at] = entry
+    else if (entries.length < MAX_INTAKE_ENTRIES) entries.push(entry)
+    else unclear.push(`Hanya ${MAX_INTAKE_ENTRIES} kejadian yang bisa ditampung. Simpan dulu yang sudah ada.`)
+  }
   return result(entries, unclear)
+}
+
+// ---------- the chat answer ----------
+
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
+const shortDay = (iso: string) => `${Number(iso.slice(8, 10))} ${SHORT_MONTHS[Number(iso.slice(5, 7)) - 1]}`
+const rupiah = (n: number) => `Rp ${String(n).replace(/\B(?=(\d{3})+$)/g, '.')}`
+const PERIOD_UNIT = { daily: 'malam', weekly: 'minggu', monthly: 'bulan' } as const
+const METHOD_WORD = { cash: 'tunai', transfer: 'transfer' } as const
+
+/** 'check-in kamar A3, Imran, masuk 28 Des, ...': one entry in a few words */
+export function entrySummary(e: IntakeEntry): string {
+  const parts: (string | false | null)[] =
+    e.kind === 'checkin'
+      ? [
+          `check-in${e.room ? ` kamar ${e.room}` : ''}`,
+          e.tenant_name,
+          e.start_date && `masuk ${shortDay(e.start_date)}`,
+          e.period_type && e.quantity !== null && `${e.quantity} ${PERIOD_UNIT[e.period_type]}`,
+          e.rent_total !== null && `sewa ${rupiah(e.rent_total)}`,
+          ...e.extras.map((x) => `${x.name} ${rupiah(x.amount)}`),
+          e.deposit !== null && (e.deposit === 0 ? 'tanpa deposit' : `deposit ${rupiah(e.deposit)}`),
+          e.method && METHOD_WORD[e.method],
+        ]
+      : e.kind === 'checkout'
+        ? [
+            `check-out${e.room ? ` kamar ${e.room}` : ''}`,
+            e.tenant_name,
+            e.date && shortDay(e.date),
+            e.deposit_returned !== null && (e.deposit_returned ? 'deposit dikembalikan' : 'deposit belum dikembalikan'),
+          ]
+        : [
+            `pengeluaran${e.amount !== null ? ` ${rupiah(e.amount)}` : ''}`,
+            e.description,
+            e.date && shortDay(e.date),
+            e.method && METHOD_WORD[e.method],
+          ]
+  return parts.filter(Boolean).join(', ')
+}
+
+/** a check-in that says something about money is one that will record a payment */
+export const hasPayment = (e: IntakeEntry) => e.kind === 'checkin' && ((e.rent_total ?? 0) > 0 || (e.deposit ?? 0) > 0 || e.method !== null)
+
+/** one question about the most important thing still missing: room, then dates, then the sum, then the payment method */
+function question(entries: IntakeEntry[]): string {
+  const of = (e: IntakeEntry) => (entries.length === 1 ? '' : e.kind === 'expense' ? ' untuk pengeluaran' : e.room ? ` untuk kamar ${e.room}` : '')
+  const asks: ((e: IntakeEntry) => string | false)[] = [
+    (e) => e.kind !== 'expense' && !e.room && `Kamar berapa${e.kind === 'checkin' ? ' yang check-in' : ' yang check-out'}?`,
+    (e) => e.kind === 'checkin' && !e.start_date && `Tanggal berapa masuknya${of(e)}?`,
+    (e) => e.kind === 'checkin' && (!e.period_type || e.quantity === null) && `Menginap berapa lama${of(e)}?`,
+    (e) => e.kind === 'checkout' && !e.date && `Tanggal berapa keluarnya${of(e)}?`,
+    (e) => e.kind === 'expense' && !e.date && `Tanggal berapa pengeluarannya?`,
+    (e) => e.kind === 'checkin' && e.rent_total === null && `Berapa harga sewanya${of(e)}?`,
+    (e) => e.kind === 'expense' && e.amount === null && `Berapa jumlah uangnya${of(e)}?`,
+    // only a payment keeps the method (the expense form has no field for it)
+    (e) => e.kind === 'checkin' && !e.method && `Bayarnya${of(e)} tunai atau transfer?`,
+  ]
+  for (const ask of asks) {
+    for (const entry of entries) {
+      const text = ask(entry)
+      if (text) return text
+    }
+  }
+  return ''
+}
+
+/** The chat answer for a reading: what was read, one question about what is missing, and the proof photo of a payment. */
+export function composeReply(result: Pick<IntakeResult, 'entries' | 'unclear'>): string {
+  const { entries, unclear } = result
+  if (entries.length === 0) return unclear.length > 0 && unclear[0] !== NOT_RECOGNISED ? unclear[0].slice(0, MAX_REPLY_CHARS) : OFF_TOPIC_REPLY
+  const ask = [
+    question(entries),
+    entries.some(hasPayment) ? 'Kirim juga foto bukti bayar: bukti transfer, atau foto uang dengan kertas bertulis CASH, nomor kamar, dan jumlahnya.' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const tail = ask || 'Periksa isiannya, lalu simpan.'
+  const read = `Terbaca: ${entries.map(entrySummary).join('; ')}.`
+  // the question matters more than the recap: cut the recap when both do not fit
+  const room = MAX_REPLY_CHARS - tail.length - 1
+  return `${read.length > room ? `${read.slice(0, room - 1)}…` : read}\n${tail}`
 }
 
 // ---------- a server reply ----------
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
+
+/** a chat answer keeps its line breaks */
+function cleanReply(v: unknown): string {
+  if (typeof v !== 'string') return ''
+  return v
+    .replace(/[^\S\n]+/g, ' ')
+    .replace(/ ?\n[\n ]*/g, '\n')
+    .trim()
+    .slice(0, MAX_REPLY_CHARS)
+    .trim()
+}
 
 function cleanText(v: unknown, max: number): string | null {
   if (typeof v !== 'string') return null
@@ -660,5 +921,6 @@ export function normalizeIntakeResult(raw: unknown, opts: { roomNames: string[] 
     // the app's own lines first: they survive the cap
     unclear: [...new Set([...added, ...unclear])].slice(0, MAX_UNCLEAR),
     notes: cleanText(source.notes, MAX_NOTES_CHARS) ?? '',
+    reply: cleanReply(source.reply),
   }
 }

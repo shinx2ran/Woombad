@@ -17,6 +17,7 @@ vi.mock('./KtpScanCard', () => ({ KtpScanCard: () => <p>kartu scan</p> }))
 vi.mock('./ScanCreditCard', () => ({ ScanCreditCard: () => <p>kartu kredit</p> }))
 vi.mock('./AuditCard', () => ({ AuditCard: () => <p>kartu riwayat</p> }))
 vi.mock('./OutboxCard', () => ({ OutboxCard: () => <p>kartu belum terkirim</p> }))
+vi.mock('./RiwayatCatatCard', () => ({ RiwayatCatatCard: () => <p>kartu catat</p> }))
 vi.mock('./AboutCard', () => ({ AboutCard: () => <p>kartu akun</p> }))
 
 import { SettingsPage } from './SettingsPage'

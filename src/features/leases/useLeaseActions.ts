@@ -54,6 +54,7 @@ import { validatePaymentEdit, type PaymentEditContext, type PaymentEditPatch } f
 import { REDATE_INACTIVE_MESSAGE, REDATE_STAFF_MESSAGE, planLeaseRedate, redateDataChanged, redateNoteLine, type LeaseRedatePlan } from './redate'
 import { CHARGE_SHAPE_MESSAGE, StaleWriteError } from '../../lib/repo/types'
 import { runAsOfflineAction, runOnlineOnly } from '../../lib/offline/actionGroup'
+import { proofColumn, withProof, type Proof } from '../proof/proofUpload'
 import { onlineOnly, requireOnline } from '../../lib/offline/requireOnline'
 
 export type { PartialDecision } from './leaseUtils'
@@ -153,6 +154,8 @@ export interface RentPaymentInput {
   settleWithDiscount?: boolean
   /** amount > outstanding: record the excess as a kind='other' income (SPEC 2b.7) */
   excessAsOther?: boolean
+  /** SPEC 7.36: the proof photo of this payment (actions.withProof); its excess row shares it */
+  proof?: Proof
 }
 
 export interface RentPaymentResult {
@@ -176,6 +179,8 @@ export interface CheckoutInput {
   settlement: DepositSettlement
   /** decision per partially-paid invoice whose period starts on or after the checkout date (see futureInvoicesAtCheckout) */
   partialDecisions: Record<string, PartialDecision>
+  /** SPEC 7.36: the proof photo of the payments taken from the deposit */
+  proof?: Proof
 }
 
 export interface CancelInput {
@@ -186,10 +191,11 @@ export interface CancelInput {
   partialDecisions: Record<string, PartialDecision>
   settlement: DepositSettlement
   dateISO: string
+  proof?: Proof
 }
 
 export function useLeaseActions() {
-  const { repo, role } = useOrg()
+  const { repo, role, inputOnly } = useOrg()
   const invalidate = useInvalidate()
 
   return useMemo(() => {
@@ -445,6 +451,9 @@ export function useLeaseActions() {
           }
         }
 
+        // the photo goes first: when it cannot be uploaded, nothing is written
+        const proofPath = input.proof ? await input.proof.path() : null
+
         let rentAmount = input.amount
         let excess = 0
         if (settling) {
@@ -469,6 +478,7 @@ export function useLeaseActions() {
           method: input.method,
           kind: 'rent',
           notes: input.notes,
+          ...proofColumn(proofPath),
         })
         // From here on the money is recorded: nothing below may make the dialog say it failed (a second tap would pay again).
         let excessError: unknown = null
@@ -483,6 +493,7 @@ export function useLeaseActions() {
               method: input.method,
               kind: 'other',
               notes: `Kelebihan pembayaran ${invoice.invoice_number}${input.notes ? ` – ${input.notes}` : ''}`,
+              ...proofColumn(proofPath),
             })
           } catch (err) {
             excessError = err
@@ -514,13 +525,14 @@ export function useLeaseActions() {
      * after "potong jaminan" is not a new agreement. The lease is written first, so that a failure there records no
      * money and a second try cannot record the deposit twice.
      */
-    function recordDeposit(lease: Lease, amount: number, method: PaymentMethod, paidAt: string, notes: string | null, agreedAfter?: number): Promise<Payment> {
-      return runAsOfflineAction('Uang jaminan', () => recordDepositSteps(lease, amount, method, paidAt, notes, agreedAfter))
+    function recordDeposit(lease: Lease, amount: number, method: PaymentMethod, paidAt: string, notes: string | null, agreedAfter?: number, proof?: Proof): Promise<Payment> {
+      return runAsOfflineAction('Uang jaminan', () => recordDepositSteps(lease, amount, method, paidAt, notes, agreedAfter, proof))
     }
 
-    async function recordDepositSteps(lease: Lease, amount: number, method: PaymentMethod, paidAt: string, notes: string | null, agreedAfter?: number): Promise<Payment> {
+    async function recordDepositSteps(lease: Lease, amount: number, method: PaymentMethod, paidAt: string, notes: string | null, agreedAfter?: number, proof?: Proof): Promise<Payment> {
       if (!Number.isInteger(amount) || amount <= 0) throw new Error('Jumlah harus lebih dari 0.')
       try {
+        const proofPath = proof ? await proof.path() : null
         if (canEditLeaseTerms && agreedAfter !== undefined && Number.isInteger(agreedAfter) && agreedAfter > 0) {
           // the stored lease, not the one on screen: another device may have agreed a deposit since
           const stored = await repo.get('leases', lease.id)
@@ -535,6 +547,7 @@ export function useLeaseActions() {
           method,
           kind: 'deposit',
           notes,
+          ...proofColumn(proofPath),
         })
       } finally {
         await invalidate('payments', 'leases')
@@ -565,11 +578,11 @@ export function useLeaseActions() {
      * the amount. Then the charge invoice, its payment (dated today) and the invoice status, in that order. Once the
      * invoice is saved any failure is a ChargeSavedError, so the dialog never saves the same charge twice.
      */
-    function addCharge(lease: Lease, input: ChargeInput, orgInvoices: Invoice[], payWith: ChargePayWith): Promise<ChargeResult> {
-      return runAsOfflineAction('Biaya tambahan', () => addChargeSteps(lease, input, orgInvoices, payWith))
+    function addCharge(lease: Lease, input: ChargeInput, orgInvoices: Invoice[], payWith: ChargePayWith, proof?: Proof): Promise<ChargeResult> {
+      return runAsOfflineAction('Biaya tambahan', () => addChargeSteps(lease, input, orgInvoices, payWith, proof))
     }
 
-    async function addChargeSteps(lease: Lease, input: ChargeInput, orgInvoices: Invoice[], payWith: ChargePayWith): Promise<ChargeResult> {
+    async function addChargeSteps(lease: Lease, input: ChargeInput, orgInvoices: Invoice[], payWith: ChargePayWith, proof?: Proof): Promise<ChargeResult> {
       try {
         const fresh = await repo.get('leases', lease.id)
         if (!fresh) throw new Error('Sewa tidak ditemukan.')
@@ -582,6 +595,8 @@ export function useLeaseActions() {
         }
         const errors = validateCharge({ ...input, leaseStart: fresh.start_date, depositHeld, payWith })
         if (hasChargeErrors(errors)) throw new Error(errors.description ?? errors.amount ?? errors.date ?? errors.payWith)
+
+        const proofPath = payWith && proof ? await proof.path() : null
 
         const invoice = await insertCharge(fresh, input, orgInvoices)
         if (!payWith) return { invoice, payment: null }
@@ -596,6 +611,7 @@ export function useLeaseActions() {
             method: payWith,
             kind: 'rent',
             notes: CHARGE_PAYMENT_NOTE,
+            ...proofColumn(proofPath),
           })
         } catch (err) {
           throw new ChargeSavedError(`Biaya tersimpan, tetapi pembayarannya gagal: ${errorDetail(err)}. Bayar dari daftar tagihan.`, invoice)
@@ -683,6 +699,21 @@ export function useLeaseActions() {
       await invalidate('payments', 'invoices')
     }
 
+    /**
+     * SPEC 7.36 "Tandai sudah dicek" (owner/admin, needs the server): the photo was looked at, so every payment that
+     * shares it is 'match'.
+     */
+    async function markProofChecked(payment: Payment, payments: Payment[]): Promise<void> {
+      if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat menandai bukti bayar sudah dicek.')
+      if (!payment.proof_path) return
+      const sharing = payments.filter((p) => p.proof_path === payment.proof_path && p.id !== payment.id && p.proof_status !== 'match')
+      try {
+        for (const p of [payment, ...sharing]) await repo.update('payments', p.id, { proof_status: 'match', proof_checked_at: new Date().toISOString() })
+      } finally {
+        await invalidate('payments')
+      }
+    }
+
     async function deletePayment(payment: Payment): Promise<void> {
       if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat menghapus pembayaran.')
       await removeRow('payments', payment.id)
@@ -691,7 +722,7 @@ export function useLeaseActions() {
     }
 
     /** `allocations` = settlement.rent spread over open invoices (allocateAcrossInvoices), computed before any write. */
-    async function settleDeposit(lease: Lease, s: DepositSettlement, dateISO: string, allocations: Allocation[]): Promise<void> {
+    async function settleDeposit(lease: Lease, s: DepositSettlement, dateISO: string, allocations: Allocation[], proofPath: string | null): Promise<void> {
       if (s.refund > 0) {
         await repo.insert('expenses', {
           property_id: lease.property_id,
@@ -714,6 +745,7 @@ export function useLeaseActions() {
           method: 'deposit',
           kind: 'rent',
           notes: 'Potong jaminan untuk sewa',
+          ...proofColumn(proofPath),
         })
         await syncInvoiceStatus(a.invoice.id)
       }
@@ -727,6 +759,7 @@ export function useLeaseActions() {
           method: 'deposit',
           kind: 'other',
           notes: `Potongan jaminan: ${s.damageNotes.trim()}`,
+          ...proofColumn(proofPath),
         })
       }
     }
@@ -798,9 +831,10 @@ export function useLeaseActions() {
       const touched = [...future.toVoid, ...future.partial, ...allocations.map((a) => a.invoice), ...refundNoted(lease, invoices, payments)]
       try {
         const fresh = await freshLeaseInvoices(lease, invoices, payments, touched)
+        const proofPath = input.proof && (allocations.length > 0 || settlement.damage > 0) ? await input.proof.path() : null
         await closeInvoices(closingInvoiceWrites(future.toVoid, future.partial, fresh, payments, partialDecisions, 'checkout'))
         await recordRentRefunds(lease, refunded, invoices, payments, checkoutDate, 'checkout')
-        await settleDeposit(lease, settlement, checkoutDate, allocations)
+        await settleDeposit(lease, settlement, checkoutDate, allocations, proofPath)
         await repo.update('leases', lease.id, {
           status: 'ended',
           checkout_date: checkoutDate,
@@ -830,9 +864,10 @@ export function useLeaseActions() {
       const touched = [...unpaid, ...partial, ...refundNoted(lease, invoices, payments)]
       try {
         const fresh = await freshLeaseInvoices(lease, invoices, payments, touched)
+        const proofPath = input.proof && (allocations.length > 0 || settlement.damage > 0) ? await input.proof.path() : null
         await closeInvoices(closingInvoiceWrites(unpaid, partial, fresh, payments, partialDecisions, 'sewa dibatalkan'))
         await recordRentRefunds(lease, refunded, invoices, payments, dateISO, 'sewa dibatalkan')
-        await settleDeposit(lease, settlement, dateISO, allocations)
+        await settleDeposit(lease, settlement, dateISO, allocations, proofPath)
         // the cancel date is a check-out day: end_date = the night before, never below start_date (DB check constraint)
         await repo.update('leases', lease.id, { status: 'cancelled', end_date: cancelledLeaseEndDate(lease, dateISO) })
       } finally {
@@ -1005,6 +1040,11 @@ export function useLeaseActions() {
       deleteInvoice: gated(deleteInvoice),
       updatePayment: gated(updatePayment),
       deletePayment: gated(deletePayment),
+      markProofChecked: gated(markProofChecked),
+      /** SPEC 7.36: a "Hanya input" member records no payment without a proof photo */
+      proofRequired: inputOnly === true,
+      /** one tap that records payments with `photo` (see proofUpload.withProof) */
+      withProof: <T>(label: string, photo: File | null, save: (proof?: Proof) => Promise<T>) => withProof(repo, label, photo, save, () => invalidate('payments')),
       checkout: gated(checkout),
       cancelLease: gated(cancelLease),
       moveRoom: gated(moveRoom),
@@ -1015,7 +1055,7 @@ export function useLeaseActions() {
       setPlannedCheckout: gated(setPlannedCheckout),
       redateLease: gated(redateLease),
     }
-  }, [repo, role, invalidate])
+  }, [repo, role, inputOnly, invalidate])
 }
 
 export type LeaseActions = ReturnType<typeof useLeaseActions>

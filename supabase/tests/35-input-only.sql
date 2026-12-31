@@ -59,7 +59,7 @@ begin
       where a.attrelid = 'public.organization_members'::regclass and a.attname = 'input_only'));
   perform zz.eq('structure', 'every member starts without the flag', '0',
     (select count(*)::text from public.organization_members where input_only));
-  perform zz.eq('structure', 'the restrictive policies', 'expenses:SELECT,history_income:SELECT,lease_addons:DELETE,organizations:UPDATE,rooms:UPDATE,tenants:DELETE',
+  perform zz.eq('structure', 'the restrictive policies', 'expenses:SELECT,history_income:SELECT,lease_addons:DELETE,organizations:UPDATE,payments:INSERT,rooms:UPDATE,tenants:DELETE',
     (select string_agg(tablename || ':' || cmd, ',' order by tablename) from pg_policies where schemaname = 'public' and permissive = 'RESTRICTIVE'));
   perform zz.chk('structure', 'the check refuses the flag on an admin, even for the operator', '^err:23514',
     zz.su(format('update public.organization_members set input_only = true where user_id = %L returning 1', zz.id('admin'))));
@@ -145,8 +145,9 @@ begin
     'insert into public.tenants (org_id, full_name) values (%L, ''Tamu Baru'') returning full_name', org)));
   perform zz.eq('input-only', 'edits a tenant', 'ok:1', zz.att(b, format('update public.tenants set phone = ''0800'' where id = %L', zz.id('tenant'))));
   perform zz.eq('input-only', 'adds a lease add-on', 'ok:1', zz.att(b, format('insert into public.lease_addons (org_id, lease_id, name, amount) values (%L, %L, ''x'', 1)', org, zz.id('lease'))));
+  -- with a proof photo (SPEC 7.36 stage 2; without one it is refused, see 36-catat-bukti)
   perform zz.eq('input-only', 'records a payment', 'ok:1', zz.att(b, format(
-    'insert into public.payments (org_id, property_id, lease_id, amount, paid_at, kind) values (%L, %L, %L, 1000, current_date, ''deposit'') returning id', org, zz.id('prop'), zz.id('lease'))));
+    'insert into public.payments (org_id, property_id, lease_id, amount, paid_at, kind, proof_path) values (%L, %L, %L, 1000, current_date, ''deposit'', %L) returning id', org, zz.id('prop'), zz.id('lease'), org || '/bukti/a.jpg')));
   perform zz.eq('input-only', 'checks a tenant out', 'ok:1', zz.att(b, format(
     'update public.leases set status = ''ended'', checkout_date = current_date, end_date = current_date - 1 where id = %L', zz.id('lease'))));
   perform zz.eq('input-only', 'reads the leases', 'val:1', zz.val(b, 'select count(*) from public.leases'));

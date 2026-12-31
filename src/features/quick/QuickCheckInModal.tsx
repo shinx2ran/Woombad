@@ -38,6 +38,8 @@ import {
 import { useBoardData } from './useBoardData'
 import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { photoFailureDetail } from '../../lib/offline/requireOnline'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE, withProof, type Proof } from '../proof/proofUpload'
 
 const CASH_METHODS = PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))
 const NEW_TENANT = 'baru'
@@ -69,6 +71,23 @@ export interface QuickCheckInInitial {
   note?: string
 }
 
+/** What a check-in that stayed on the calling page saved (Catat, SPEC 7.36). */
+export interface QuickCheckInSaved {
+  roomName: string
+  tenantName: string
+  startDate: string
+  /** last night (SPEC 7.3) */
+  endDate: string
+  paidAmount: number
+  method: PaymentMethod
+  /** null without a deposit */
+  deposit: { amount: number; paidNow: boolean } | null
+  /** payments.proof_path, null when no photo was saved with a payment */
+  proofPath: string | null
+  /** set when the stay exists but a later step failed: the person is taken to the lease */
+  problem: string | null
+}
+
 /**
  * Check-in cepat for an empty room (SPEC 7.4): name, how long (nights / weeks / months, or a year = 12 months with
  * optional bonus months) and the total; paid in full, a DP or nothing yet; an optional uang jaminan for any
@@ -79,12 +98,25 @@ export interface QuickCheckInInitial {
  * tenant only gets the columns still empty on his record. "Scan ulang" adds to the
  * earlier scan; "Hapus hasil scan" drops it. Saved through the Rencana booking path (bookStay: a fresh room check, then
  * the same rows as the Sewa baru wizard). Add-ons use the full form. `initial` only pre-fills the fields (Catat,
- * SPEC 7.36): everything stays editable and is checked the same way on save.
+ * SPEC 7.36): everything stays editable and is checked the same way on save. `initialPhoto` puts a proof photo already
+ * picked in the chat into its field. With `onSaved` the page stays after a save (no jump to the lease).
  */
-export function QuickCheckInModal({ room, onClose, initial }: { room: Room; onClose: () => void; initial?: QuickCheckInInitial }) {
+export function QuickCheckInModal({
+  room,
+  onClose,
+  initial,
+  initialPhoto,
+  onSaved,
+}: {
+  room: Room
+  onClose: () => void
+  initial?: QuickCheckInInitial
+  initialPhoto?: File | null
+  onSaved?: (saved: QuickCheckInSaved) => void
+}) {
   const data = useBoardData()
   const actions = useRencanaActions()
-  const { repo, isLocalMode } = useOrg()
+  const { repo, isLocalMode, inputOnly } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
   const navigate = useNavigate()
@@ -118,6 +150,8 @@ export function QuickCheckInModal({ room, onClose, initial }: { room: Room; onCl
   const [depositAmount, setDepositAmount] = useState(initial?.deposit ?? 0)
   const [depositNow, setDepositNow] = useState(true)
   const [method, setMethod] = useState<PaymentMethod>(initial?.method ?? 'cash')
+  /** SPEC 7.36: one proof photo for what is paid now (rent and deposit) */
+  const [photo, setPhoto] = useState<File | null>(initialPhoto ?? null)
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -254,6 +288,8 @@ export function QuickCheckInModal({ room, onClose, initial }: { room: Room; onCl
   const nightsBeforeBooking = booking && startDate ? daysBetween(startDate, booking.start_date.slice(0, 10)) : null
   const plan = planStayBooking(startDate, periodType, quantity, total, input.bonusQuantity)
   const hasErrors = Object.keys(errors).length > 0 || idError !== null
+  /** a payment row is written with this check-in */
+  const collects = paidAmount > 0 || (deposit?.paidNow ?? false)
   // SPEC 7.14: the price per night / week / month the total works out to, against the room's rate
   const priceCheck = usePriceConfirm(plan?.pricePerPeriod ?? 0, rate, unit)
 
@@ -280,15 +316,22 @@ export function QuickCheckInModal({ room, onClose, initial }: { room: Room; onCl
       priceCheck.focus()
       return
     }
+    if (collects && inputOnly && !photo) return
     setSaving(true)
+    let proofPath: string | null = null
+    const report = (tenantName: string, start: string, end: string, problem: string | null) =>
+      onSaved?.({ roomName: room.name, tenantName, startDate: start, endDate: end, paidAmount, method, deposit, proofPath, problem })
     try {
-      const { lease, invoice, createdTenant } = await actions.bookStay({ ...input, orgInvoices: data.invoices, today })
+      const book = (proof?: Proof) =>
+        actions.bookStay({ ...input, orgInvoices: data.invoices, today, ...(proof ? { proof: { path: async () => (proofPath = await proof.path()) } } : {}) })
+      const { lease, invoice, createdTenant } = await (collects && photo ? withProof(repo, `Check-in ${room.name}`, photo, book, () => invalidate('payments')) : book())
       await saveScanExtras(createdTenant)
       const noPhone = !existing && !phone.trim() ? ' HP penyewa belum diisi: lengkapi di halaman penyewa.' : ''
       const paid = paidAmount <= 0 ? ' belum dibayar' : paidAmount >= invoice.total_amount ? ' lunas' : ` DP ${formatRupiah(paidAmount)}`
       toast.success(`Check-in kamar ${room.name} tersimpan. Tagihan ${invoice.invoice_number}${paid}.${noPhone}`)
+      report(createdTenant?.full_name ?? existing?.full_name ?? name.trim(), lease.start_date, lease.end_date, null)
       onClose()
-      navigate(`/sewa/${lease.id}`)
+      if (!onSaved) navigate(`/sewa/${lease.id}`)
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan check-in.'
       const friendly = /violates foreign key constraint/i.test(msg) ? 'Data yang dirujuk tidak ditemukan. Muat ulang lalu coba lagi.' : msg
@@ -296,6 +339,7 @@ export function QuickCheckInModal({ room, onClose, initial }: { room: Room; onCl
         toast.error(`Sewa tersimpan, tetapi langkah berikutnya gagal: ${friendly} Periksa tagihan & pembayaran di halaman sewa.`)
         // the stay exists: the scan's data and photo go with its tenant all the same
         await saveScanExtras(err.createdTenant)
+        report(err.createdTenant?.full_name ?? existing?.full_name ?? name.trim(), err.lease.start_date, err.lease.end_date, friendly)
         onClose()
         navigate(`/sewa/${err.lease.id}`)
       } else if (err instanceof QuickCheckInError && err.createdTenant) {
@@ -508,7 +552,8 @@ export function QuickCheckInModal({ room, onClose, initial }: { room: Room; onCl
               Deposit sudah diterima
             </label>
           )}
-          {(paidAmount > 0 || (deposit?.paidNow ?? false)) && <Select label="Metode" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />}
+          {collects && <Select label="Metode" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />}
+          {collects && <ProofPhotoField value={photo} onChange={setPhoto} required={inputOnly} error={touched && inputOnly ? PROOF_REQUIRED_MESSAGE : undefined} />}
           {plan && (
             <div className="space-y-0.5 rounded-lg bg-slate-50 p-3 text-sm text-slate-700" data-testid="quick-checkin-summary">
               <p>

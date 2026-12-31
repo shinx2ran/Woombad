@@ -1,93 +1,106 @@
 /**
- * Catat (SPEC 7.36): paste what the housekeeper wrote in WhatsApp, have it read, then confirm each event in the form it
- * belongs to. This page saves nothing itself: Check-in cepat and the expense form do, when the person taps Simpan.
+ * Catat (SPEC 7.36): a chat in which the housekeeper writes or pastes what happened. The assistant answers with what it
+ * read and asks for what is missing; under the answer each event has a card that opens the form it belongs to. Nothing
+ * of the kos is saved without the form's Simpan button; the chat itself keeps its messages for 60 days.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
-import { ClipboardPaste, DoorOpen, Wallet } from 'lucide-react'
+import { BedDouble, DoorOpen, Wallet } from 'lucide-react'
 import { useDirtyWhile } from '../../app/dirtyState'
-import { Button, Card, ErrorState, LoadingState, Modal, PageHeader, Textarea, useToast } from '../../components/ui'
-import { MAX_INTAKE_TEXT_CHARS, type IntakeResult } from '../../domain/intake'
-import { useAuth } from '../../hooks/useAuth'
+import { Button, ErrorState, LoadingState, Modal, PageHeader, useToast } from '../../components/ui'
+import { composeReply, MAX_INTAKE_TEXT_CHARS, type IntakeEntry } from '../../domain/intake'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
 import { todayISO } from '../../lib/format'
-import type { Room } from '../../types/db'
+import type { IntakeMessage, Room } from '../../types/db'
 import { ExpenseFormModal } from '../expenses/ExpenseFormModal'
 import type { ExpenseDraft } from '../expenses/expenseUtils'
 import { roomDisplayState, sortRoomsNatural } from '../properties/roomUtils'
-import { QuickCheckInModal, type QuickCheckInInitial } from '../quick/QuickCheckInModal'
+import { prepareProofPhoto } from '../proof/proofUpload'
+import { QuickCheckInModal, type QuickCheckInInitial, type QuickCheckInSaved } from '../quick/QuickCheckInModal'
 import { useBoardData } from '../quick/useBoardData'
+import { ChatComposer } from './ChatComposer'
+import { ChatMessages } from './ChatMessages'
+import {
+  currentDraft,
+  dismissedText,
+  historyForParser,
+  KTP_PHOTO_REPLY,
+  KTP_PHOTO_TEXT,
+  PROOF_FIRST_HINT,
+  PROOF_PHOTO_TEXT,
+  PROOF_RECEIVED_REPLY,
+  proofMissing,
+  proofReplies,
+  savedCheckInText,
+  savedExpenseText,
+  withoutEntry,
+} from './chatModel'
+import { getChatState } from './chatStore'
 import { CheckInCard, CheckOutCard, ExpenseCard, type RoomPick } from './IntakeCards'
 import { activeLeaseInRoom, checkInInitial, expenseInitial, roomsNamed, roomStatusText, roomTakenText, sharedText } from './intakeModel'
-import { parseIntake, ParseIntakeError } from './parseIntake'
+import { parseIntake, ParseIntakeError, UNREACHABLE_NOTE } from './parseIntake'
+import { useChat } from './useChat'
 
 type Sheet =
-  | { kind: 'checkin'; key: number; room: Room; initial?: QuickCheckInInitial }
-  | { kind: 'expense'; key: number; draft: ExpenseDraft; entry: number | null }
+  | { kind: 'checkin'; key: number; room: Room; initial?: QuickCheckInInitial; entry: IntakeEntry | null }
+  | { kind: 'expense'; key: number; draft: ExpenseDraft; entry: IntakeEntry | null }
   | { kind: 'pickRoom' }
+  | { kind: 'rooms' }
 
-/** What the page showed, kept in memory only so it is still there after "Lanjut check-in" opened the lease. */
-interface Kept {
-  owner: string
-  text: string
-  result: IntakeResult | null
-  /** entries (by position) whose expense was saved */
-  saved: number[]
-  /** room picked by hand, per entry */
-  picked: Record<number, string>
-}
-let kept: Kept | null = null
+const isOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false
 
 export function IntakePage() {
-  const { session } = useAuth()
-  const { org, properties, propertyFilterIds } = useOrg()
+  const { org, properties, propertyFilterIds, inputOnly } = useOrg()
   const data = useBoardData()
   const toast = useToast()
   const invalidate = useInvalidate()
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const today = todayISO()
-
-  const owner = `${session?.user.id ?? ''}:${org.id}`
-  const [start] = useState(() => (kept?.owner === owner ? kept : null))
-  const [text, setText] = useState(start?.text ?? '')
-  const [result, setResult] = useState<IntakeResult | null>(start?.result ?? null)
-  const [saved, setSaved] = useState<number[]>(start?.saved ?? [])
-  const [picked, setPicked] = useState<Record<number, string>>(start?.picked ?? {})
-  const [reading, setReading] = useState(false)
+  const { messages, state, post, update, owner, loading, loaded } = useChat()
   const [sheet, setSheet] = useState<Sheet | null>(null)
   const sheetKey = useRef(0)
-  const reader = useRef<AbortController | null>(null)
+  const draft = useMemo(() => currentDraft(messages), [messages])
 
-  useEffect(() => {
-    kept = { owner, text, result, saved, picked }
-  }, [owner, text, result, saved, picked])
-  useEffect(() => () => reader.current?.abort(), [])
-  // a pasted or shared message would be lost by an automatic app update
-  useDirtyWhile(text.trim() !== '')
-
-  const clearResult = () => {
-    reader.current?.abort()
-    setReading(false)
-    setResult(null)
-    setSaved([])
-    setPicked({})
-  }
+  // a pasted or shared message, or a picked photo, would be lost by an automatic app update
+  useDirtyWhile(state.text.trim() !== '' || state.proof !== null)
 
   // a shared message (share_target) or a link: fill the box once, then take it out of the address
   useEffect(() => {
     const shared = sharedText(searchParams)
     if (shared === null) return
-    if (shared) {
-      clearResult()
-      setText(shared)
-    }
+    if (shared) update(() => ({ text: shared }))
     const next = new URLSearchParams(searchParams)
     for (const key of ['title', 'text', 'url']) next.delete(key)
     setSearchParams(next, { replace: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
+
+  // the newest message stays in view
+  useEffect(() => {
+    const page = document.scrollingElement
+    if (page) page.scrollTop = page.scrollHeight
+  }, [messages.length, state.reading])
+
+  // the verdict on a saved payment's proof photo, once the payment row carries one (check-proof, SPEC 7.36)
+  useEffect(() => {
+    if (!loaded) return
+    for (const reply of proofReplies(messages, data.payments)) {
+      if (getChatState(owner).reported.has(reply.proofFor)) continue
+      update((s) => ({ reported: new Set(s.reported).add(reply.proofFor) }))
+      post('assistant', reply.content, { proofFor: reply.proofFor })
+    }
+  }, [loaded, messages, data.payments, owner, post, update])
+
+  // back from a lease opened for a check-out: once it has ended, that entry is done
+  useEffect(() => {
+    const opened = getChatState(owner).checkout
+    if (!opened || !loaded || data.leases.find((l) => l.id === opened.leaseId)?.status !== 'ended') return
+    update(() => ({ checkout: null }))
+    const entry = draft?.entries.find((e) => e.kind === 'checkout' && e.room === opened.room)
+    if (draft && entry) post('assistant', `Tersimpan: check-out kamar ${opened.room ?? ''}.`, { entries: withoutEntry(draft.entries, entry) })
+  }, [loaded, data.leases, draft, owner, post, update])
 
   const propertyName = useMemo(() => new Map(properties.map((p) => [p.id, p.name])), [properties])
   const rooms = useMemo(() => {
@@ -98,43 +111,54 @@ export function IntakePage() {
   const manyKos = propertyFilterIds.length > 1
   const roomLabel = (room: Room) => (manyKos ? `${room.name} · ${propertyName.get(room.property_id) ?? ''}` : room.name)
   const stateOf = (room: Room) => roomDisplayState(room, data.leases, data.tenantById, data.invoices, data.payments, today)
+  const notReady = data.isPending || Boolean(data.error) || loading
 
-  const canPaste = typeof navigator !== 'undefined' && typeof navigator.clipboard?.readText === 'function'
-  const paste = async () => {
+  const send = async () => {
+    const message = state.text.trim()
+    if (!message) return toast.error('Tulis atau tempel pesannya dulu.')
+    if (message.length > MAX_INTAKE_TEXT_CHARS) return toast.error('Pesan terlalu panjang. Kirim sebagian saja.')
+    if (getChatState(owner).reading) return
+    const history = historyForParser(messages)
+    const unsaved = draft?.entries ?? []
+    post('user', message)
+    update(() => ({ text: '', reading: true }))
     try {
-      const clip = await navigator.clipboard.readText()
-      if (!clip.trim()) return toast.error('Papan klip kosong. Salin dulu pesannya di WhatsApp.')
-      clearResult()
-      setText(clip)
-    } catch {
-      toast.error('Papan klip tidak dapat dibaca. Tahan di kotak lalu pilih Tempel.')
-    }
-  }
-
-  const read = async () => {
-    const message = text.trim()
-    if (!message) return toast.error('Tempel pesannya dulu.')
-    if (message.length > MAX_INTAKE_TEXT_CHARS) return toast.error('Pesan terlalu panjang. Tempel sebagian saja.')
-    clearResult()
-    const controller = new AbortController()
-    reader.current = controller
-    setReading(true)
-    try {
-      const next = await parseIntake({ orgId: org.id, text: message, today: todayISO(), roomNames: rooms.map((r) => r.name), signal: controller.signal })
-      if (controller.signal.aborted) return
-      setResult(next)
+      const result = await parseIntake({ orgId: org.id, text: message, today: todayISO(), roomNames: rooms.map((r) => r.name), history, draft: unsaved })
+      const offline = result.engine === 'rules' && (isOffline() || result.notes === UNREACHABLE_NOTE)
+      post('assistant', result.reply || composeReply(result), {
+        entries: result.entries,
+        unclear: result.unclear,
+        engine: result.engine,
+        // the offline line says it already
+        ...(offline ? { offline } : result.notes ? { notes: result.notes } : {}),
+      })
       // the reading is in the credit log (SPEC 7.17)
-      if (next.engine === 'ai') void invalidate('scan_usage')
+      if (result.engine === 'ai') void invalidate('scan_usage')
     } catch (err) {
-      if (controller.signal.aborted) return
-      toast.error(err instanceof ParseIntakeError ? err.message : 'Pesan tidak dapat dibaca. Coba lagi.')
+      post('assistant', err instanceof ParseIntakeError ? err.message : 'Pesan tidak dapat dibaca. Coba lagi.')
+      update((s) => ({ text: s.text || message }))
     } finally {
-      if (!controller.signal.aborted) setReading(false)
+      update(() => ({ reading: false }))
     }
   }
 
-  const openCheckIn = (room: Room, initial?: QuickCheckInInitial) => setSheet({ kind: 'checkin', key: ++sheetKey.current, room, initial })
-  const openExpense = (draft: ExpenseDraft, entry: number | null) => setSheet({ kind: 'expense', key: ++sheetKey.current, draft, entry })
+  const sendPhoto = async (file: File, kind: 'proof' | 'ktp') => {
+    if (kind === 'proof') {
+      try {
+        // the same preparation as at saving: a photo that cannot be used is refused now
+        await prepareProofPhoto(file)
+      } catch (err) {
+        return toast.error(err instanceof Error ? err.message : 'Foto tidak dapat dipakai. Ambil ulang fotonya.')
+      }
+    }
+    const id = post('user', kind === 'proof' ? PROOF_PHOTO_TEXT : KTP_PHOTO_TEXT)
+    update((s) => ({ photos: new Map(s.photos).set(id, file), ...(kind === 'proof' ? { proof: file } : {}) }))
+    post('assistant', kind === 'proof' ? PROOF_RECEIVED_REPLY : KTP_PHOTO_REPLY)
+  }
+
+  const openCheckIn = (room: Room, initial: QuickCheckInInitial | undefined, entry: IntakeEntry | null) =>
+    setSheet({ kind: 'checkin', key: ++sheetKey.current, room, initial, entry })
+  const openExpense = (expense: ExpenseDraft, entry: IntakeEntry | null) => setSheet({ kind: 'expense', key: ++sheetKey.current, draft: expense, entry })
   const emptyExpense = (): ExpenseDraft => ({
     expense_date: todayISO(),
     property_id: null,
@@ -146,116 +170,153 @@ export function IntakePage() {
     receipt_path: null,
   })
 
-  const roomPick = (index: number, written: string | null): RoomPick => {
+  const checkInSaved = (saved: QuickCheckInSaved, from: IntakeEntry | null) => {
+    // a check-in saved through the quick button settles the unsaved entry of that room too
+    const done = from ?? draft?.entries.find((e) => e.kind === 'checkin' && e.room === saved.roomName) ?? null
+    update(() => ({ picked: {}, ...(saved.proofPath ? { proof: null } : {}) }))
+    post('assistant', savedCheckInText(saved, isOffline()), {
+      ...(draft && done ? { entries: withoutEntry(draft.entries, done) } : {}),
+      ...(saved.proofPath ? { saved: { proofPath: saved.proofPath } } : {}),
+    })
+  }
+  const expenseSaved = (saved: ExpenseDraft, from: IntakeEntry | null) => {
+    update(() => ({ picked: {} }))
+    post('assistant', savedExpenseText(saved, isOffline()), draft && from ? { entries: withoutEntry(draft.entries, from) } : null)
+  }
+  const dismiss = (entry: IntakeEntry) => {
+    if (!draft) return
+    update(() => ({ picked: {} }))
+    post('assistant', dismissedText(entry), { entries: withoutEntry(draft.entries, entry) })
+  }
+
+  const roomPick = (key: string, written: string | null): RoomPick => {
     const named = roomsNamed(rooms, written)
     const choices = named.length === 1 ? [] : (named.length > 1 ? named : rooms).map((r) => ({ value: r.id, label: roomLabel(r) }))
-    const room = named.length === 1 ? named[0] : rooms.find((r) => r.id === picked[index]) ?? null
-    return { room, choices, label: room ? roomLabel(room) : null, onPick: (id) => setPicked((prev) => ({ ...prev, [index]: id })) }
+    const room = named.length === 1 ? named[0] : rooms.find((r) => r.id === state.picked[key]) ?? null
+    return { room, choices, label: room ? roomLabel(room) : null, onPick: (id) => update((s) => ({ picked: { ...s.picked, [key]: id } })) }
+  }
+
+  const cards = (message: IntakeMessage) => {
+    if (!draft || message.id !== draft.messageId) return null
+    if (data.isPending) return <LoadingState />
+    if (data.error) return <ErrorState error={data.error} />
+    const unclear = draft.payload.unclear ?? []
+    return (
+      // while a message is being read the entries are about to change
+      <fieldset disabled={state.reading} className="w-full min-w-0 max-w-md space-y-2" aria-label="Belum disimpan">
+        {unclear.length > 0 && (
+          <ul className="list-disc space-y-0.5 rounded-lg bg-amber-50 py-2 pr-3 pl-7 text-xs text-amber-900" aria-label="Yang belum jelas">
+            {unclear.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+        )}
+        {draft.entries.map((entry, index) => {
+          const key = `${index}:${entry.kind}`
+          if (entry.kind === 'expense') {
+            return <ExpenseCard key={key} entry={entry} onRecord={() => openExpense(expenseInitial(entry, today), entry)} onDismiss={() => dismiss(entry)} />
+          }
+          const pick = roomPick(`${key}:${entry.room ?? ''}`, entry.room)
+          if (entry.kind === 'checkin') {
+            const roomState = pick.room ? stateOf(pick.room) : null
+            return (
+              <CheckInCard
+                key={key}
+                entry={entry}
+                pick={pick}
+                occupiedText={roomState ? roomTakenText(roomState) : null}
+                blocked={proofMissing(entry, { inputOnly, hasProof: state.proof !== null }) ? PROOF_FIRST_HINT : null}
+                onContinue={() => pick.room && openCheckIn(pick.room, checkInInitial(entry), entry)}
+                onDismiss={() => dismiss(entry)}
+              />
+            )
+          }
+          const lease = pick.room ? activeLeaseInRoom(data.leases, pick.room.id, today) : null
+          return (
+            <CheckOutCard
+              key={key}
+              entry={entry}
+              pick={pick}
+              lease={lease}
+              tenantName={lease ? data.tenantById.get(lease.tenant_id)?.full_name : undefined}
+              onOpenLease={(id) => {
+                update(() => ({ checkout: { leaseId: id, room: entry.room } }))
+                navigate(`/sewa/${id}`)
+              }}
+              onDismiss={() => dismiss(entry)}
+            />
+          )
+        })}
+      </fieldset>
+    )
   }
 
   // Check-in cepat without a message: any room nobody lives in (a booked one can still be let until the guest comes)
   const freeRooms = sheet?.kind === 'pickRoom' ? rooms.filter((r) => r.status !== 'maintenance' && stateOf(r).occupancy !== 'occupied') : []
+  const quickClass = '!h-9 !px-3'
 
   return (
-    <div>
-      <PageHeader title="Catat" subtitle="Tempel pesan, periksa isiannya, baru simpan." />
+    <div className="flex min-h-[calc(100dvh-12rem)] flex-col md:min-h-[calc(100dvh-8rem)]">
+      <PageHeader title="Catat" subtitle="Tulis atau tempel pesan, periksa isiannya, baru simpan." />
 
-      <Card className="space-y-3 p-4">
-        <Textarea
-          label="Tempel pesan WhatsApp di sini"
-          rows={6}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder={'check in kamar ...\nnama\ntanggal ... sampai ...\nbayar ... deposit ... cash'}
-        />
-        <div className="flex flex-wrap gap-2">
-          <Button onClick={read} loading={reading} disabled={data.isPending || Boolean(data.error)}>
-            Baca pesan
-          </Button>
-          {canPaste && (
-            <Button variant="secondary" icon={<ClipboardPaste className="h-4 w-4" />} onClick={paste}>
-              Tempel
-            </Button>
-          )}
-        </div>
-      </Card>
+      <div className="flex-1">
+        {loading ? (
+          <LoadingState />
+        ) : (
+          <>
+            {messages.length === 0 && (
+              <p className="mx-auto max-w-sm rounded-lg bg-white p-3 text-center text-sm text-slate-600">
+                Tulis atau tempel pesan, mis. check-in, check-out, atau pengeluaran. Pesan disimpan 60 hari.
+              </p>
+            )}
+            <ChatMessages messages={messages} photos={state.photos} cards={cards} />
+          </>
+        )}
+        {state.reading && (
+          <p className="mt-2 text-sm text-slate-500" role="status">
+            Membaca pesan…
+          </p>
+        )}
+        {Boolean(data.error) && !draft && <ErrorState error={data.error} />}
+      </div>
 
-      {data.isPending ? (
-        <LoadingState />
-      ) : data.error ? (
-        <ErrorState error={data.error} />
-      ) : (
-        <>
-          {result && (
-            <section aria-label="Hasil baca" className="mt-4 space-y-3">
-              {result.engine === 'rules' && <p className="text-xs text-slate-500">Dibaca tanpa AI, periksa lebih teliti.</p>}
-              {result.notes && <p className="text-sm text-slate-600">{result.notes}</p>}
-              {result.entries.length === 0 && <p className="text-sm font-medium text-slate-700">Tidak ada kejadian yang dikenali.</p>}
-              {result.unclear.length > 0 && (
-                <ul className="list-disc space-y-0.5 rounded-lg bg-amber-50 py-2 pr-3 pl-7 text-sm text-amber-900" aria-label="Yang belum jelas">
-                  {result.unclear.map((line, i) => (
-                    <li key={i}>{line}</li>
-                  ))}
-                </ul>
-              )}
-              <div className="grid gap-3 md:grid-cols-2">
-                {result.entries.map((entry, index) => {
-                  if (entry.kind === 'expense') {
-                    return <ExpenseCard key={index} entry={entry} saved={saved.includes(index)} onRecord={() => openExpense(expenseInitial(entry, today), index)} />
-                  }
-                  const pick = roomPick(index, entry.room)
-                  if (entry.kind === 'checkin') {
-                    const state = pick.room ? stateOf(pick.room) : null
-                    return (
-                      <CheckInCard
-                        key={index}
-                        entry={entry}
-                        pick={pick}
-                        occupiedText={state ? roomTakenText(state) : null}
-                        onContinue={() => pick.room && openCheckIn(pick.room, checkInInitial(entry).initial)}
-                      />
-                    )
-                  }
-                  const lease = pick.room ? activeLeaseInRoom(data.leases, pick.room.id, today) : null
-                  return (
-                    <CheckOutCard
-                      key={index}
-                      entry={entry}
-                      pick={pick}
-                      lease={lease}
-                      tenantName={lease ? data.tenantById.get(lease.tenant_id)?.full_name : undefined}
-                      onOpenLease={(id) => navigate(`/sewa/${id}`)}
-                    />
-                  )
-                })}
-              </div>
-            </section>
-          )}
-
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button variant="secondary" icon={<DoorOpen className="h-4 w-4" />} onClick={() => setSheet({ kind: 'pickRoom' })}>
+      <ChatComposer
+        text={state.text}
+        onText={(text) => update(() => ({ text }))}
+        onSend={() => void send()}
+        onPhoto={(file, kind) => void sendPhoto(file, kind)}
+        proof={state.proof}
+        onRemoveProof={() => update(() => ({ proof: null }))}
+        disabled={notReady}
+        reading={state.reading}
+        quick={
+          <>
+            <Button variant="secondary" className={quickClass} icon={<DoorOpen className="h-4 w-4" />} disabled={notReady || state.reading} onClick={() => setSheet({ kind: 'pickRoom' })}>
               Check-in cepat
             </Button>
-            <Button variant="secondary" icon={<Wallet className="h-4 w-4" />} onClick={() => openExpense(emptyExpense(), null)}>
+            <Button variant="secondary" className={quickClass} icon={<Wallet className="h-4 w-4" />} disabled={state.reading} onClick={() => openExpense(emptyExpense(), null)}>
               Tambah pengeluaran
             </Button>
-          </div>
+            <Button variant="secondary" className={quickClass} icon={<BedDouble className="h-4 w-4" />} disabled={notReady} onClick={() => setSheet({ kind: 'rooms' })}>
+              Kamar
+            </Button>
+          </>
+        }
+      />
 
-          <Card className="mt-4">
-            <h2 className="border-b border-slate-100 px-4 py-3 text-sm font-semibold text-slate-900">Kamar</h2>
-            <ul className="divide-y divide-slate-100" aria-label="Daftar kamar">
-              {rooms.map((room) => (
-                <li key={room.id} className="flex items-baseline gap-3 px-4 py-2 text-sm">
-                  <span className="shrink-0 font-medium text-slate-900">{roomLabel(room)}</span>
-                  <span className="ml-auto min-w-0 text-right text-slate-600">{roomStatusText(stateOf(room))}</span>
-                </li>
-              ))}
-              {rooms.length === 0 && <li className="px-4 py-3 text-sm text-slate-500">Belum ada kamar.</li>}
-            </ul>
-          </Card>
-        </>
+      {sheet?.kind === 'rooms' && (
+        <Modal open onClose={() => setSheet(null)} title="Kamar" size="sm">
+          <ul className="-my-2 divide-y divide-slate-100" aria-label="Daftar kamar">
+            {rooms.map((room) => (
+              <li key={room.id} className="flex items-baseline gap-3 py-2 text-sm">
+                <span className="shrink-0 font-medium text-slate-900">{roomLabel(room)}</span>
+                <span className="ml-auto min-w-0 text-right text-slate-600">{roomStatusText(stateOf(room))}</span>
+              </li>
+            ))}
+            {rooms.length === 0 && <li className="py-3 text-sm text-slate-500">Belum ada kamar.</li>}
+          </ul>
+        </Modal>
       )}
-
       {sheet?.kind === 'pickRoom' && (
         <Modal open onClose={() => setSheet(null)} title="Check-in cepat: pilih kamar" size="sm">
           {freeRooms.length === 0 ? (
@@ -263,7 +324,7 @@ export function IntakePage() {
           ) : (
             <div className="grid grid-cols-2 gap-2">
               {freeRooms.map((room) => (
-                <Button key={room.id} variant="secondary" onClick={() => openCheckIn(room)}>
+                <Button key={room.id} variant="secondary" onClick={() => openCheckIn(room, undefined, null)}>
                   {roomLabel(room)}
                 </Button>
               ))}
@@ -271,7 +332,16 @@ export function IntakePage() {
           )}
         </Modal>
       )}
-      {sheet?.kind === 'checkin' && <QuickCheckInModal key={sheet.key} room={sheet.room} initial={sheet.initial} onClose={() => setSheet(null)} />}
+      {sheet?.kind === 'checkin' && (
+        <QuickCheckInModal
+          key={sheet.key}
+          room={sheet.room}
+          initial={sheet.initial}
+          initialPhoto={state.proof}
+          onSaved={(saved) => checkInSaved(saved, sheet.entry)}
+          onClose={() => setSheet(null)}
+        />
+      )}
       {sheet?.kind === 'expense' && (
         <ExpenseFormModal
           key={sheet.key}
@@ -279,10 +349,7 @@ export function IntakePage() {
           title="Catat pengeluaran"
           initial={sheet.draft}
           onClose={() => setSheet(null)}
-          onSaved={() => {
-            const index = sheet.entry
-            if (index !== null) setSaved((prev) => [...prev, index])
-          }}
+          onSaved={(_date, saved) => expenseSaved(saved, sheet.entry)}
         />
       )}
     </div>

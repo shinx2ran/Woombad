@@ -18,6 +18,8 @@ import {
   type ChargePreset,
 } from './charges'
 import { ChargeSavedError, type LeaseActions } from './useLeaseActions'
+import { ProofPhotoField } from '../proof/ProofPhotoField'
+import { PROOF_REQUIRED_MESSAGE } from '../proof/proofUpload'
 
 export interface ChargeModalProps {
   lease: Lease
@@ -28,7 +30,7 @@ export interface ChargeModalProps {
   /** payments and expenses (a superset is fine): the deposit held, for "Potong jaminan" */
   payments: Payment[]
   expenses: Expense[]
-  actions: Pick<LeaseActions, 'addCharge'>
+  actions: Pick<LeaseActions, 'addCharge' | 'proofRequired' | 'withProof'>
   /** cancel, a save, and also a ChargeSavedError (the charge exists then, so the sheet must not stay to save it again) */
   onClose: () => void
 }
@@ -55,6 +57,7 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
   const [payWith, setPayWith] = useState<ChargePayWith>('cash')
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [photo, setPhoto] = useState<File | null>(null)
   const descriptionRef = useRef<HTMLInputElement>(null)
 
   const errors = validateCharge({ description, amount, date, leaseStart: lease.start_date, depositHeld: held, payWith })
@@ -70,9 +73,13 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
   const save = async () => {
     setTouched(true)
     if (hasChargeErrors(errors)) return
+    // only a charge paid now records a payment (SPEC 7.36)
+    if (payWith !== null && actions.proofRequired && !photo) return
     setSaving(true)
     try {
-      await actions.addCharge(lease, { description, amount, date }, orgInvoices, payWith)
+      const input = { description, amount, date }
+      if (payWith !== null && photo) await actions.withProof('Biaya tambahan', photo, (proof) => actions.addCharge(lease, input, orgInvoices, payWith, proof))
+      else await actions.addCharge(lease, input, orgInvoices, payWith)
       toast.success(chargeSavedText(amount, payWith))
       onClose()
     } catch (err) {
@@ -161,6 +168,7 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
           </div>
           {errors.payWith && <p className="text-xs text-red-600">{errors.payWith}</p>}
         </div>
+        {payWith !== null && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={touched && actions.proofRequired ? PROOF_REQUIRED_MESSAGE : undefined} />}
         {summary && (
           <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700" data-testid="charge-summary">
             {summary}

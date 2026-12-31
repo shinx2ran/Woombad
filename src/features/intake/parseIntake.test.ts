@@ -33,8 +33,31 @@ describe('parseIntake', () => {
   it('Mode Online sends the message and checks the reply', async () => {
     invoke.mockResolvedValue({ data: { result: { entries: [checkin], unclear: ['Deposit tidak disebut'], notes: '' } }, error: null })
     const out = await parseIntake({ ...args, roomNames: ['D1', 'D2', 'D2', 'Kamar dengan nama yang sangat panjang'] })
-    expect(out).toEqual({ engine: 'ai', entries: [{ ...checkin, room: 'D2' }], unclear: ['Deposit tidak disebut'], notes: '' })
+    // the server sent no chat answer: the app writes its own
+    expect(out).toEqual({ engine: 'ai', entries: [{ ...checkin, room: 'D2' }], unclear: ['Deposit tidak disebut'], notes: '', reply: expect.stringContaining('Terbaca: check-in kamar D2') })
     expect(invoke).toHaveBeenCalledWith('parse-intake', { body: { orgId: 'org-1', text: args.text, today: '2026-12-31', rooms: ['D1', 'D2'] }, signal: undefined })
+  })
+
+  it('sends the earlier messages and the draft along, within the limits, and keeps the answer', async () => {
+    invoke.mockResolvedValue({ data: { result: { entries: [checkin], unclear: [], notes: '', reply: 'Tunai atau transfer?' } }, error: null })
+    const history = [...Array.from({ length: 14 }, (_, i) => ({ role: 'user' as const, content: `pesan ${i}` })), { role: 'assistant' as const, content: 'a'.repeat(3_000) }, { role: 'user' as const, content: '  ' }]
+    const draft = Array.from({ length: 6 }, () => ({ ...checkin, kind: 'checkin' as const, period_type: 'daily' as const }))
+    const out = await parseIntake({ ...args, history, draft })
+    expect(out.reply).toBe('Tunai atau transfer?')
+    const { body } = invoke.mock.calls[0][1]
+    expect(body.history).toHaveLength(12)
+    expect(body.history[0].content).toBe('pesan 3')
+    expect(body.history[11].content).toHaveLength(2_000)
+    expect(body.draft).toHaveLength(5)
+  })
+
+  it('without a server, a short answer is filled into the draft', async () => {
+    invoke.mockResolvedValue({ data: null, error: new FunctionsFetchError(new TypeError('Failed to fetch')) })
+    const draft = [{ ...checkin, kind: 'checkin' as const, period_type: 'daily' as const, room: 'D2' }]
+    const out = await parseIntake({ ...args, text: 'tunai', draft })
+    expect(out).toMatchObject({ engine: 'rules', entries: [{ ...draft[0], method: 'cash' }] })
+    expect(out.reply).toContain('foto bukti bayar')
+    expect(out.notes).toMatch(/tanpa AI/)
   })
 
   it.each([

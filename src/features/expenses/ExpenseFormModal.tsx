@@ -38,8 +38,8 @@ export interface ExpenseFormModalProps {
   /** row id when mode = 'edit' */
   editingId?: string
   onClose: () => void
-  /** Called after a successful save with the expense_date of the saved row(s), before onClose. */
-  onSaved?: (expenseDate: string) => void
+  /** Called after a successful save with the expense_date of the saved row(s) and what was saved, before onClose. */
+  onSaved?: (expenseDate: string, saved: ExpenseDraft) => void
   /** "Scan nota" instead (SPEC 7.16): the page closes this form and opens the scan sheet */
   onScan?: () => void
 }
@@ -215,7 +215,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
       await invalidate('expenses')
       if (receiptWarning) toast.error(receiptWarning)
       else toast.success(successMessage)
-      onSaved?.(draft.expense_date)
+      onSaved?.(draft.expense_date, draft)
       onClose()
     } catch (err) {
       toast.error(saveErrorMessage(err, 'Gagal menyimpan pengeluaran.'))

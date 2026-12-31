@@ -54,6 +54,7 @@ import { PlannedCheckoutModal } from './PlannedCheckoutModal'
 import { PlateList } from './PlateInput'
 import { VehiclePlateModal } from './VehiclePlateModal'
 import { ChargeModal } from './ChargeModal'
+import { PaymentProof } from '../proof/PaymentProof'
 import { chargeTitle } from './charges'
 
 type ModalKind = 'pay' | 'deposit' | 'invoice' | 'edit' | 'checkout' | 'cancel' | 'move' | 'addon' | 'redate' | 'keluar' | 'plate' | 'charge'
@@ -589,6 +590,14 @@ export function LeaseDetailPage() {
                       <p className="truncate text-xs text-slate-500">
                         {[invoiceNumber(p.invoice_id), p.notes].filter(Boolean).join(' · ') || '—'}
                       </p>
+                      <PaymentProof
+                        payment={p}
+                        onMarkChecked={
+                          isAdmin
+                            ? () => actions.markProofChecked(p, leasePayments).catch((err: unknown) => toast.error(err instanceof Error ? err.message : 'Gagal menandai bukti.'))
+                            : undefined
+                        }
+                      />
                     </div>
                     <span className={clsx('shrink-0 tabular-nums font-semibold', p.kind === 'deposit' ? 'text-slate-700' : 'text-emerald-700')}>{formatRupiah(p.amount)}</span>
                     {isAdmin && (

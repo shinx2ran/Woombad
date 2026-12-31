@@ -1,10 +1,10 @@
 import { type ReactNode } from 'react'
-import { AlertTriangle } from 'lucide-react'
-import { Badge, Button, Card, Select } from '../../components/ui'
+import { AlertTriangle, X } from 'lucide-react'
+import { Button, Card, Select } from '../../components/ui'
 import type { IntakeCheckIn, IntakeCheckOut, IntakeExpense, IntakeMethod } from '../../domain/intake'
 import { formatDate, formatRupiah } from '../../lib/format'
 import { PERIOD_UNIT_LABEL, type Lease, type Room } from '../../types/db'
-import { checkInInitial, extraReminder, namesDiffer } from './intakeModel'
+import { extraReminder, namesDiffer } from './intakeModel'
 
 const NOT_SAID = 'tidak disebut'
 const methodText = (method: IntakeMethod | null) => (method === 'cash' ? 'Tunai' : method === 'transfer' ? 'Transfer' : NOT_SAID)
@@ -22,11 +22,16 @@ export interface RoomPick {
   onPick: (roomId: string) => void
 }
 
-function EntryCard({ title, rows, children }: { title: string; rows: [string, ReactNode][]; children: ReactNode }) {
+function EntryCard({ title, rows, onDismiss, children }: { title: string; rows: [string, ReactNode][]; onDismiss: () => void; children: ReactNode }) {
   return (
-    <Card className="space-y-3 p-4" data-testid="intake-card">
-      <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+    <Card className="space-y-2 p-3" data-testid="intake-card">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
+        <button type="button" onClick={onDismiss} aria-label={`Abaikan ${title.toLowerCase()}`} className="-m-1.5 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-red-600">
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
         {rows.map(([label, value]) => (
           <div key={label} className="contents">
             <dt className="text-slate-500">{label}</dt>
@@ -64,12 +69,29 @@ function RoomSelect({ pick, written }: { pick: RoomPick; written: string | null 
 
 const roomRow = (pick: RoomPick, written: string | null): [string, ReactNode] => ['Kamar', pick.label ?? written ?? NOT_SAID]
 
-export function CheckInCard({ entry, pick, occupiedText, onContinue }: { entry: IntakeCheckIn; pick: RoomPick; occupiedText: string | null; onContinue: () => void }) {
+export function CheckInCard({
+  entry,
+  pick,
+  occupiedText,
+  blocked,
+  onContinue,
+  onDismiss,
+}: {
+  entry: IntakeCheckIn
+  pick: RoomPick
+  occupiedText: string | null
+  /** why it cannot be saved yet, or null */
+  blocked: string | null
+  onContinue: () => void
+  onDismiss: () => void
+}) {
   const unit = entry.period_type ? PERIOD_UNIT_LABEL[entry.period_type] : null
   const duration = unit ? (entry.quantity !== null ? `${entry.quantity} ${unit}` : `per ${unit}, jumlah tidak disebut`) : NOT_SAID
+  const reason = !pick.room ? 'Pilih kamar dulu.' : blocked
   return (
     <EntryCard
       title="Check-in"
+      onDismiss={onDismiss}
       rows={[
         roomRow(pick, entry.room),
         ['Nama', entry.tenant_name ?? NOT_SAID],
@@ -83,16 +105,13 @@ export function CheckInCard({ entry, pick, occupiedText, onContinue }: { entry: 
     >
       <RoomSelect pick={pick} written={entry.room} />
       {occupiedText && pick.room && <Warning>Kamar {pick.room.name}: {occupiedText}.</Warning>}
-      {checkInInitial(entry).unclear.map((line) => (
-        <Warning key={line}>{line}</Warning>
-      ))}
       {entry.extras.map((x, i) => (
         <Warning key={i}>{extraReminder(x)}</Warning>
       ))}
-      <Button onClick={onContinue} disabled={!pick.room}>
-        Lanjut check-in
+      <Button onClick={onContinue} disabled={reason !== null}>
+        Simpan check-in
       </Button>
-      {!pick.room && <p className="text-xs text-slate-500">Pilih kamar dulu.</p>}
+      {reason && <p className="text-xs text-slate-500">{reason}</p>}
     </EntryCard>
   )
 }
@@ -103,6 +122,7 @@ export function CheckOutCard({
   lease,
   tenantName,
   onOpenLease,
+  onDismiss,
 }: {
   entry: IntakeCheckOut
   pick: RoomPick
@@ -110,10 +130,12 @@ export function CheckOutCard({
   lease: Lease | null
   tenantName: string | undefined
   onOpenLease: (leaseId: string) => void
+  onDismiss: () => void
 }) {
   return (
     <EntryCard
       title="Check-out"
+      onDismiss={onDismiss}
       rows={[
         roomRow(pick, entry.room),
         ['Nama', entry.tenant_name ?? NOT_SAID],
@@ -143,10 +165,11 @@ export function CheckOutCard({
   )
 }
 
-export function ExpenseCard({ entry, saved, onRecord }: { entry: IntakeExpense; saved: boolean; onRecord: () => void }) {
+export function ExpenseCard({ entry, onRecord, onDismiss }: { entry: IntakeExpense; onRecord: () => void; onDismiss: () => void }) {
   return (
     <EntryCard
       title="Pengeluaran"
+      onDismiss={onDismiss}
       rows={[
         ['Tanggal', dateText(entry.date)],
         ['Jumlah', moneyText(entry.amount)],
@@ -154,11 +177,7 @@ export function ExpenseCard({ entry, saved, onRecord }: { entry: IntakeExpense; 
         ['Cara bayar', methodText(entry.method)],
       ]}
     >
-      {saved ? (
-        <Badge tone="success">Sudah dicatat</Badge>
-      ) : (
-        <Button onClick={onRecord}>Catat pengeluaran</Button>
-      )}
+      <Button onClick={onRecord}>Catat pengeluaran</Button>
     </EntryCard>
   )
 }

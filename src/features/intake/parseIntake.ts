@@ -4,7 +4,17 @@
  * message on the device with the simple rules of src/domain/intake.ts.
  */
 import { FunctionsFetchError, FunctionsHttpError } from '@supabase/supabase-js'
-import { normalizeIntakeResult, parseIntakeByRules, type IntakeResult } from '../../domain/intake'
+import {
+  composeReply,
+  MAX_INTAKE_ENTRIES,
+  MAX_INTAKE_HISTORY,
+  MAX_INTAKE_HISTORY_CHARS,
+  normalizeIntakeResult,
+  parseIntakeByRules,
+  type IntakeEntry,
+  type IntakeHistoryItem,
+  type IntakeResult,
+} from '../../domain/intake'
 import { isFetchFailure } from '../../lib/networkError'
 import { getSupabase, isSupabaseConfigured } from '../../lib/supabase'
 
@@ -18,6 +28,9 @@ export class ParseIntakeError extends Error {
   }
 }
 
+/** the note of a reading made on the device because the server did not answer */
+export const UNREACHABLE_NOTE = 'Server tidak terjangkau: pesan dibaca tanpa AI. Periksa semua isian.'
+
 /** the function's limits for the room list; longer names are still matched on the device */
 const MAX_ROOMS = 200
 const MAX_ROOM_CHARS = 20
@@ -25,7 +38,7 @@ const UPSTREAM_MESSAGE = 'Server tidak dapat membaca pesan saat ini. Coba lagi.'
 
 /** The reason to read on the device instead (shown with the result), or the error to show. */
 async function onFailure(err: unknown): Promise<{ note: string } | ParseIntakeError> {
-  if (err instanceof FunctionsFetchError || isFetchFailure(err)) return { note: 'Server tidak terjangkau: pesan dibaca tanpa AI. Periksa semua isian.' }
+  if (err instanceof FunctionsFetchError || isFetchFailure(err)) return { note: UNREACHABLE_NOTE }
   if (!(err instanceof FunctionsHttpError)) return new ParseIntakeError('upstream', UPSTREAM_MESSAGE)
   const response = err.context as Response | undefined
   if (response?.status === 404) return { note: 'Pembacaan AI belum tersedia di server: pesan dibaca tanpa AI. Periksa semua isian.' }
@@ -40,19 +53,34 @@ async function onFailure(err: unknown): Promise<{ note: string } | ParseIntakeEr
 }
 
 /**
- * Read a pasted message into entries for the form. Throws ParseIntakeError with a message to show as is; an aborted
- * `signal` throws its reason.
+ * Read a message into entries for the form. `history` holds the earlier messages of the chat (not `text` itself; the
+ * newest are sent) and `draft` the entries not saved yet: the result is the state after this message, with the chat
+ * answer in `reply`. Throws ParseIntakeError with a message to show as is; an aborted `signal` throws its reason.
  */
-export async function parseIntake(args: { orgId: string; text: string; today: string; roomNames: string[]; signal?: AbortSignal }): Promise<IntakeResult> {
+export async function parseIntake(args: {
+  orgId: string
+  text: string
+  today: string
+  roomNames: string[]
+  history?: IntakeHistoryItem[]
+  draft?: IntakeEntry[]
+  signal?: AbortSignal
+}): Promise<IntakeResult> {
   const { orgId, text, today, roomNames, signal } = args
   signal?.throwIfAborted()
-  const byRules = () => parseIntakeByRules(text, { today, roomNames })
+  const history = (args.history ?? [])
+    .map((h) => ({ role: h.role, content: h.content.slice(0, MAX_INTAKE_HISTORY_CHARS) }))
+    .filter((h) => h.content.trim() !== '')
+    .slice(-MAX_INTAKE_HISTORY)
+  const draft = (args.draft ?? []).slice(0, MAX_INTAKE_ENTRIES)
+  const byRules = () => parseIntakeByRules(text, { today, roomNames, draft })
   if (!isSupabaseConfigured) return byRules()
 
   let data: unknown
   try {
     const rooms = [...new Set(roomNames)].filter((r) => r.length <= MAX_ROOM_CHARS).slice(0, MAX_ROOMS)
-    const res = await getSupabase().functions.invoke('parse-intake', { body: { orgId, text, today, rooms }, signal })
+    const body = { orgId, text, today, rooms, ...(history.length > 0 ? { history } : {}), ...(draft.length > 0 ? { draft } : {}) }
+    const res = await getSupabase().functions.invoke('parse-intake', { body, signal })
     if (res.error) throw res.error
     data = res.data
   } catch (err) {
@@ -67,5 +95,6 @@ export async function parseIntake(args: { orgId: string; text: string; today: st
   if (!result || typeof result !== 'object' || !Array.isArray((result as { entries?: unknown }).entries)) {
     throw new ParseIntakeError('upstream', 'Hasil baca tidak lengkap. Coba lagi.')
   }
-  return { ...normalizeIntakeResult(result, { roomNames }), engine: 'ai' }
+  const checked = normalizeIntakeResult(result, { roomNames })
+  return { ...checked, reply: checked.reply || composeReply(checked), engine: 'ai' }
 }

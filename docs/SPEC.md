@@ -1903,39 +1903,48 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   `app/AppShell.signout.test.tsx`, `components/SignOutDialog.test.tsx`, `components/ErrorScreen.unsent.test.tsx`,
   `settings/AboutCard.test.tsx`, `auth/JoinOrganization.signout.test.tsx`, `hooks/useOrg.sync.test.tsx`.
 
-### 7.36 Catat: tempel pesan WhatsApp, dan anggota "Hanya input" (31 Des 2026)
+### 7.36 Catat: percakapan, pesan WhatsApp, bukti bayar, dan anggota "Hanya input" (31 Des 2026)
 - **Permintaan pemilik**: bibi melaporkan kejadian di WhatsApp dengan bahasa bebas (Indonesia / Melayu Pontianak:
   "check in kamar …", "15a sudah checkout, deposit sudah dikembalikan", "bayar 250rb"). Pesan itu cukup ditempel, isian
   formulirnya sudah terisi, lalu seseorang memeriksa dan menyimpan. Untuk anggota staf tertentu aksesnya dibatasi hanya
   untuk mencatat.
+- **Tahap 2 (keputusan pemilik)**: halaman Catat menjadi percakapan; riwayatnya disimpan 60 hari lalu dihapus otomatis;
+  setiap pembayaran yang dicatat anggota "Hanya input" wajib berfoto bukti; foto dibaca AI dan dicocokkan dengan
+  jumlahnya; semuanya tetap jalan tanpa internet.
 
 #### 7.36.1 Halaman Catat (`/catat`, `features/intake`)
 - Menu **Catat** untuk semua peran: di menu samping; di HP ikon di bilah atas (lima tab bawah tetap), dan untuk anggota
   "Hanya input" sebagai tab bawah pertama. Di HP sempit (di bawah 430 px) bilah atas hanya menampilkan logo W tanpa
-  tulisan "Woombad", supaya pilihan kos tetap terbaca.
-- Kotak "Tempel pesan WhatsApp di sini", tombol **Baca pesan**, dan **Tempel** (membaca papan klip, bila peramban
-  mendukung). Nama kamar yang dicocokkan adalah kamar kos yang sedang dipilih ("Semua kos" = semua).
-- Hasil: satu kartu per kejadian (paling banyak 5), baris yang belum jelas sebagai peringatan, dan bila dibaca tanpa AI
-  catatan "Dibaca tanpa AI, periksa lebih teliti". **Halaman ini tidak menyimpan apa pun**; penyimpanan hanya lewat
-  formulir yang biasa, dengan pemeriksaan yang sama.
-  - **Check-in**: kamar, nama, tanggal masuk, lama, sewa, deposit, tambahan, cara bayar. **Lanjut check-in** membuka
-    Check-in cepat (7.4) yang sudah terisi (prop `initial`). "Total bayar" diisi dengan sewa dari pesan hanya bila habis
-    dibagi jumlah malam / minggu / bulan (atau jumlahnya tidak disebut); bila tidak, kolomnya dibiarkan kosong untuk
-    diketik sendiri, dengan alasannya. Harga yang tidak disebut: mengikuti tarif kamar seperti biasa (tertulis di
-    formulir). Biaya tambahan (mis. extra bed) **tidak** ikut tersimpan: kartu mengingatkan untuk mencatatnya lewat
-    "Biaya tambahan" di halaman sewa. Kamar yang tidak cocok, atau bernama sama di dua kos, dipilih dulu di kartu; kamar
-    yang terisi disebut di kartu dan formulirnya menolak menyimpan.
-  - **Check-out**: **Buka sewa untuk check-out** membuka halaman sewa aktif kamar itu (check-out tetap dikerjakan di
-    sana). Tanpa sewa aktif: "Tidak ada sewa aktif di kamar itu." Nama di pesan yang berbeda dengan penyewa diberi
-    peringatan.
-  - **Pengeluaran**: **Catat pengeluaran** membuka formulir pengeluaran terisi tanggal, jumlah, dan keterangan;
-    kategori "Lain-lain" untuk dipilih ulang. Cara bayar hanya ditampilkan (pengeluaran tidak menyimpannya). Sesudah
-    disimpan kartunya bertanda "Sudah dicatat".
-- Di bawahnya: **Check-in cepat** (pilih kamar yang tidak terisi) dan **Tambah pengeluaran** untuk formulir kosong, dan
-  daftar kamar ("Kosong" atau "Terisi: nama, sampai tanggal check-out").
-- Pesan dan hasil baca disimpan di memori halaman saja (hilang bila aplikasi ditutup atau dimuat ulang), supaya masih
-  ada saat kembali dari halaman sewa. Membaca pesan dengan AI butuh internet; offline memakai aturan di perangkat, dan
-  penyimpanannya mengikuti 7.35.4.
+  tulisan "Woombad", supaya pilihan kos tetap terbaca. Anggota "Hanya input" masuk langsung ke halaman ini.
+- **Percakapan**: pesan pengguna di kanan, jawaban asisten di kiri, garis pemisah per hari, gulir otomatis. Di bawah:
+  kotak pesan, **Tempel** (bila peramban mendukung), **Kirim foto**, **Kirim**, dan tombol cepat **Check-in cepat**
+  (pilih kamar yang tidak terisi), **Tambah pengeluaran**, **Kamar** (daftar "Kosong" / "Terisi: nama, sampai tanggal
+  check-out"). Enter membuat baris baru; Ctrl/Cmd+Enter mengirim.
+- Tiap pesan dibaca bersama 12 pesan terakhir dan isian yang belum disimpan (**draf**), sehingga jawaban susulan ("tunai",
+  "kamar 15a") melengkapi kejadian yang sama. Jawaban asisten berisi balasan singkat, baris yang belum jelas, dan satu
+  kartu per kejadian (paling banyak 5). Draf = isian pada jawaban terbaru yang membawanya; hanya kartu di jawaban itu
+  yang bisa ditekan, draf ikut kembali setelah muat ulang, dan tidak ditawarkan lagi setelah 24 jam.
+- **Tidak ada catatan kos yang tersimpan tanpa tombol Simpan di formulir yang sudah terisi.** Tombol **×** pada kartu
+  membuang satu isian ("Diabaikan: …").
+  - **Check-in**: **Simpan check-in** membuka Check-in cepat (7.4) terisi. "Total bayar" = sewa dari pesan apa adanya,
+    juga bila tidak habis dibagi jumlah malam / minggu / bulan. Harga yang tidak disebut: mengikuti tarif kamar. Biaya
+    tambahan (mis. extra bed) **tidak** ikut tersimpan: kartu mengingatkan untuk mencatatnya di halaman sewa. Kamar yang
+    tidak cocok, atau bernama sama di dua kos, dipilih dulu di kartu.
+  - **Check-out**: **Buka sewa untuk check-out** (check-out tetap dikerjakan di halaman sewa). Saat kembali dan sewa itu
+    sudah berakhir: "Tersimpan: check-out kamar …" dan kartunya hilang.
+  - **Pengeluaran**: **Catat pengeluaran** membuka formulir terisi; kategori "Lain-lain" untuk dipilih ulang.
+- Sesudah disimpan, percakapan tetap di Catat (tidak pindah ke halaman sewa) dan asisten menulis "Tersimpan: …" dengan
+  nilai yang benar-benar disimpan. Bila sewa tersimpan tetapi langkah berikutnya gagal, halaman sewanya dibuka seperti
+  biasa dan percakapan menyebutnya.
+- **Foto**: setelah memilih foto, pilih **Bukti bayar** atau **KTP**. Bukti bayar disimpan di memori sampai dipakai
+  (bisa dihapus) dan sudah terpasang di formulir check-in; asisten menjawab "Foto bukti diterima. Akan diperiksa
+  setelah disimpan." Pemindai KTP di formulir tidak bisa diberi berkas dari luar, jadi foto KTP ditambahkan di formulir
+  lewat Scan KTP / Paspor (asisten mengatakannya). Foto tidak disimpan di riwayat: hanya baris "[foto bukti bayar]" /
+  "[foto KTP]".
+- Untuk anggota "Hanya input", **Simpan check-in** pada draf berisi pembayaran mati sampai ada foto ("Kirim foto bukti
+  bayar dulu.").
+- Tanpa sinyal: aturan di perangkat yang menjawab, dengan catatan "Tanpa sinyal: dibaca tanpa AI, periksa lebih teliti."
+  (Mode Demo dan saat AI tidak tersedia: "Dibaca tanpa AI, periksa lebih teliti.")
 
 #### 7.36.2 Bagikan dari WhatsApp (share target)
 - Manifest PWA mendaftarkan `share_target` (`<base>catat`, GET, `title` / `text` / `url`): di Android, pesan WhatsApp
@@ -1945,8 +1954,10 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 
 #### 7.36.3 Pembacaan: fungsi `parse-intake` dan aturan di perangkat
 - Kontrak di `src/domain/intake.ts`. Edge Function `parse-intake` (anggota organisasi mana pun; kunci Claude hanya di
-  server; `verify_jwt = false` seperti `scan-nota`) mengirim pesan, tanggal hari ini, dan daftar nama kamar ke Claude dan
-  mengembalikan isian terstruktur; balasannya diperiksa lagi di aplikasi. Biayanya tercatat di `scan_usage` (7.17)
+  server; `verify_jwt = false` seperti `scan-nota`) mengirim pesan, tanggal hari ini, daftar nama kamar, riwayat singkat,
+  dan draf ke Claude dan mengembalikan isian gabungan serta balasan singkat (bahasa Indonesia; pesan di luar urusan kos
+  dijawab "Saya hanya membantu mencatat check-in, check-out, dan pengeluaran kos."). Pesan dan riwayat diperlakukan
+  sebagai data, bukan perintah. Balasannya diperiksa lagi di aplikasi. Biayanya tercatat di `scan_usage` (7.17)
   sebagai `kind` 'chat' (sementara: di kartu Kredit Claude terbaca seperti pertanyaan Tanya AI). Isi pesan tidak dicatat.
 - **Aturan di perangkat** (`parseIntakeByRules`) dipakai di Mode Demo, saat server tidak terjangkau, bila fungsinya belum
   dipasang, atau belum aktif / kredit habis (pesan server ikut ditampilkan). Sifatnya perkiraan: nilai yang tidak
@@ -1962,8 +1973,54 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   yang ia catat sendiri ditambah semua pengembalian deposit dan pengembalian sewa (supaya check-out tidak menghitung
   deposit dua kali); tidak bisa menghapus penghuni atau add-on sewa; tidak bisa mengubah kamar atau organisasi.
   Batasan staf yang lama tetap berlaku.
-- **Belum dibatasi**: pembayaran dan tagihan masih terbaca lewat API (hanya layarnya yang disembunyikan), aturan Storage
-  tidak berubah, dan perangkat bisa menyimpan baris yang sudah diunduh sampai penyegaran berikutnya.
-- Uji: `domain/intake.test.ts`, `features/intake/intakeModel.test.ts`, `features/intake/parseIntake.test.ts`,
-  `functions/parse-intake/intake.test.ts`, `e2e/catat.spec.ts`, `app/inputOnly.test.ts`, `app/InputOnlyGuard.test.tsx`,
-  `supabase/tests/35-input-only.sql`.
+  Pembayaran yang dicatatnya wajib berfoto (7.36.6), dan ia hanya bisa menambah berkas di Storage: tidak bisa mengganti
+  atau menghapus berkas di bucket mana pun.
+- **Belum dibatasi**: pembayaran dan tagihan masih terbaca lewat API (hanya layarnya yang disembunyikan), dan perangkat
+  bisa menyimpan baris yang sudah diunduh sampai penyegaran berikutnya.
+
+#### 7.36.5 Riwayat percakapan, 60 hari
+- Tabel `intake_messages` (id dari perangkat, `org_id`, `user_id`, `role` 'user'/'assistant', `content` 1–4000 karakter,
+  `payload`, `created_at` dari jam server). RLS: setiap anggota membaca pesannya sendiri, pemilik/admin semua pesan
+  organisasinya; hanya bisa menambah atas nama sendiri; **tidak ada ubah atau hapus** lewat API.
+- **Hapus otomatis** (perintah pemilik, hanya untuk pesan chat): fungsi `purge_old_intake_messages()` menghapus pesan
+  lebih tua dari 60 hari, dijalankan `pg_cron` tiap hari (`purge-intake-messages`, 02:17 WIB). Bila `pg_cron` gagal
+  dipasang, hanya muncul peringatan saat skema diterapkan: periksa `cron.job`. Layar juga menyembunyikan yang sudah
+  lewat 60 hari. Pesan tidak masuk log audit, cadangan, atau impor, supaya salinannya tidak hidup lebih lama.
+- Catat menampilkan pesan sendiri (60 hari, 200 terbaru), juga tanpa internet dari salinan perangkat.
+- **Riwayat Catat** (`/pengaturan/riwayat-catat`, pemilik/admin, lewat kartu di Pengaturan): semua pesan per hari dan
+  anggota, terbaru dulu, hanya baca.
+- Antrean offline: pesan diantrekan sendiri-sendiri (tanpa tindakan, supaya tidak pernah tergabung dengan pencatatan yang
+  sedang berjalan), dikirim sekali (id dari perangkat). Pesan **tidak pernah ditahan** dan tidak menghentikan catatan di
+  belakangnya: bila ditolak server, ia dicoba lagi dan dibuang dari antrean pada penolakan ketiga. Pesan yang gagal tidak
+  ditampilkan sebagai galat. Waktu pesan offline di server adalah waktu kirim.
+
+#### 7.36.6 Bukti bayar dan pemeriksaan AI
+- `payments.proof_path`, `proof_status` ('pending', 'match', 'mismatch', 'unreadable'), `proof_note`, `proof_checked_at`.
+  Foto di bucket privat `receipts`, `<org_id>/bukti/<uuid>.jpg`; beberapa pembayaran (sewa dan deposit) boleh berbagi
+  satu foto. Bukti: tangkapan layar transfer, atau foto uang tunai dengan kertas bertulis CASH, nomor kamar, dan
+  jumlahnya. Wajib untuk anggota "Hanya input", pilihan untuk yang lain.
+- **Dijaga di database**: pembayaran dari anggota "Hanya input" tanpa `proof_path` ditolak; baris baru berfoto selalu
+  'pending' apa pun kiriman klien; foto tidak bisa diganti atau dilepas; hasil hanya bisa diubah pemilik/admin; alamat
+  foto harus di folder organisasi sendiri. **Dijaga di layar saja**: foto wajib sebelum tombol Simpan ditekan, ukuran dan
+  format foto, pilihan Bukti bayar / KTP. Database tidak bisa memeriksa bahwa berkasnya ada atau isinya memang bukti.
+- Edge Function `check-proof` membaca foto dan menulis hasilnya ke semua pembayaran yang berbagi foto itu (jumlahnya
+  dibandingkan dengan total pembayaran tersebut). Pembayaran **tidak pernah ditolak** karena hasilnya. Hasil tampil di
+  percakapan ("Bukti cocok." atau catatannya + "Perlu dicek pemilik.") dan di dashboard pemilik/admin pada daftar
+  **Bukti bayar perlu dicek** ('mismatch' dan 'unreadable' langsung, 'pending' sesudah sehari); pemilik/admin bisa **Tandai sudah dicek** di halaman sewa. Yang belum terperiksa ditanya
+  ulang saat aplikasi menyegarkan data. Mode Demo tetap 'pending'.
+- **Batasnya**: uang tunai tidak bisa dihitung dari foto (yang dibaca hanya angka pada kertas); bukti transfer palsu atau
+  lama yang dipakai ulang tidak bisa dideteksi. 'match' berarti angkanya sama, bukan uangnya sudah diterima: tetap
+  cocokkan dengan mutasi rekening dan uang di tangan.
+
+#### 7.36.7 Tanpa internet
+- Anggota "Hanya input" bisa mencatat check-in berbayar offline: catatan dan foto disimpan di antrean perangkat, foto
+  diunggah lebih dulu, semuanya dikirim sekali saat tersambung lagi, lalu foto diperiksa. Pengeluaran dan pesan chat ikut
+  antrean; check-out tetap butuh internet (7.35.4). Membaca pesan memakai aturan di perangkat: tidak ada pertanyaan
+  susulan di luar balasan bakunya, dan jawaban yang hanya menyebut tanggal atau lama tidak digabung ke draf.
+- Foto yang baru dikirim di percakapan tetapi belum disimpan bersama pembayaran hanya ada di memori: hilang bila aplikasi
+  ditutup.
+
+- Uji: `domain/intake.test.ts`, `features/intake/{intakeModel,chatModel,parseIntake}.test.ts`, `features/proof/*.test.ts`,
+  `lib/offline/{intakeMessages,uploadOutbox}.test.ts`, `functions/parse-intake/intake.test.ts`,
+  `functions/check-proof/proof.test.ts`, `e2e/catat.spec.ts`, `app/inputOnly.test.ts`, `app/InputOnlyGuard.test.tsx`,
+  `supabase/tests/35-input-only.sql`, `supabase/tests/36-catat-bukti.sql`.
