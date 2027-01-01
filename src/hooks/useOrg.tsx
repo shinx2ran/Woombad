@@ -25,6 +25,11 @@ interface OrgContextValue {
   role: MemberRole
   /** staff flagged "Hanya input": only Catat, Sewa and the account page (the database enforces the data rules) */
   inputOnly: boolean
+  /**
+   * may correct saved prices, dates and money: owners/admins, and staff flagged "Boleh koreksi harga & tanggal" (the
+   * database enforces the same, can_correct_terms)
+   */
+  canCorrect: boolean
   repo: OrgRepo
   properties: Property[]
   /** currently selected property filter for list pages / dashboard */
@@ -90,7 +95,12 @@ async function fetchMembership(repo: ReturnType<typeof getRepo>, userId: string,
   ])
   if (!org) throw new Error('Organisasi tidak ditemukan.')
   const role: MemberRole = members[0]?.role ?? 'staff'
-  return { org, role, inputOnly: role === 'staff' && members[0]?.input_only === true }
+  return {
+    org,
+    role,
+    inputOnly: role === 'staff' && members[0]?.input_only === true,
+    canCorrect: role !== 'staff' || members[0]?.can_correct === true,
+  }
 }
 
 // Texts of a write the database refused for the user's role: RLS, a role check in a trigger/RPC, or an
@@ -120,8 +130,10 @@ function refetchRoleOnRefusal(repo: OrgRepo, onRefused: () => void): OrgRepo {
     createInvitation: watch(repo.createInvitation),
     setMemberRole: watch(repo.setMemberRole),
     setMemberInputOnly: watch(repo.setMemberInputOnly),
+    setMemberCanCorrect: watch(repo.setMemberCanCorrect),
     removeMember: watch(repo.removeMember),
     redateLease: watch(repo.redateLease),
+    reviseCheckout: watch(repo.reviseCheckout),
   }
 }
 
@@ -218,6 +230,7 @@ export function OrgProvider({ children, fallback }: { children: ReactNode; fallb
       org: membership.data.org,
       role: membership.data.role,
       inputOnly: membership.data.role === 'staff' && membership.data.inputOnly === true,
+      canCorrect: membership.data.role === 'owner' || membership.data.role === 'admin' || membership.data.canCorrect === true,
       repo,
       properties,
       selectedPropertyId,

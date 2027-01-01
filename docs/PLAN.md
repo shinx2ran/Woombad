@@ -114,3 +114,21 @@ tetap aman (`guardPayments` berjalan di aplikasi); aplikasi lama mengabaikan isi
 Centang penerimaan uang (SPEC 7.36.3): perubahan ini hanya di aplikasi. `parse-intake` perlu dipasang ulang hanya bila
 `supabase/functions/parse-intake/**` berubah, dan di sini **tidak berubah**; perbaikan pembacaan AI ada di `guardPayments`, yang
 berjalan di aplikasi.
+
+## Koreksi harga & tanggal, dan Cek uang (SPEC 7.37)
+
+Urutan peluncuran: **database dulu, aplikasi sesudahnya.**
+
+1. Database live, satu transaksi dengan `set local lock_timeout = '5s'`, tanpa `DROP`, sesudah dilatih di Postgres lokal
+   (`supabase/tests/run.sh`): kolom `can_correct` + batasannya; `can_correct_terms`, `set_member_can_correct`,
+   `revise_checkout` dan hak `execute`; `create or replace` untuk `set_member_role`, `leases_terms_guard`, `redate_lease`;
+   dua fungsi dan pemicu `*_correction_guard` (pemicu dibuat tanpa `drop trigger`); kebijakan `invoices_update` dan
+   `payments_update` diubah dengan `alter policy` ke `can_correct_terms`. Pemicu penjaga harus ada di transaksi yang sama
+   dengan perubahan kebijakan. Lalu `notify pgrst, 'reload schema';` dan periksa objek serta jumlah baris.
+2. Gabungkan aplikasi; pastikan perangkat sudah memuat versi baru. Aplikasi yang terbit lebih dulu: saklar izin dan koreksi
+   tanggal keluar gagal dengan pesan.
+3. Pemilik menyalakan **Boleh koreksi harga & tanggal** untuk staf yang dimaksud.
+
+Menyusul bila perlu: `quantity` tagihan ikut dikoreksi (tambahkan ke daftar kolom `invoices_correction_guard`, lalu kirim
+dari layar Koreksi).
+

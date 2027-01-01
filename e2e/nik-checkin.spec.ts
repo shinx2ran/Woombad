@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { fillMoney } from './money'
+import { fillMoney, tickStayCheck } from './money'
 
 async function loginDemo(page: Page) {
   await page.goto('/login')
@@ -55,6 +55,7 @@ test.describe('No. KTP (NIK) di check-in cepat (SPEC 7.30)', () => {
 
     await nik.fill('3273 0199')
     await expect(form.getByText('8 dari 16 digit.')).toBeVisible()
+    await tickStayCheck(form)
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await expect(form.getByText('NIK harus 16 digit (saat ini 8 digit).')).toBeVisible()
     await expect(form.getByRole('heading', { name: /Check-in cepat/ })).toBeVisible()
@@ -80,6 +81,7 @@ test.describe('No. KTP (NIK) di check-in cepat (SPEC 7.30)', () => {
     await form.getByLabel('Nama penyewa').fill('Tamu Tanpa NIK')
     await fillMoney(form.getByLabel('Total bayar'), '180000')
     await expect(form.getByTestId('quick-checkin-scanned')).toHaveCount(0)
+    await tickStayCheck(form)
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
   })
@@ -201,6 +203,7 @@ test.describe('No. KTP (NIK) di check-in cepat (SPEC 7.30)', () => {
     await fillMoney(form.getByLabel('Total bayar'), '180000')
     await expect(form.getByTestId('quick-checkin-summary')).toContainText('Penyewa lama: Budi Santoso')
     await expect(form.getByTestId('quick-checkin-scan-fill')).toHaveText('Ditambahkan ke data penyewa: NIK')
+    await tickStayCheck(form)
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
 

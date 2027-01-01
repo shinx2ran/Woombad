@@ -1,6 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { LocalRepo, emptyLocalDb } from './localRepo'
-import { DELETE_DENIED_MESSAGE, IN_USE_MESSAGE, UPDATE_DENIED_MESSAGE, VOID_PAID_INVOICE_MESSAGE } from './types'
+import {
+  DELETE_DENIED_MESSAGE,
+  IN_USE_MESSAGE,
+  LEASE_OVERLAP_MESSAGE,
+  REVISE_CHECKOUT_BEFORE_START_MESSAGE,
+  REVISE_CHECKOUT_INCOMPLETE_MESSAGE,
+  REVISE_CHECKOUT_NOT_ENDED_MESSAGE,
+  REVISE_CHECKOUT_SAME_DATE_MESSAGE,
+  StaleWriteError,
+  UPDATE_DENIED_MESSAGE,
+  VOID_PAID_INVOICE_MESSAGE,
+} from './types'
 
 async function setup() {
   const repo = new LocalRepo(emptyLocalDb())
@@ -89,5 +100,139 @@ describe('LocalRepo: "Hanya input"', () => {
     expect((await bibi()).input_only).toBe(true)
     await repo.setMemberRole('org-1', 'bibi', 'admin')
     expect((await bibi()).input_only).toBe(false)
+  })
+})
+
+describe('LocalRepo: "Boleh koreksi harga & tanggal"', () => {
+  it('flags staff only, independent of "Hanya input", and a role other than staff clears it', async () => {
+    const repo = new LocalRepo(emptyLocalDb())
+    await repo.insert('organization_members', { org_id: 'org-1', user_id: 'owner', email: null, role: 'owner' })
+    await repo.insert('organization_members', { org_id: 'org-1', user_id: 'bibi', email: null, role: 'staff' })
+    const bibi = async () => (await repo.list('organization_members', { where: { user_id: 'bibi' } }))[0]
+
+    await expect(repo.setMemberCanCorrect('org-1', 'owner', true)).rejects.toThrow('Hanya staf')
+    await expect(repo.setMemberCanCorrect('org-1', 'nobody', true)).rejects.toThrow('Anggota tidak ditemukan.')
+
+    await repo.setMemberCanCorrect('org-1', 'bibi', true)
+    expect((await bibi()).can_correct).toBe(true)
+    expect((await bibi()).input_only).toBeUndefined()
+    await repo.setMemberRole('org-1', 'bibi', 'staff')
+    expect((await bibi()).can_correct).toBe(true)
+    await repo.setMemberRole('org-1', 'bibi', 'admin')
+    expect((await bibi()).can_correct).toBe(false)
+  })
+})
+
+describe('LocalRepo.reviseCheckout (mirrors public.revise_checkout)', () => {
+  const stay = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    org_id: 'o1',
+    property_id: 'P1',
+    room_id: 'R1',
+    tenant_id: 'T1',
+    period_type: 'monthly' as const,
+    price_per_period: 1_500_000,
+    deposit_amount: 0,
+    start_date: '2026-09-01',
+    end_date: '2026-09-19',
+    status: 'ended' as const,
+    checkout_date: '2026-09-20',
+    notes: null,
+    ...over,
+  })
+  async function seed(over: Record<string, unknown> = {}) {
+    const repo = new LocalRepo(emptyLocalDb(), { today: () => '2026-10-23' })
+    await repo.insert('leases', stay('L1', over))
+    const bill = (id: string, start: string, end: string, status: 'paid' | 'void') =>
+      repo.insert('invoices', {
+        id,
+        org_id: 'o1',
+        property_id: 'P1',
+        lease_id: 'L1',
+        invoice_number: id,
+        period_type: null,
+        period_start: start,
+        period_end: end,
+        quantity: 1,
+        base_amount: 1_500_000,
+        addons_amount: 0,
+        extra_amount: 0,
+        discount_amount: 0,
+        total_amount: 1_500_000,
+        due_date: start,
+        status,
+        notes: null,
+      })
+    await bill('SEP', '2026-09-01', '2026-09-30', 'paid')
+    await bill('OCT', '2026-10-01', '2026-10-31', 'void')
+    const lease = async () => (await repo.get('leases', 'L1'))!
+    return { repo, lease }
+  }
+
+  it('an earlier day: check-out, last night and a note change; no invoice or payment does', async () => {
+    const { repo, lease } = await seed({ notes: 'Lantai bawah ' })
+    const invoices = await repo.list('invoices')
+    await repo.reviseCheckout('L1', '2026-09-20', '2026-09-18')
+    expect(await lease()).toMatchObject({
+      status: 'ended',
+      checkout_date: '2026-09-18',
+      end_date: '2026-09-17',
+      notes: 'Lantai bawah\nTanggal check-out dikoreksi dari 20 Sep 2026 ke 18 Sep 2026 (23 Okt 2026)',
+    })
+    expect(await repo.list('invoices')).toEqual(invoices)
+    expect(await repo.list('payments')).toEqual([])
+  })
+
+  it('a later day: the last night follows up to the last billed night of the standing rent invoices', async () => {
+    const { repo, lease } = await seed()
+    await repo.reviseCheckout('L1', '2026-09-20', '2026-09-25')
+    expect(await lease()).toMatchObject({ checkout_date: '2026-09-25', end_date: '2026-09-24' })
+    // past the billed nights: the void October bill does not count
+    await repo.reviseCheckout('L1', '2026-09-25', '2026-10-10')
+    expect(await lease()).toMatchObject({ checkout_date: '2026-10-10', end_date: '2026-09-30' })
+  })
+
+  it('the start day keeps the last night on the start date', async () => {
+    const { repo, lease } = await seed()
+    await repo.reviseCheckout('L1', '2026-09-20', '2026-09-01')
+    expect(await lease()).toMatchObject({ checkout_date: '2026-09-01', end_date: '2026-09-01' })
+  })
+
+  it('refuses with nothing written', async () => {
+    const { repo, lease } = await seed()
+    const before = await lease()
+    await expect(repo.reviseCheckout('nope', '2026-09-20', '2026-09-18')).rejects.toThrow('Sewa tidak ditemukan.')
+    await expect(repo.reviseCheckout('L1', '2026-09-20', '2026-09-18', 'other-org')).rejects.toThrow('Sewa tidak ditemukan.')
+    await expect(repo.reviseCheckout('L1', '2026-09-20', '')).rejects.toThrow(REVISE_CHECKOUT_INCOMPLETE_MESSAGE)
+    await expect(repo.reviseCheckout('L1', '2026-09-19', '2026-09-18')).rejects.toBeInstanceOf(StaleWriteError)
+    await expect(repo.reviseCheckout('L1', '2026-09-20', '2026-09-20')).rejects.toThrow(REVISE_CHECKOUT_SAME_DATE_MESSAGE)
+    await expect(repo.reviseCheckout('L1', '2026-09-20', '2026-08-31')).rejects.toThrow(REVISE_CHECKOUT_BEFORE_START_MESSAGE)
+    expect(await lease()).toEqual(before)
+
+    const active = await seed({ status: 'active', checkout_date: null })
+    await expect(active.repo.reviseCheckout('L1', '2026-09-20', '2026-09-18')).rejects.toThrow(REVISE_CHECKOUT_NOT_ENDED_MESSAGE)
+  })
+
+  it.each<[string, Record<string, unknown>, boolean]>([
+    ['a running stay from the 22nd', { start_date: '2026-09-22', end_date: '2026-10-21', status: 'active', checkout_date: null }, true],
+    ['a past stay that ended', { start_date: '2026-09-22', end_date: '2026-09-23', checkout_date: '2026-09-24' }, true],
+    // it starts on the night after the new stay's last one
+    ['a stay from the new check-out day', { start_date: '2026-09-25', end_date: '2026-10-24', status: 'active', checkout_date: null }, false],
+    ['a cancelled booking', { start_date: '2026-09-22', end_date: '2026-10-21', status: 'cancelled', checkout_date: null }, false],
+    ['another room', { room_id: 'R2', start_date: '2026-09-22', end_date: '2026-10-21', status: 'active', checkout_date: null }, false],
+    // it left on the 20th, the day the corrected stay was said to leave: none of the added nights is its
+    ['the stay before', { start_date: '2026-08-01', end_date: '2026-09-19', checkout_date: '2026-09-20' }, false],
+  ])('a later day against %s', async (_name, other, refused) => {
+    const { repo, lease } = await seed()
+    // inserted as history first, then given its state (the double-booking guard is not what is tested here)
+    await repo.insert('leases', stay('L2', { tenant_id: 'T2', ...other }))
+    const revise = repo.reviseCheckout('L1', '2026-09-20', '2026-09-25')
+    if (refused) {
+      await expect(revise).rejects.toThrow(LEASE_OVERLAP_MESSAGE)
+      expect((await lease()).checkout_date).toBe('2026-09-20')
+    } else {
+      await revise
+      expect((await lease()).checkout_date).toBe('2026-09-25')
+    }
   })
 })

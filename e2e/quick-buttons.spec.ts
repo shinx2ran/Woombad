@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { fillMoney } from './money'
+import { fillMoney, tickStayCheck } from './money'
 
 async function loginDemo(page: Page) {
   await page.goto('/login')
@@ -66,6 +66,7 @@ test.describe('Tombol cepat: papan kamar (SPEC 7.4)', () => {
     await expect(summary).toContainText('Check-out 13 Okt 2026')
     await expect(summary).toContainText('Lunas Rp 360.000')
 
+    await tickStayCheck(form)
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
     await expect(page.getByText(/HP penyewa belum diisi/)).toBeVisible()

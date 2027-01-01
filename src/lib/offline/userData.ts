@@ -8,6 +8,8 @@ export interface CachedMembership {
   role: MemberRole
   /** "Hanya input" staff member; absent in a copy stored before the flag existed (= false) */
   inputOnly?: boolean
+  /** may correct saved prices and dates; absent in a copy stored before the flag existed (a staff member: false) */
+  canCorrect?: boolean
 }
 
 const USER_KEY = 'meta:userId'

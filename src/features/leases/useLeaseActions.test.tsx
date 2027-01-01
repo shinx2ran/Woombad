@@ -7,15 +7,16 @@ import { DELETE_DENIED_MESSAGE, VOID_PAID_INVOICE_MESSAGE, bindOrg, type OrgRepo
 import { outstandingInvoices, summarizeFinance } from '../../domain/finance'
 import { LEASE_DATA_CHANGED_MESSAGE, type DepositSettlement } from './leaseUtils'
 
-const state: { repo: OrgRepo | null; role: MemberRole } = { repo: null, role: 'owner' }
+const state: { repo: OrgRepo | null; role: MemberRole; canCorrect?: boolean } = { repo: null, role: 'owner' }
 const invalidate = vi.fn(async (..._tables: string[]) => undefined)
 
 vi.mock('../../hooks/useOrg', () => ({
-  useOrg: () => ({ org: { id: 'org-1', name: 'Kos' }, repo: state.repo, role: state.role }),
+  useOrg: () => ({ org: { id: 'org-1', name: 'Kos' }, repo: state.repo, role: state.role, canCorrect: state.canCorrect }),
 }))
 vi.mock('../../hooks/useTable', () => ({ useInvalidate: () => invalidate }))
 
-import { useLeaseActions } from './useLeaseActions'
+import { CorrectionPartialError, useLeaseActions } from './useLeaseActions'
+import { correctionBase, initialCorrection, type CorrectionForm } from './correctionModel'
 
 const ORG = 'org-1'
 const SEP = 'inv-sep'
@@ -31,6 +32,7 @@ async function seed(opts: { start?: string; dp?: number; deposit?: number } = {}
   repo = bindOrg(local, ORG)
   state.repo = repo
   state.role = 'owner'
+  state.canCorrect = undefined
   await repo.insert('properties', { id: 'P1', name: 'Kos A', address: null, notes: null, payment_info: null } as never)
   lease = await repo.insert('leases', {
     property_id: 'P1',
@@ -559,5 +561,182 @@ describe('a rent payment is never recorded twice by accident (SPEC 7.33.2)', () 
       actions().recordRentPayment({ invoice: oct, lease: before.lease, payments: before.payments, ...pay({ amount: 400_000, method: 'deposit', settleWithDiscount: true }) }),
     ).rejects.toThrow('Jaminan yang dipegang hanya Rp 100.000.')
     expect(byId((await data()).invoices, OCT)).toMatchObject({ discount_amount: 0, total_amount: 1_500_000 })
+  })
+})
+
+describe('"Boleh koreksi harga & tanggal": a flagged staff member', () => {
+  async function asCorrector(opts: Parameters<typeof seed>[0] = {}) {
+    await seed(opts)
+    state.role = 'staff'
+    state.canCorrect = true
+    return data()
+  }
+
+  it('gets the update rights and the lease terms, not the removals', async () => {
+    await asCorrector()
+    expect(actions()).toMatchObject({ isAdmin: false, canUpdateInvoices: true, canUpdatePayments: true, canEditLeaseTerms: true, canEditInvoices: false })
+    state.canCorrect = false
+    expect(actions()).toMatchObject({ isAdmin: false, canUpdateInvoices: false, canUpdatePayments: false, canEditLeaseTerms: false, canEditInvoices: false })
+  })
+
+  it('corrects an invoice amount and a payment', async () => {
+    const before = await asCorrector()
+    await actions().updateInvoice(byId(before.invoices, SEP), before.payments, { base_amount: 1_400_000, extra_amount: 0, discount_amount: 0, notes: null })
+    expect(byId((await data()).invoices, SEP)).toMatchObject({ base_amount: 1_400_000, total_amount: 1_400_000 })
+    const dp = before.payments.find((p) => p.invoice_id === OCT) as Payment
+    const ctx = { invoice: byId(before.invoices, OCT), payments: before.payments, lease: before.lease, expenses: before.expenses }
+    await actions().updatePayment(dp, { amount: 400_000, paid_at: '2026-09-11', method: 'cash', notes: 'salah ketik' }, ctx)
+    expect(await repo.get('payments', dp.id)).toMatchObject({ amount: 400_000, paid_at: '2026-09-11', method: 'cash', notes: 'salah ketik' })
+  })
+
+  it('moves the start date and sets the price of the lease', async () => {
+    const before = await asCorrector()
+    await actions().redateLease({ lease: before.lease, invoices: before.invoices, newStart: '2026-08-18' })
+    const moved = (await data()).lease
+    expect(moved.start_date).toBe('2026-08-18')
+    await actions().issueInvoice({ lease: moved, addons: [], quantity: 1, pricePerPeriod: 1_600_000, makePermanent: true, notes: null, existingInvoices: (await data()).invoices, orgInvoices: (await data()).invoices })
+    expect((await data()).lease.price_per_period).toBe(1_600_000)
+  })
+
+  it('may not void or delete an invoice, delete a payment, cancel the lease or mark a proof as checked', async () => {
+    const before = await asCorrector()
+    const nov = byId(before.invoices, NOV)
+    const dp = before.payments[0]
+    await expect(actions().voidInvoice(nov, before.lease, before.invoices, before.payments)).rejects.toThrow('Hanya pemilik/admin')
+    await expect(actions().deleteInvoice(nov, before.lease, before.invoices, before.payments)).rejects.toThrow('Hanya pemilik/admin')
+    await expect(actions().deletePayment(dp)).rejects.toThrow('Hanya pemilik/admin')
+    await expect(actions().markProofChecked({ ...dp, proof_path: 'x.jpg' }, before.payments)).rejects.toThrow('Hanya pemilik/admin')
+    await expect(
+      actions().cancelLease({ lease: before.lease, invoices: before.invoices, payments: before.payments, partialDecisions: { [OCT]: 'refund' }, settlement: noSettlement(), dateISO: '2026-09-15' }),
+    ).rejects.toThrow('Hanya pemilik/admin')
+    // a check-out that would have to void later invoices still needs an owner/admin
+    await expect(
+      actions().checkout({ lease: before.lease, checkoutDate: '2026-09-20', invoices: before.invoices, payments: before.payments, settlement: noSettlement(), partialDecisions: { [OCT]: 'refund' } }),
+    ).rejects.toThrow('Hanya pemilik/admin')
+    expect(await data()).toEqual(before)
+  })
+
+  it('without the flag, a staff member is refused each correction as before', async () => {
+    const before = await asCorrector()
+    state.canCorrect = false
+    await expect(actions().updateInvoice(byId(before.invoices, SEP), before.payments, { extra_amount: 10_000, discount_amount: 0, notes: null })).rejects.toThrow('Hanya pemilik/admin')
+    const dp = before.payments[0]
+    const ctx = { invoice: byId(before.invoices, OCT), payments: before.payments, lease: before.lease, expenses: before.expenses }
+    await expect(actions().updatePayment(dp, { amount: 400_000, paid_at: dp.paid_at, method: dp.method, notes: dp.notes }, ctx)).rejects.toThrow('Hanya pemilik/admin')
+    await expect(actions().redateLease({ lease: before.lease, invoices: before.invoices, newStart: '2026-08-18' })).rejects.toThrow('Hanya pemilik/admin')
+    expect(await data()).toEqual(before)
+  })
+})
+
+describe("correctLease ('Koreksi harga / tanggal', SPEC 7.37)", () => {
+  /** every write, in order; `fail` makes the first write of that name throw */
+  function recordWrites(fail?: string): string[] {
+    const writes: string[] = []
+    const real = repo
+    const step = (name: string) => {
+      writes.push(name)
+      if (name === fail) throw new Error('Sambungan terputus.')
+    }
+    state.repo = {
+      ...real,
+      update: (async (table: 'leases', id: string, patch: Record<string, unknown>) => {
+        step(table === 'leases' && 'notes' in patch ? 'note' : table)
+        return real.update(table, id, patch)
+      }) as OrgRepo['update'],
+      redateLease: async (input) => {
+        step('redate')
+        return real.redateLease(input)
+      },
+      reviseCheckout: async (id, from, to) => {
+        step('checkout')
+        return real.reviseCheckout(id, from, to)
+      },
+    }
+    return writes
+  }
+
+  /** the latest invoice (NOV) with one payment of the full 1.500.000 */
+  async function stay(patch: Partial<Lease> = {}) {
+    await seed()
+    await repo.insert('payments', { property_id: 'P1', invoice_id: NOV, lease_id: lease.id, amount: 1_500_000, paid_at: '2026-11-01', method: 'cash', kind: 'rent', notes: null })
+    if (Object.keys(patch).length) await repo.update('leases', lease.id, patch)
+    const d = await data()
+    return correctionBase(d.lease, d.invoices, d.payments)
+  }
+
+  const correct = (base: ReturnType<typeof correctionBase>, patch: Partial<CorrectionForm>) =>
+    actions().correctLease({ base, form: { ...initialCorrection(base), ...patch }, standardRate: 1_500_000, skipped: [], today: '2026-11-05' })
+
+  it('saves in order: check-in, invoice, payment, price and deposit, then one note line', async () => {
+    const base = await stay()
+    state.role = 'staff'
+    state.canCorrect = true
+    const writes = recordWrites()
+    await correct(base, { startDate: '2026-09-02', total: 1_600_000, received: 1_600_000, deposit: 200_000, reason: 'salah ketik' })
+    // the second 'invoices' is the status of the paid invoice (Mode Demo writes it; online a trigger does)
+    expect(writes).toEqual(['redate', 'invoices', 'payments', 'invoices', 'leases', 'note'])
+    const after = await data()
+    expect(byId(after.invoices, NOV)).toMatchObject({ period_start: '2026-11-02', total_amount: 1_600_000, base_amount: 1_600_000 })
+    // earlier invoices are never re-priced
+    expect(byId(after.invoices, SEP).total_amount).toBe(1_500_000)
+    expect(after.payments.find((p) => p.invoice_id === NOV)?.amount).toBe(1_600_000)
+    expect(after.lease).toMatchObject({ start_date: '2026-09-02', price_per_period: 1_600_000, deposit_amount: 200_000 })
+    expect(after.lease.notes).toContain('Koreksi 5 Nov 2026: tanggal masuk 1 Sep 2026 → 2 Sep 2026')
+    expect(after.lease.notes).toContain('; alasan: salah ketik')
+    expect(invalidate).toHaveBeenCalledWith('leases', 'invoices', 'payments')
+  })
+
+  it('an ended lease: the check-out day goes last, through reviseCheckout', async () => {
+    const base = await stay({ status: 'ended', checkout_date: '2026-12-01' })
+    const writes = recordWrites()
+    await correct(base, { total: 1_550_000, checkoutDate: '2026-12-02' })
+    expect(writes).toEqual(['invoices', 'leases', 'checkout', 'note'])
+    expect((await data()).lease).toMatchObject({ checkout_date: '2026-12-02', price_per_period: 1_550_000 })
+  })
+
+  it('lowering total and payment together writes the payment first', async () => {
+    const base = await stay()
+    const writes = recordWrites()
+    await correct(base, { total: 1_400_000, received: 1_400_000 })
+    expect(writes.slice(0, 2)).toEqual(['payments', 'invoices'])
+    expect(byId((await data()).invoices, NOV)).toMatchObject({ total_amount: 1_400_000, status: 'paid' })
+  })
+
+  it('a failure after an earlier step says what was saved and what was not', async () => {
+    const base = await stay()
+    recordWrites('payments')
+    const error = await correct(base, { total: 1_600_000, received: 1_600_000 }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(CorrectionPartialError)
+    expect((error as CorrectionPartialError).saved).toEqual(['total sewa'])
+    expect((error as CorrectionPartialError).unsaved).toEqual(['uang sewa diterima', 'harga sewa'])
+    expect((error as Error).message).toContain('BELUM tersimpan: uang sewa diterima, harga sewa. Sebab: Sambungan terputus.')
+    const after = await data()
+    expect(byId(after.invoices, NOV).total_amount).toBe(1_600_000)
+    expect(after.lease).toMatchObject({ price_per_period: 1_500_000, notes: null })
+    expect(invalidate).toHaveBeenCalledWith('leases', 'invoices', 'payments')
+  })
+
+  it('a failure at the first step is the plain error; a failed note is a warning', async () => {
+    let base = await stay()
+    recordWrites('invoices')
+    await expect(correct(base, { total: 1_600_000 })).rejects.toThrow(/^Sambungan terputus\.$/)
+
+    base = await stay()
+    recordWrites('note')
+    const result = await correct(base, { deposit: 300_000 })
+    expect(result.noteWarning).toContain('catatan koreksinya gagal ditulis')
+    expect((await data()).lease.deposit_amount).toBe(300_000)
+  })
+
+  it('refused before any write: no flag, a stale screen, or nothing changed', async () => {
+    const base = await stay()
+    const writes = recordWrites()
+    state.role = 'staff'
+    state.canCorrect = false
+    await expect(correct(base, { total: 1_600_000 })).rejects.toThrow('izin koreksi')
+    state.canCorrect = true
+    await expect(correct(base, {})).rejects.toThrow('Belum ada yang diubah.')
+    await expect(correct({ ...base, lease: { ...base.lease, deposit_amount: 5 } }, { total: 1_600_000 })).rejects.toThrow(LEASE_DATA_CHANGED_MESSAGE)
+    expect(writes).toEqual([])
   })
 })

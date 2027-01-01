@@ -173,6 +173,11 @@ export class SupabaseRepo implements Repo {
     if (error) throw new Error(translateDbError(error))
   }
 
+  async setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void> {
+    const { error } = await this.sb.rpc('set_member_can_correct', { p_org_id: orgId, p_user_id: userId, p_can_correct: value })
+    if (error) throw new Error(translateDbError(error))
+  }
+
   async uploadFile(bucket: StorageBucket, path: string, file: Blob, contentType?: string): Promise<string | null> {
     // a proof photo is never overwritten; "already there" means this very upload arrived before (SPEC 7.36)
     const proof = isProofFile(bucket, path)
@@ -209,6 +214,15 @@ export class SupabaseRepo implements Repo {
       p_note: input.note,
     })
     // SQLSTATE WB002: the lease or its invoices changed since the screen read them; nothing was written
+    if (error?.code === 'WB002') throw new StaleWriteError(error.message)
+    // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was written
+    if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
+    if (error) throw new Error(translateDbError(error))
+  }
+
+  async reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string): Promise<void> {
+    const { error } = await this.sb.rpc('revise_checkout', { p_lease_id: leaseId, p_expected_checkout: expectedCheckout, p_new_checkout: newCheckout })
+    // SQLSTATE WB002: the check-out day changed since the screen read it; nothing was written
     if (error?.code === 'WB002') throw new StaleWriteError(error.message)
     // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was written
     if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)

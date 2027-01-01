@@ -164,7 +164,8 @@ declare
     'set_member_role(uuid,uuid,text)', 'remove_member(uuid,uuid)', 'recalc_invoice_status(uuid)',
     'redate_lease(uuid,date,date,date,jsonb,text)',
     'is_org_member(uuid)', 'is_org_admin(uuid)', 'is_org_owner(uuid)', 'path_org_id(text)', 'invoice_status_for(bigint,bigint)',
-    'set_member_input_only(uuid,uuid,boolean)', 'is_input_only(uuid)'];
+    'set_member_input_only(uuid,uuid,boolean)', 'is_input_only(uuid)',
+    'set_member_can_correct(uuid,uuid,boolean)', 'can_correct_terms(uuid)', 'revise_checkout(uuid,date,date)'];
 begin
   -- secrets: RLS on, no policies, no table privileges for the API roles
   foreach t in array secret loop

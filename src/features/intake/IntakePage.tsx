@@ -278,7 +278,7 @@ export function IntakePage() {
               tenantName={lease ? data.tenantById.get(lease.tenant_id)?.full_name : undefined}
               onOpenLease={(id) => {
                 update(() => ({ checkout: pick.room ? { leaseId: id, room: pick.room.name, entry } : null }))
-                navigate(`/sewa/${id}`)
+                navigate(`/sewa/${id}?action=checkout`)
               }}
               onDismiss={() => dismiss(entry)}
             />

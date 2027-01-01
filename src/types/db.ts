@@ -127,6 +127,11 @@ export interface OrganizationMember extends BaseRow {
   role: MemberRole
   /** staff only ("Hanya input"): may only record. Optional: rows cached before the column existed read as false */
   input_only?: boolean
+  /**
+   * staff only ("Boleh koreksi harga & tanggal"): may correct saved prices, dates and money. Optional for the same reason
+   * as input_only.
+   */
+  can_correct?: boolean
 }
 
 /**

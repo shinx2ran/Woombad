@@ -5,7 +5,16 @@ import { formatDate } from '../../../lib/format'
 import { MEMBER_ROLE_LABEL, MEMBER_ROLES, type MemberRole, type OrganizationMember } from '../../../types/db'
 import { errorMessage } from '../../auth/networkError'
 import { RoleOptions } from './RoleOptions'
-import { canChangeRole, canRemoveMember, canSetInputOnly, INPUT_ONLY_HELP, INPUT_ONLY_LABEL } from './permissions'
+import {
+  canChangeRole,
+  canRemoveMember,
+  canSetCanCorrect,
+  canSetInputOnly,
+  CAN_CORRECT_HELP,
+  CAN_CORRECT_LABEL,
+  INPUT_ONLY_HELP,
+  INPUT_ONLY_LABEL,
+} from './permissions'
 
 const ROLE_TONE = { owner: 'brand', admin: 'info', staff: 'neutral' } as const
 
@@ -19,6 +28,7 @@ export function MemberList({
   currentUserId,
   onChangeRole,
   onSetInputOnly,
+  onSetCanCorrect,
   onRemove,
 }: {
   members: OrganizationMember[]
@@ -26,6 +36,7 @@ export function MemberList({
   currentUserId: string
   onChangeRole: (member: OrganizationMember, role: MemberRole) => Promise<void>
   onSetInputOnly: (member: OrganizationMember, inputOnly: boolean) => Promise<void>
+  onSetCanCorrect: (member: OrganizationMember, value: boolean) => Promise<void>
   onRemove: (member: OrganizationMember) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -65,7 +76,22 @@ export function MemberList({
                 <div className="flex items-center gap-3 py-2.5">{body}</div>
               )}
               {canSetInputOnly(myRole, m, currentUserId) && (
-                <InputOnlySwitch name={memberName(m)} checked={m.input_only === true} onChange={(value) => onSetInputOnly(m, value)} />
+                <MemberSwitch
+                  label={INPUT_ONLY_LABEL}
+                  help={INPUT_ONLY_HELP}
+                  name={memberName(m)}
+                  checked={m.input_only === true}
+                  onChange={(value) => onSetInputOnly(m, value)}
+                />
+              )}
+              {canSetCanCorrect(myRole, m, currentUserId) && (
+                <MemberSwitch
+                  label={CAN_CORRECT_LABEL}
+                  help={CAN_CORRECT_HELP}
+                  name={memberName(m)}
+                  checked={m.can_correct === true}
+                  onChange={(value) => onSetCanCorrect(m, value)}
+                />
               )}
             </li>
           )
@@ -89,7 +115,7 @@ export function MemberList({
 }
 
 /** Saved at once (online only). It sits below the row, outside the button that opens "Atur anggota". */
-function InputOnlySwitch({ name, checked, onChange }: { name: string; checked: boolean; onChange: (value: boolean) => Promise<void> }) {
+function MemberSwitch({ label, help, name, checked, onChange }: { label: string; help: string; name: string; checked: boolean; onChange: (value: boolean) => Promise<void> }) {
   const helpId = useId()
   const [pending, setPending] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -116,13 +142,13 @@ function InputOnlySwitch({ name, checked, onChange }: { name: string; checked: b
           checked={pending ?? checked}
           disabled={pending !== null}
           onChange={(e) => void change(e.target.checked)}
-          aria-label={`${INPUT_ONLY_LABEL}: ${name}`}
+          aria-label={`${label}: ${name}`}
           aria-describedby={helpId}
         />
-        {INPUT_ONLY_LABEL}
+        {label}
       </label>
       <p id={helpId} className="mt-0.5 pl-6 text-xs text-slate-500">
-        {INPUT_ONLY_HELP}
+        {help}
       </p>
       {error && (
         <p role="alert" className="mt-1 pl-6 text-xs text-red-600">

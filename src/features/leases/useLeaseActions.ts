@@ -17,6 +17,7 @@ import {
   type InvoiceDraft,
   type InvoiceDraftInput,
 } from '../../domain/billing'
+import { correctionDataChanged, correctionNoteLine, editablePayment, planCorrection, type CorrectionBase, type CorrectionForm, type CorrectionPlan } from './correctionModel'
 import { CHARGE_PAYMENT_NOTE, chargeInvoiceRow, hasChargeErrors, validateCharge, type ChargeInput, type ChargePayWith } from './charges'
 import { formatCheckout, formatDate, formatRupiah, todayISO } from '../../lib/format'
 import { guardedNights, overlappingLease } from '../../domain/occupancy'
@@ -28,6 +29,7 @@ import {
   VEHICLE_PLATE_INACTIVE_MESSAGE,
   addonAmountUpdates,
   allocateAcrossInvoices,
+  appendLeaseNote,
   appendMoveNote,
   cancelledLeaseEndDate,
   closingInvoiceWrites,
@@ -83,6 +85,43 @@ export class ChargeSavedError extends Error {
 }
 
 export const CHARGE_CANCELLED_MESSAGE = 'Sewa yang dibatalkan tidak bisa diberi biaya tambahan.'
+export const CORRECTION_STAFF_MESSAGE = 'Hanya pemilik/admin atau staf yang diberi izin koreksi yang dapat mengubah data ini.'
+export const CORRECTION_CANCELLED_MESSAGE = 'Sewa yang dibatalkan tidak bisa dikoreksi.'
+export const CORRECTION_NOTHING_MESSAGE = 'Belum ada yang diubah.'
+
+/** correctLease saved some steps and then failed (SPEC 7.37): the dialog says which and does not save again. */
+export class CorrectionPartialError extends Error {
+  readonly saved: string[]
+  readonly unsaved: string[]
+  constructor(saved: string[], unsaved: string[], detail: string) {
+    super(
+      `Hanya sebagian tersimpan. Sudah tersimpan: ${saved.join(', ')}. BELUM tersimpan: ${unsaved.join(', ')}. Sebab: ${detail}. ` +
+        'Tutup, periksa angka di halaman sewa, lalu koreksi lagi yang belum.',
+    )
+    this.name = 'CorrectionPartialError'
+    this.saved = saved
+    this.unsaved = unsaved
+  }
+}
+
+export interface CorrectLeaseInput {
+  /** what the dialog was opened on (correctionBase) */
+  base: CorrectionBase
+  form: CorrectionForm
+  /** the room's rate for the lease's period type, null when unset */
+  standardRate: number | null
+  /** the warnings the person ticked away, in plain words (skippedWarnings) */
+  skipped: string[]
+  tenants?: Pick<Tenant, 'id' | 'full_name'>[]
+  /** the day written in the note; default today */
+  today?: string
+}
+
+export interface CorrectLeaseResult {
+  plan: CorrectionPlan
+  /** everything is saved except the note line */
+  noteWarning?: string
+}
 
 /** The error's own words without its closing full stop: it is quoted mid-sentence ('…: <detail>. Bayar …'). */
 export function errorDetail(err: unknown): string {
@@ -195,7 +234,7 @@ export interface CancelInput {
 }
 
 export function useLeaseActions() {
-  const { repo, role, inputOnly } = useOrg()
+  const { repo, role, inputOnly, canCorrect } = useOrg()
   const invalidate = useInvalidate()
 
   return useMemo(() => {
@@ -203,11 +242,17 @@ export function useLeaseActions() {
     // In Supabase mode a trigger maintains invoices.status and staff cannot update invoices (RLS);
     // in demo mode the UI must persist the derived status itself (SPEC section 3).
     const canWriteInvoiceStatus = repo.mode === 'local' || isAdmin
-    // Staff may never edit/void invoices or delete payments (SPEC 3, 6.2); the UI hides those actions and the
-    // actions refuse them before any write, so a multi-step action never stops half-way.
+    // "Boleh koreksi harga & tanggal": owners/admins, and the staff members they flagged (organization_members.can_correct)
+    const corrects = isAdmin || canCorrect === true
+    // Staff may never void or delete invoices, delete payments or cancel a lease (SPEC 3, 6.2); the UI hides those actions
+    // and the actions refuse them before any write, so a multi-step action never stops half-way. canEditInvoices covers
+    // voiding, deleting and closing; correcting saved figures is canUpdateInvoices / canUpdatePayments.
     const canEditInvoices = isAdmin
-    // Staff may extend, check out and move rooms, but never change a lease's price, deposit or type (SPEC 6.2).
-    const canEditLeaseTerms = isAdmin
+    const canUpdateInvoices = corrects
+    const canUpdatePayments = corrects
+    // Staff may extend, check out and move rooms, but change a lease's price, deposit, type or start date only when
+    // allowed to correct (SPEC 6.2).
+    const canEditLeaseTerms = corrects
     const STAFF_INVOICE_ERROR = 'Hanya pemilik/admin yang dapat mengubah tagihan.'
     const STAFF_TERMS_ERROR = 'Hanya pemilik/admin yang dapat mengubah harga atau jenis sewa.'
     const STAFF_DEPOSIT_ERROR = 'Hanya pemilik/admin yang dapat mengubah deposit yang disepakati.'
@@ -352,7 +397,7 @@ export function useLeaseActions() {
       }
       const depositChange = input.depositAmount !== undefined && input.depositAmount !== input.lease.deposit_amount
       if (depositChange && (!Number.isInteger(input.depositAmount) || input.depositAmount! < 0)) throw new Error('Deposit tidak boleh negatif.')
-      // the agreed deposit is a lease term like the price: the database refuses it from staff (leases_terms_guard)
+      // the agreed deposit is a lease term like the price: the database refuses it from other staff (leases_terms_guard)
       if (depositChange && !canEditLeaseTerms) throw new Error(STAFF_DEPOSIT_ERROR)
       const typeSwitch = (input.makePermanent ?? false) && input.periodType !== undefined && input.periodType !== input.lease.period_type
       if (typeSwitch && !canWriteInvoiceStatus && invoicesToPinType(input.lease, input.existingInvoices, input.periodType).length > 0) {
@@ -431,7 +476,7 @@ export function useLeaseActions() {
       if (outstanding <= 0) throw new Error('Tagihan ini sudah lunas.')
 
       const settling = input.amount < outstanding && !!input.settleWithDiscount
-      if (settling && !canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
+      if (settling && !canUpdateInvoices) throw new Error(STAFF_INVOICE_ERROR)
       // A discount changes the invoice's total (a price change): online only, so it is never queued ahead of its payment.
       // Everything below then runs with queueing off: when the connection drops after the discount, the payment is not
       // queued behind it.
@@ -628,13 +673,16 @@ export function useLeaseActions() {
       }
     }
 
-    /** `base_amount` (harga sewa of this invoice, SPEC 7.5) is optional: left out, the stored one stays. */
+    /**
+     * `base_amount` (harga sewa of this invoice, SPEC 7.5) is optional: left out, the stored one stays. So is
+     * `period_end` (the last night), which only a correction of the check-out day moves (SPEC 7.37).
+     */
     async function updateInvoice(
       invoice: Invoice,
       payments: Payment[],
-      patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number },
+      patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number; period_end?: string },
     ): Promise<void> {
-      if (!canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
+      if (!canUpdateInvoices) throw new Error(STAFF_INVOICE_ERROR)
       const base = patch.base_amount ?? invoice.base_amount
       if (patch.extra_amount < 0 || patch.discount_amount < 0 || base < 0) throw new Error('Nilai tidak boleh negatif.')
       const total = base + invoice.addons_amount + patch.extra_amount - patch.discount_amount
@@ -646,6 +694,7 @@ export function useLeaseActions() {
       await assertInvoiceUnchanged(invoice)
       await repo.update('invoices', invoice.id, {
         ...(base !== invoice.base_amount ? { base_amount: base } : {}),
+        ...(patch.period_end !== undefined && patch.period_end !== invoice.period_end ? { period_end: patch.period_end } : {}),
         extra_amount: patch.extra_amount,
         discount_amount: patch.discount_amount,
         total_amount: total,
@@ -689,9 +738,9 @@ export function useLeaseActions() {
       await invalidate('invoices', 'leases')
     }
 
-    /** SPEC 7.5: correct a payment's amount, date, method or note (owner/admin); the invoice status follows. */
+    /** SPEC 7.5: correct a payment's amount, date, method or note (owner/admin or can_correct); the invoice status follows. */
     async function updatePayment(payment: Payment, patch: PaymentEditPatch, ctx: PaymentEditContext): Promise<void> {
-      if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat mengubah pembayaran.')
+      if (!canUpdatePayments) throw new Error('Hanya pemilik/admin yang dapat mengubah pembayaran.')
       const error = validatePaymentEdit(payment, patch, ctx)
       if (error) throw new Error(error)
       await repo.update('payments', payment.id, { amount: patch.amount, paid_at: patch.paid_at, method: patch.method, notes: patch.notes })
@@ -849,6 +898,7 @@ export function useLeaseActions() {
     /** SPEC 2b.4: void unpaid invoices, close partial ones per decision, settle the deposit, status cancelled. */
     async function cancelLease(input: CancelInput): Promise<void> {
       const { lease, invoices, payments, partialDecisions, settlement, dateISO } = input
+      if (!isAdmin) throw new Error('Hanya pemilik/admin yang dapat membatalkan sewa.')
       if (!dateISO) throw new Error('Tanggal pembatalan wajib diisi.')
       const live = invoices.filter((inv) => inv.lease_id === lease.id && inv.status !== 'void')
       const unpaid = live.filter((inv) => paidAmountFor(inv.id, payments) === 0)
@@ -990,7 +1040,7 @@ export function useLeaseActions() {
 
     /**
      * SPEC 7.6: move an active lease (reservations included) and every one of its invoices to the right start date.
-     * Staff and ended/cancelled leases are refused before any read or write. The lease, its invoices and the room's
+     * Staff without can_correct and ended/cancelled leases are refused before any read or write. The lease, its invoices and the room's
      * leases are read fresh; when they no longer match what the dialog previewed (redateDataChanged) nothing is written.
      * The plan is rebuilt from the fresh rows (planLeaseRedate) and written in ONE operation (repo.redateLease: the
      * redate_lease RPC online, one LocalRepo write in Mode Demo), which refuses again when the start or the invoice list
@@ -1024,10 +1074,128 @@ export function useLeaseActions() {
       }
     }
 
+    /**
+     * SPEC 7.37 'Koreksi harga / tanggal' (owner/admin or can_correct, needs the server). Everything is checked on fresh
+     * rows before the first write; then, in this order: check-in (redateLease), the latest rent invoice, its payment
+     * (before the invoice when the total drops below what is recorded as paid), the lease's price / deposit / end, the
+     * check-out day of an ended lease (reviseCheckout) and one note line. A failure after an earlier step was saved is a
+     * CorrectionPartialError naming what was saved and what was not.
+     */
+    async function correctLease(input: CorrectLeaseInput): Promise<CorrectLeaseResult> {
+      if (!corrects) throw new Error(CORRECTION_STAFF_MESSAGE)
+      const { base, form } = input
+      const { lease } = base
+      if (lease.status === 'cancelled') throw new Error(CORRECTION_CANCELLED_MESSAGE)
+      const today = input.today ?? todayISO()
+      const done: string[] = []
+      const steps: { label: string; run: () => Promise<void> }[] = []
+      try {
+        const fresh = await repo.get('leases', lease.id)
+        const freshInvoices = await repo.list('invoices', { where: { lease_id: lease.id } })
+        const freshPayments = await repo.list('payments', { where: { lease_id: lease.id } })
+        if (!fresh || correctionDataChanged(base, fresh, freshInvoices, freshPayments)) throw new Error(LEASE_DATA_CHANGED_MESSAGE)
+        const roomLeases = await repo.list('leases', { where: { room_id: fresh.room_id } })
+        const plan = planCorrection(base, form, { leases: roomLeases, tenants: input.tenants, standardRate: input.standardRate, today })
+        if (plan.error) throw new Error(plan.error)
+        if (plan.changes.length === 0) throw new Error(CORRECTION_NOTHING_MESSAGE)
+
+        if (plan.newStart !== null) {
+          const newStart = plan.newStart
+          steps.push({
+            label: 'tanggal masuk',
+            run: async () => {
+              await redateLease({ lease, invoices: base.invoices, newStart, reason: form.reason, tenants: input.tenants, today })
+            },
+          })
+        }
+
+        /** the payments of the invoice as they are after the steps so far */
+        let payments = base.payments
+        const { invoice } = base
+        const invoiceStep = async () => {
+          // a moved check-in has moved this invoice's dates: update it from its fresh row
+          const current = await repo.get('invoices', invoice!.id)
+          if (!current) throw new Error(LEASE_DATA_CHANGED_MESSAGE)
+          const patch = plan.invoicePatch!
+          await updateInvoice(current, payments, {
+            base_amount: patch.base_amount,
+            discount_amount: patch.discount_amount,
+            extra_amount: current.extra_amount,
+            notes: current.notes,
+            period_end: patch.period_end,
+          })
+        }
+        const paymentStep = async () => {
+          const payment = editablePayment(base)!
+          const current = await repo.get('invoices', invoice!.id)
+          if (!current) throw new Error(LEASE_DATA_CHANGED_MESSAGE)
+          const next = { ...payment, amount: plan.paymentAmount! }
+          await updatePayment(
+            payment,
+            { amount: next.amount, paid_at: payment.paid_at, method: payment.method, notes: payment.notes },
+            { invoice: current, payments: freshPayments, lease, expenses: [] },
+          )
+          payments = payments.map((p) => (p.id === payment.id ? next : p))
+        }
+        const money: { label: string; run: () => Promise<void> }[] = []
+        if (plan.invoicePatch) {
+          const label = form.total !== invoice!.total_amount ? 'total sewa' : 'periode tagihan'
+          money.push({ label, run: invoiceStep })
+        }
+        if (plan.paymentAmount !== null) money.push({ label: 'uang sewa diterima', run: paymentStep })
+        steps.push(...(plan.paymentFirst ? money.reverse() : money))
+
+        const { leasePatch } = plan
+        const leaseLabels = [
+          leasePatch.price_per_period !== undefined ? 'harga sewa' : null,
+          leasePatch.deposit_amount !== undefined ? 'deposit' : null,
+          leasePatch.end_date !== undefined ? 'tanggal keluar' : null,
+        ].filter(Boolean)
+        if (leaseLabels.length > 0) {
+          steps.push({
+            label: leaseLabels.join(', '),
+            run: async () => {
+              await repo.update('leases', lease.id, leasePatch)
+            },
+          })
+        }
+        if (plan.newCheckout !== null) {
+          const newCheckout = plan.newCheckout
+          steps.push({ label: 'tanggal keluar', run: () => repo.reviseCheckout(lease.id, lease.checkout_date!, newCheckout) })
+        }
+
+        for (const step of steps) {
+          try {
+            await step.run()
+          } catch (err) {
+            if (done.length === 0) throw err
+            throw new CorrectionPartialError(done, steps.slice(done.length).map((s) => s.label), errorDetail(err))
+          }
+          done.push(step.label)
+        }
+
+        try {
+          // the notes as stored now: redate_lease and revise_checkout add their own lines
+          const stored = await repo.get('leases', lease.id)
+          if (!stored) throw new Error('Sewa tidak ditemukan.')
+          const line = correctionNoteLine(plan.changes, input.skipped, form.reason, today)
+          await repo.update('leases', lease.id, { notes: appendLeaseNote(stored.notes, line) })
+        } catch (err) {
+          return { plan, noteWarning: `Perubahan sudah tersimpan, tetapi catatan koreksinya gagal ditulis: ${errorDetail(err)}.` }
+        }
+        return { plan }
+      } finally {
+        // also after a failure, so the screen shows what was saved
+        await invalidate('leases', 'invoices', 'payments')
+      }
+    }
+
     return {
       isAdmin,
       canWriteInvoiceStatus,
       canEditInvoices,
+      canUpdateInvoices,
+      canUpdatePayments,
       canEditLeaseTerms,
       syncInvoiceStatus,
       insertFromDraft,
@@ -1054,8 +1222,9 @@ export function useLeaseActions() {
       setVehiclePlate: gated(setVehiclePlate),
       setPlannedCheckout: gated(setPlannedCheckout),
       redateLease: gated(redateLease),
+      correctLease: gated(correctLease),
     }
-  }, [repo, role, inputOnly, invalidate])
+  }, [repo, role, inputOnly, canCorrect, invalidate])
 }
 
 export type LeaseActions = ReturnType<typeof useLeaseActions>

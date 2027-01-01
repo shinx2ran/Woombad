@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MemberRole } from '../../../types/db'
-import { canChangeRole, canRemoveMember, canSetInputOnly, isInvitationExpired } from './permissions'
+import { ROLE_OPTION, canChangeRole, canRemoveMember, canSetCanCorrect, canSetInputOnly, isInvitationExpired } from './permissions'
 
 const m = (user_id: string, role: MemberRole) => ({ user_id, role })
 
@@ -47,6 +47,20 @@ describe('canSetInputOnly', () => {
     expect(canSetInputOnly('owner', m('a', 'admin'), 'me')).toBe(false)
     expect(canSetInputOnly('admin', m('o', 'owner'), 'me')).toBe(false)
     expect(canSetInputOnly('admin', m('me', 'staff'), 'me')).toBe(false)
+  })
+})
+
+describe('canSetCanCorrect', () => {
+  it('owners and admins flag staff members, never themselves, admins or owners', () => {
+    expect(canSetCanCorrect('owner', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetCanCorrect('admin', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetCanCorrect('staff', m('s2', 'staff'), 'me')).toBe(false)
+    expect(canSetCanCorrect('owner', m('a', 'admin'), 'me')).toBe(false)
+    expect(canSetCanCorrect('admin', m('me', 'staff'), 'me')).toBe(false)
+  })
+
+  it('the staff role says saved prices are fixed unless the owner allows a correction', () => {
+    expect(ROLE_OPTION.staff.description).toContain('Harga yang sudah disimpan tidak bisa diubah, kecuali pemilik mengizinkan koreksi.')
   })
 })
 

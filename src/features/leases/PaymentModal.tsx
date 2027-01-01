@@ -101,8 +101,8 @@ export function PaymentModal(props: PaymentModalProps) {
 
   const baseError = invoice ? validateRentPayment(invoice, payments, amount, { method, depositHeld: deposit.held }) : 'Pilih tagihan.'
   const isExcess = Boolean(invoice) && amount > outstanding && outstanding > 0
-  // 'Anggap lunas' writes discount/total to the invoice; staff cannot update invoices (SPEC section 3).
-  const isShort = Boolean(invoice) && amount > 0 && amount < outstanding && actions.canEditInvoices
+  // 'Anggap lunas' writes discount/total to the invoice: only who may correct invoices (SPEC section 3).
+  const isShort = Boolean(invoice) && amount > 0 && amount < outstanding && actions.canUpdateInvoices
   let error = baseError
   if (isExcess && excessAsOther) {
     error = method === 'deposit' && amount > deposit.held ? `Jaminan yang dipegang hanya ${formatRupiah(deposit.held)}.` : null
@@ -335,7 +335,7 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
           value={amount}
           onChange={setAmount}
           required
-          hint={actions.isAdmin && amount > 0 && balance.agreed === 0 ? `Deposit disepakati menjadi ${formatRupiah(balance.received + amount)}.` : undefined}
+          hint={actions.canEditLeaseTerms && amount > 0 && balance.agreed === 0 ? `Deposit disepakati menjadi ${formatRupiah(balance.received + amount)}.` : undefined}
         />
         <Select
           label="Metode"

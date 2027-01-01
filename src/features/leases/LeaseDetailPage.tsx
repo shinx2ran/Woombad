@@ -50,6 +50,7 @@ import { AddonModal, CancelLeaseModal, CheckoutModal, MoveRoomModal, describeAdd
 import { unusedPaidRent } from './moveCredit'
 import { InvoiceShareModal } from '../invoices/InvoiceShareModal'
 import { RedateLeaseModal } from './RedateLeaseModal'
+import { CorrectionModal } from './CorrectionModal'
 import { PlannedCheckoutModal } from './PlannedCheckoutModal'
 import { PlateList } from './PlateInput'
 import { VehiclePlateModal } from './VehiclePlateModal'
@@ -57,7 +58,7 @@ import { ChargeModal } from './ChargeModal'
 import { PaymentProof } from '../proof/PaymentProof'
 import { chargeTitle } from './charges'
 
-type ModalKind = 'pay' | 'deposit' | 'invoice' | 'edit' | 'checkout' | 'cancel' | 'move' | 'addon' | 'redate' | 'keluar' | 'plate' | 'charge'
+type ModalKind = 'pay' | 'deposit' | 'invoice' | 'edit' | 'checkout' | 'cancel' | 'move' | 'addon' | 'redate' | 'keluar' | 'plate' | 'charge' | 'correct'
 type Confirm =
   | { kind: 'void-invoice'; invoice: Invoice }
   | { kind: 'delete-invoice'; invoice: Invoice }
@@ -110,7 +111,7 @@ export function LeaseDetailPage() {
   const timeline = useMemo(() => (lease ? invoiceTimeline(lease, data.invoices, data.payments, today) : []), [lease, data.invoices, data.payments, today])
   const invoicesById = useMemo(() => new Map(leaseInvoices.map((i) => [i.id, i])), [leaseInvoices])
 
-  // Deep links from other modules: /sewa/:id?action=bayar|tagih|bayar-perpanjang|checkout
+  // Deep links from other modules: /sewa/:id?action=bayar|tagih|bayar-perpanjang|checkout|pindah|koreksi
   useEffect(() => {
     const action = params.get('action')
     if (!action || !lease) return
@@ -123,10 +124,11 @@ export function LeaseDetailPage() {
       setModal('invoice')
     } else if (action === 'checkout' && lease.status === 'active') setModal('checkout')
     else if (action === 'pindah' && lease.status === 'active') setModal('move')
+    else if (action === 'koreksi' && actions.canEditLeaseTerms && lease.status !== 'cancelled') setModal('correct')
     const next = new URLSearchParams(params)
     next.delete('action')
     setParams(next, { replace: true })
-  }, [params, lease, setParams])
+  }, [params, lease, setParams, actions.canEditLeaseTerms])
 
   if (data.isPending) return <LoadingState />
   if (data.error) return <ErrorState error={data.error} />
@@ -241,8 +243,8 @@ export function LeaseDetailPage() {
       icon: <Car className="h-4 w-4" />,
       onClick: () => setModal('plate'),
     })
-    // SPEC 7.6: moves the whole billing schedule; owner/admin only (the hook and the database refuse staff too)
-    if (isAdmin) {
+    // SPEC 7.6: moves the whole billing schedule; a correction (the hook and the database refuse other staff too)
+    if (actions.canEditLeaseTerms) {
       menuItems.push({
         label: 'Ubah tanggal mulai',
         hint: 'Salah input tanggal mulai? Semua periode tagihan ikut digeser',
@@ -264,10 +266,11 @@ export function LeaseDetailPage() {
       items.push({ label: 'Kirim tagihan', hint: 'Gambar tagihan ke WhatsApp', icon: <Share2 className="h-4 w-4" />, onClick: () => setShareInvoice(inv) })
     }
     items.push({ label: 'Lihat pembayaran', onClick: () => setPaymentsFilter(inv.id) })
-    if (isAdmin && inv.status !== 'void') {
+    if (actions.canUpdateInvoices && inv.status !== 'void') {
+      const history = isAdmin ? ' · riwayat' : ''
       items.push({
         label: 'Ubah',
-        hint: isChargeInvoice(inv) ? 'Keterangan, jumlah, diskon · riwayat' : 'Harga sewa, listrik, denda, diskon, catatan · riwayat',
+        hint: `${isChargeInvoice(inv) ? 'Keterangan, jumlah, diskon' : 'Harga sewa, listrik, denda, diskon, catatan'}${history}`,
         onClick: () => {
           setEditInvoice(inv)
           setModal('edit')
@@ -403,6 +406,12 @@ export function LeaseDetailPage() {
                 onClick={() => openNextInvoice(false)}
               >
                 Buat tagihan berikutnya
+              </Button>
+            )}
+            {/* SPEC 7.37: owner/admin and staff with "Boleh koreksi harga & tanggal", also after the check-out */}
+            {actions.canEditLeaseTerms && lease.status !== 'cancelled' && (
+              <Button variant="outline" icon={<Pencil className="h-4 w-4" />} onClick={() => setModal('correct')}>
+                Koreksi harga / tanggal
               </Button>
             )}
             <ActionMenu items={menuItems} label="Aksi sewa" trigger={<span className="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">Lainnya ▾</span>} />
@@ -600,7 +609,7 @@ export function LeaseDetailPage() {
                       />
                     </div>
                     <span className={clsx('shrink-0 tabular-nums font-semibold', p.kind === 'deposit' ? 'text-slate-700' : 'text-emerald-700')}>{formatRupiah(p.amount)}</span>
-                    {isAdmin && (
+                    {actions.canUpdatePayments && (
                       <button type="button" aria-label="Ubah pembayaran" onClick={() => setEditPayment(p)} className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-brand-700">
                         <Pencil className="h-4 w-4" />
                       </button>
@@ -812,7 +821,7 @@ export function LeaseDetailPage() {
       {modal === 'plate' && isActive && (
         <VehiclePlateModal lease={lease} tenantName={tenant?.full_name ?? 'Penyewa'} roomName={room?.name ?? '?'} actions={actions} onClose={() => setModal(null)} />
       )}
-      {modal === 'redate' && isActive && isAdmin && (
+      {modal === 'redate' && isActive && actions.canEditLeaseTerms && (
         <RedateLeaseModal
           onClose={() => setModal(null)}
           lease={lease}
@@ -820,6 +829,19 @@ export function LeaseDetailPage() {
           payments={data.payments}
           leases={data.leases}
           tenants={data.tenants}
+          actions={actions}
+        />
+      )}
+
+      {modal === 'correct' && actions.canEditLeaseTerms && lease.status !== 'cancelled' && (
+        <CorrectionModal
+          onClose={() => setModal(null)}
+          lease={lease}
+          invoices={leaseInvoices}
+          payments={data.payments}
+          leases={data.leases}
+          tenants={data.tenants}
+          room={room}
           actions={actions}
         />
       )}

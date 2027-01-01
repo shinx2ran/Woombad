@@ -130,6 +130,9 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(out).toContainText('Sewa aktif: Budi Santoso')
     await out.getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
+    // the lease opens with its check-out sheet
+    await expect(page.getByRole('dialog').getByRole('heading', { name: 'Checkout penyewa' })).toBeVisible()
+    await page.getByRole('dialog').getByRole('button', { name: 'Batal' }).click()
     await expect(page.getByRole('heading', { name: 'Kamar A1' })).toBeVisible()
   })
 
@@ -274,8 +277,6 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await second.getByLabel('Pilih kamar').selectOption({ label: 'A1 · Kos Melati' })
     await second.getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
-    await page.getByText('Lainnya ▾').click()
-    await page.getByRole('menuitem', { name: /^Checkout/ }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Selesaikan checkout' }).click()
     await expect(page.getByText('Checkout dicatat. Sewa selesai.')).toBeVisible()
 
@@ -298,6 +299,7 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
       await send(page, 'a1 checkout hari ini')
       await cards(page).first().getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
       await page.waitForURL(/\/sewa\/[^/]+$/)
+      await page.getByRole('dialog').getByRole('button', { name: 'Batal' }).click()
       await expect(page.getByText('Parkir motor')).toBeVisible()
     }
     await asInputOnly(page, true)

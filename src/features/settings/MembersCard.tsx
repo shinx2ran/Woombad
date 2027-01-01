@@ -69,6 +69,16 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
               )
               await invalidate('organization_members')
             }}
+            onSetCanCorrect={async (member, value) => {
+              await requireOnline(repo)
+              await repo.setMemberCanCorrect(member.user_id, value)
+              toast.success(
+                value
+                  ? `${member.email ?? 'Anggota'} sekarang boleh mengoreksi harga & tanggal.`
+                  : `${member.email ?? 'Anggota'} tidak lagi boleh mengoreksi harga & tanggal.`,
+              )
+              await invalidate('organization_members')
+            }}
             onRemove={async (member) => {
               await requireOnline(repo)
               await repo.removeMember(member.user_id)
@@ -121,8 +131,9 @@ function RolesHelp({ isAdmin }: { isAdmin: boolean }) {
         pembayaran, laporan, dan riwayat perubahan. Hanya Pemilik yang dapat mengubah peran anggota.
       </p>
       <p>
-        <strong className="text-slate-800">Staf</strong>: mencatat check-in, pembayaran, dan pengeluaran. Tidak dapat mengubah harga
-        atau rekening, mengubah/menghapus pembayaran, atau melihat laporan dan riwayat.
+        <strong className="text-slate-800">Staf</strong>: mencatat check-in, pembayaran, dan pengeluaran. Harga yang sudah disimpan
+        tidak bisa diubah, dan pembayaran tidak bisa diubah, kecuali pemilik mengizinkan koreksi. Tidak dapat mengubah rekening,
+        menghapus pembayaran, atau melihat laporan dan riwayat.
       </p>
       {isAdmin && (
         <p>

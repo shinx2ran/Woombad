@@ -9,6 +9,8 @@ import type { AddonBilling, Lease, LeaseAddon, PaymentMethod, PeriodType, Tenant
 import { ADDON_BILLINGS, ADDON_BILLING_LABEL, ID_TYPES, ID_TYPE_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { computeAddonsAmount, deriveInvoiceStatus } from '../../domain/billing'
 import { periodBounds } from '../../domain/period'
+import { implausiblePrice } from '../../domain/priceCheck'
+import { stayWarnings } from '../../domain/stayCheck'
 import { plateColumn } from '../../domain/plate'
 import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import { nextReservation } from '../../domain/occupancy'
@@ -28,8 +30,8 @@ import { useLeaseActions } from './useLeaseActions'
 import { matchesTenantQuery, roomAvailability, roomPriceFor, ROOM_AVAILABILITY_LABEL, type RoomAvailability } from './leaseUtils'
 import { PeriodTypePicker, PriceField, Row } from './components'
 import { PlateInput } from './PlateInput'
-import { usePriceConfirm } from './usePriceConfirm'
-import { PriceConfirm } from './PriceConfirm'
+import { StayConfirm } from './StayConfirm'
+import { useStayConfirm } from './useStayConfirm'
 import { PAY_MODE_LABEL, scannedExtraFields, validatePayment, type PayMode } from './newLeaseUtils'
 import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { photoFailureDetail } from '../../lib/offline/requireOnline'
@@ -222,8 +224,13 @@ export function NewLeasePage() {
   // never more than the invoice itself (the rest of an over-large credit is not carried anywhere: the summary says so)
   const credit = creditOn ? Math.min(presetCredit, base + addonsAmount) : 0
   const total = base + addonsAmount - credit
-  // SPEC 7.14: a price far from the room's rate (Rp 1 on A13, a zero too few or too many) waits for "Harga ini memang benar"
-  const priceCheck = usePriceConfirm(price, roomPriceFor(room, periodType), PERIOD_UNIT_LABEL[periodType], Boolean(room))
+  // SPEC 7.14: a price far from the room's rate (Rp 1 on A13, a zero too few or too many) waits for the person's tick
+  const priceWarning = room ? implausiblePrice(price, roomPriceFor(room, periodType), PERIOD_UNIT_LABEL[periodType]) : null
+  // the smaller slips (a wrong date, a long stay, a price some way off the rate) share that tick; no typed total here
+  const slips = periodPreview
+    ? stayWarnings({ mode: 'checkin', periodType, startDate, endDate: periodPreview.end, quantity: qty, pricePerPeriod: price, total: null, standardRate: roomPriceFor(room, periodType), today })
+    : []
+  const stayConfirm = useStayConfirm([...(priceWarning ? [priceWarning.message] : []), ...slips.map((w) => w.message)])
   const payAmount = payMode === 'lunas' ? total : payMode === 'dp' ? dpAmount : 0
 
   // The received-deposit section follows the agreed deposit: clearing the agreement to 0 unticks it,
@@ -267,8 +274,8 @@ export function NewLeasePage() {
   }
   if (!startDate) errors.start = 'Tanggal check-in wajib diisi.'
   if (room && price <= 0) errors.price = `Harga per ${PERIOD_UNIT_LABEL[periodType]} harus lebih dari 0.`
-  else if (!priceCheck.ok) errors.priceConfirm = 'Harga perlu dicek: centang “Harga ini memang benar” di Jenis sewa, atau perbaiki harganya.'
   if (quantity < 1) errors.quantity = 'Jumlah periode minimal 1.'
+  if (!stayConfirm.ok) errors.confirm = 'Ada yang perlu dicek: centang “Saya sudah periksa, tetap simpan” di atas tombol Simpan, atau perbaiki isinya.'
   const payError = validatePayment(payMode, dpAmount, total)
   if (payError) errors.pay = payError
   if (depositNow && deposit <= 0) errors.deposit = 'Isi deposit yang disepakati dahulu.'
@@ -303,8 +310,8 @@ export function NewLeasePage() {
     setTouched(true)
     if (hasErrors || !periodPreview || !room) {
       toast.error('Lengkapi data yang ditandai merah.')
-      // SPEC 7.14: when the price question is all that is left, bring its tick into view
-      if (errors.priceConfirm && Object.keys(errors).length === 1) priceCheck.focus()
+      // SPEC 7.14: when the warnings' tick is all that is left, bring it into view
+      if (errors.confirm && Object.keys(errors).length === 1) stayConfirm.focus()
       return
     }
     if (!isNewTenant && !tenant) return
@@ -664,7 +671,7 @@ export function NewLeasePage() {
           </Section>
 
           {/* 3) Jenis sewa */}
-          <Section step={3} title="Jenis sewa" done={!errors.price && !errors.priceConfirm && !errors.quantity && Boolean(room)} hint={room ? `Tarif standar kamar ${room.name}; harga bisa dinegosiasi.` : 'Pilih kamar untuk melihat tarifnya.'}>
+          <Section step={3} title="Jenis sewa" done={!errors.price && !(priceWarning && !stayConfirm.ok) && !errors.quantity && Boolean(room)} hint={room ? `Tarif standar kamar ${room.name}; harga bisa dinegosiasi.` : 'Pilih kamar untuk melihat tarifnya.'}>
             <PeriodTypePicker
               variant="cards"
               label="Jenis sewa"
@@ -691,7 +698,6 @@ export function NewLeasePage() {
                 missingText={room ? undefined : 'Pilih kamar untuk melihat harga standar.'}
               />
             </div>
-            <PriceConfirm state={priceCheck} showError={touched} />
             {periodPreview && (
               <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700" data-testid="stay-preview">
                 {/* periodPreview.end is the last night; people read the end as the check-out day (SPEC 7.3) */}
@@ -883,6 +889,7 @@ export function NewLeasePage() {
             <PlateInput value={plate} onChange={setPlate} />
             <Textarea label="Catatan sewa" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="opsional" />
 
+            <StayConfirm state={stayConfirm} showError={touched} />
             {touched && hasErrors && (
               <ul className="space-y-0.5 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700" data-testid="wizard-errors">
                 {Object.values(errors).map((e) => (

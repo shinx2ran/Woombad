@@ -2,7 +2,7 @@ import type { MemberRole } from '../../../types/db'
 
 /**
  * Which member actions to offer. These mirror the database functions (set_member_role, remove_member,
- * set_member_input_only), which enforce the same rules; the UI only hides what would be refused anyway.
+ * set_member_input_only, set_member_can_correct), which enforce the same rules; the UI only hides what would be refused anyway.
  */
 export interface MemberLike {
   user_id: string
@@ -33,6 +33,15 @@ export function canSetInputOnly(myRole: MemberRole, target: MemberLike, selfId: 
   return myRole === 'owner' || myRole === 'admin'
 }
 
+/** Owners and admins let staff members correct saved prices and dates; never themselves. */
+export function canSetCanCorrect(myRole: MemberRole, target: MemberLike, selfId: string): boolean {
+  return canSetInputOnly(myRole, target, selfId)
+}
+
+export const CAN_CORRECT_LABEL = 'Boleh koreksi harga & tanggal'
+export const CAN_CORRECT_HELP =
+  'Boleh membetulkan harga, deposit, tanggal masuk dan tanggal keluar yang sudah tersimpan. Setiap koreksi tercatat di Riwayat perubahan dan di Cek uang.'
+
 export const INPUT_ONLY_LABEL = 'Hanya input'
 export const INPUT_ONLY_HELP = 'Hanya bisa mencatat: tempel pesan, check-in, check-out, pengeluaran. Tidak melihat laporan dan pengaturan.'
 
@@ -52,7 +61,8 @@ export const ROLE_OPTION: Record<MemberRole, { title: string; description: strin
   },
   staff: {
     title: 'Staf – catat transaksi',
-    description: 'Catat check-in, pembayaran, dan pengeluaran. Tidak bisa ubah harga, rekening, atau lihat laporan. Bisa dibatasi "Hanya input".',
+    description:
+      'Catat check-in, pembayaran, dan pengeluaran. Harga yang sudah disimpan tidak bisa diubah, kecuali pemilik mengizinkan koreksi. Tidak bisa ubah rekening atau lihat laporan. Bisa dibatasi "Hanya input".',
   },
 }
 

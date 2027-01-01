@@ -340,10 +340,16 @@ export class OfflineRepo implements Repo {
   setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void> {
     return this.onlineOnly(() => this.remote.setMemberInputOnly(orgId, userId, inputOnly))
   }
+  setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void> {
+    return this.onlineOnly(() => this.remote.setMemberCanCorrect(orgId, userId, value))
+  }
   removeMember(orgId: string, userId: string): Promise<void> {
     return this.onlineOnly(() => this.remote.removeMember(orgId, userId))
   }
   redateLease(input: RedateLeaseInput, orgId?: string): Promise<void> {
     return this.onlineOnly(() => this.remote.redateLease(input, orgId))
+  }
+  reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string, orgId?: string): Promise<void> {
+    return this.onlineOnly(() => this.remote.reviseCheckout(leaseId, expectedCheckout, newCheckout, orgId))
   }
 }

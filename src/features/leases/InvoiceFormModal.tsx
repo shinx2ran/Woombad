@@ -731,7 +731,8 @@ function EditChargeModal({ open, onClose, invoice, payments, actions }: EditInvo
           <Row label="Sisa" value={formatRupiah(Math.max(0, total - paid))} />
         </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
-        <RecordHistory table="invoices" rowId={invoice.id} />
+        {/* the change history is read by owners/admins only */}
+        {actions.isAdmin && <RecordHistory table="invoices" rowId={invoice.id} />}
       </div>
     </Modal>
   )
@@ -812,7 +813,8 @@ function EditRentInvoiceModal({ open, onClose, invoice, payments, actions }: Edi
           <Row label="Sisa" value={formatRupiah(Math.max(0, total - paid))} />
         </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
-        <RecordHistory table="invoices" rowId={invoice.id} />
+        {/* the change history is read by owners/admins only */}
+        {actions.isAdmin && <RecordHistory table="invoices" rowId={invoice.id} />}
       </div>
     </Modal>
   )

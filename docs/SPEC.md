@@ -113,8 +113,9 @@ Catatan mode Supabase vs Demo:
   `invoices`. Di mode **Demo** (lokal) tidak ada trigger, jadi UI harus menulis `status` hasil `deriveInvoiceStatus`.
   Cara aman untuk keduanya: panggil `repo.update('invoices', id, { status })` hanya jika `repo.mode === 'local'`.
 - Peran **staf** di mode Supabase tidak boleh meng-update `invoices` (RLS) dan hanya boleh **mencatat** `payments`/
-  `expenses`; mengubah/menghapusnya khusus pemilik/admin (lihat 6.2). UI menyembunyikan tombol tersebut untuk staf dan
-  menampilkan pesan dari `translateDbError` bila server menolak.
+  `expenses`; mengubah/menghapusnya khusus pemilik/admin (lihat 6.2; kecuali staf yang diberi "Boleh koreksi harga &
+  tanggal", 7.37). UI menyembunyikan tombol tersebut untuk staf dan menampilkan pesan dari `translateDbError` bila server
+  menolak.
 - Hapus tagihan/sewa/kos yang masih dirujuk data lain ditolak (DB RESTRICT; `LocalRepo` meniru aturan ini).
 
 Konvensi kode:
@@ -280,7 +281,10 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 - `leases`: staf boleh update (perpanjang, checkout, pindah kamar) **kecuali** `price_per_period`, `deposit_amount`,
   `period_type` → 'Hanya pemilik/admin yang dapat mengubah harga atau jenis sewa.'; `start_date` → 'Hanya pemilik/admin yang dapat
   mengubah tanggal mulai sewa.' (7.6)
-- `payments` & `expenses`: update **admin saja** (hapus kebijakan "pemilik baris"); trigger BEFORE INSERT memaksa
+- **Pengecualian "Boleh koreksi harga & tanggal"** (7.37): staf dengan `organization_members.can_correct` boleh mengubah
+  `price_per_period`, `deposit_amount`, `period_type` dan `start_date` sewa, dan meng-update `payments` serta `invoices`
+  sebatas kolom angka, tanggal, metode, dan catatan. Untuk staf tanpa izin itu semua batasan di bagian ini tetap.
+- `payments` & `expenses`: update **admin saja** (`payments` juga staf berizin koreksi, 7.37) (hapus kebijakan "pemilik baris"); trigger BEFORE INSERT memaksa
   `created_by = auth.uid()` bila `auth.uid()` tidak null; `created_by` dan `org_id` tidak dapat diubah lewat update.
   Karena itu foto struk pengeluaran baru diunggah **sebelum** insert dan `receipt_path` ikut di insert (staf tidak bisa
   update); bila insert gagal, file dihapus lagi (best-effort).
@@ -436,7 +440,7 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   penyewa lama ditawarkan supaya data tidak dobel. Ketersediaan kamar dicek dengan `roomAvailability` (`validateStayBooking`).
 
 ### 7.5 Ubah pembayaran & tagihan, dengan riwayat
-- **Ubah pembayaran** (owner/admin; RLS `payments` update hanya admin): tombol ✏️ di samping 🗑️ pada daftar Pembayaran di detail
+- **Ubah pembayaran** (owner/admin, dan staf berizin koreksi 7.37; RLS `payments` update memakai `can_correct_terms`): tombol ✏️ di samping 🗑️ pada daftar Pembayaran di detail
   sewa (`EditPaymentModal`, aturan di `paymentEdit.ts`). Yang bisa diubah: **jumlah, tanggal bayar, metode, catatan**. Tagihan yang
   dibayar dan jenisnya (sewa / jaminan / lainnya) tetap; salah tagihan = hapus lalu catat ulang lewat Bayar.
   - Jumlah > 0 dan, untuk pembayaran sewa, paling banyak sisa tagihan **tanpa** pembayaran ini (tidak boleh lebih bayar).
@@ -453,8 +457,8 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 ### 7.6 Ubah tanggal mulai sewa
 - **Masalah**: pemilik salah input tanggal mulai sewa dan baru sadar berbulan-bulan kemudian; semua tagihan sejak itu dibuat dari
   tanggal yang salah. Koreksi ini memindahkan seluruh jadwal tagihan ke tanggal mulai yang benar.
-- **Siapa/apa**: hanya pemilik/admin (menu disembunyikan untuk staf; `useLeaseActions.redateLease` menolak sebelum membaca/menulis
-  apa pun; database juga menolak). Hanya sewa `active` (termasuk pesanan yang belum mulai). Sewa `ended`/`cancelled`: menu tidak ada
+- **Siapa/apa**: pemilik/admin, dan staf berizin koreksi (7.37); menu disembunyikan untuk staf lain;
+  `useLeaseActions.redateLease` menolak mereka sebelum membaca/menulis apa pun; database juga menolak. Hanya sewa `active` (termasuk pesanan yang belum mulai). Sewa `ended`/`cancelled`: menu tidak ada
   dan aksi menolak 'Sewa yang sudah selesai atau dibatalkan tidak bisa diubah tanggal mulainya.' (check-out & pengembalian uang adalah
   kejadian nyata).
 - **Pintu masuk**: detail sewa → **Lainnya → Ubah tanggal mulai** ("Salah input tanggal mulai? Semua periode tagihan ikut digeser").
@@ -494,12 +498,11 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 - **Penulisan atomik** lewat `repo.redateLease(input)` (antarmuka `Repo`, satu operasi): online satu fungsi SQL
   `public.redate_lease(p_lease_id uuid, p_expected_start date, p_new_start date, p_new_end date, p_invoices jsonb, p_note text default
   null)` — **security invoker** (RLS tetap berlaku; satu-satunya RPC fitur, pengecualian prinsip bagian 1 demi atomisitas). Fungsi:
-  mengunci baris sewa (`for update`) dan tagihannya; wajib `is_org_admin` organisasi sewa; menolak status selain `active`,
+  mengunci baris sewa (`for update`) dan tagihannya; wajib `can_correct_terms` organisasi sewa (7.37); menolak status selain `active`,
   `start_date <> p_expected_start` atau `p_invoices` yang bukan tepat semua tagihan sewa (masing-masing sekali) dengan SQLSTATE
   **WB002** (aplikasi: `StaleWriteError` → `LEASE_DATA_CHANGED_MESSAGE`); memeriksa ulang bentrok kamar; memperbarui semua tagihan
   (hanya yang tanggalnya berubah) dan sewa (+ catatan) dalam satu transaksi; jumlah/status tidak disentuh. `grant execute` ke
-  `authenticated`. `leases_terms_guard` juga menolak perubahan `start_date` oleh non-admin (tidak ada alur staf yang menulis
-  `start_date` saat update). Mode Demo: `LocalRepo.redateLease` dengan pemeriksaan & pesan yang sama, semua divalidasi sebelum baris
+  `authenticated`. `leases_terms_guard` juga menolak perubahan `start_date` oleh yang tidak lolos `can_correct_terms` (7.37). Mode Demo: `LocalRepo.redateLease` dengan pemeriksaan & pesan yang sama, semua divalidasi sebelum baris
   pertama berubah dan dikembalikan bila penyimpanan gagal. Sebelum menulis, aksi membaca ulang sewa, tagihan, dan sewa di kamar itu;
   bila berbeda dari yang dipratinjau (`redateDataChanged`) ditolak dengan `LEASE_DATA_CHANGED_MESSAGE`. Setelahnya `leases` +
   `invoices` di-invalidate. Layar lama di perangkat lain: **Tagih/Perpanjang** (`issueInvoice`), **Checkout**, dan **Batalkan**
@@ -2153,3 +2156,90 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
   `functions/check-proof/proof.test.ts`, `features/intake/checkInPrefill.test.tsx` (pesan → formulir → baris yang
   ditulis), `domain/priceCheck.test.ts`, `e2e/catat.spec.ts`, `app/inputOnly.test.ts`, `app/InputOnlyGuard.test.tsx`,
   `supabase/tests/35-input-only.sql`, `supabase/tests/36-catat-bukti.sql`.
+
+### 7.37 Koreksi harga & tanggal oleh staf yang diberi izin, dan "Cek uang" (1 Jan 2027)
+- **Permintaan pemilik**: bibi harus bisa **membetulkan** data yang sudah tersimpan dengan mudah: harga sewa, deposit,
+  tanggal masuk, tanggal keluar, dan uang yang dicatat diterima. Pemilik memeriksa uang dengan menghitung tunai yang
+  disetor staf dan mencocokkan transfer dengan mutasi rekening.
+
+#### 7.37.1 Izin per anggota
+- Saklar **Boleh koreksi harga & tanggal** per anggota **staf** di Pengaturan (`organization_members.can_correct`, diubah
+  pemilik/admin lewat `set_member_can_correct`, bukan untuk diri sendiri; mengubah peran dari staf mematikannya). Perlu
+  internet. Terpisah dari "Hanya input" (7.36.4): keduanya boleh menyala bersamaan.
+- Pemilik/admin selalu boleh. Di aplikasi `useOrg().canCorrect`. Staf tanpa izin dibatasi persis seperti sebelumnya (6.2).
+- Yang diberi izin **tetap tidak bisa**: membatalkan atau menghapus tagihan, menghapus pembayaran, membatalkan sewa,
+  menandai bukti bayar sudah dicek, mengubah harga kamar, mengubah pengeluaran, membaca Riwayat perubahan.
+
+#### 7.37.2 Aturan database (`supabase/schema.sql`, uji `supabase/tests/37-koreksi.sql`)
+- `organization_members.can_correct boolean not null default false`, `check (not can_correct or role = 'staff')`.
+- `can_correct_terms(org)`: pemanggil pemilik/admin, atau staf dengan `can_correct`. Dipakai oleh `leases_terms_guard`
+  (harga, deposit, jenis, tanggal mulai), kebijakan update `invoices` dan `payments`, `redate_lease`, dan `revise_checkout`.
+- `payments_correction_guard` (bukan pemilik/admin): hanya `amount`, `paid_at`, `method`, `notes` (kolom bukti bayar
+  dijaga `payments_proof_guard`; jumlah baru membuat foto 'pending' lagi) → 'Hanya jumlah, tanggal, metode, dan catatan
+  pembayaran yang dapat dikoreksi.'
+- `invoices_correction_guard` (bukan pemilik/admin): hanya kolom jumlah (`base`, `addons`, `extra`, `discount`, `total`),
+  `period_start`, `period_end`, `due_date`, `notes`, dan status turunan; membatalkan/menghidupkan lagi tagihan void
+  ditolak. `quantity` **tidak** termasuk.
+- Total tagihan di bawah yang sudah dibayar tetap ditolak `invoices_recalc_trigger` untuk siapa pun.
+- `revise_checkout(p_lease_id, p_expected_checkout, p_new_checkout)` (security invoker): hanya sewa `ended`; tanggal
+  tersimpan berubah di perangkat lain → SQLSTATE WB002; tidak boleh sama atau sebelum tanggal mulai; tanggal lebih lambat
+  yang malamnya sudah dipakai sewa lain → WB003. Hanya sewa yang berubah: `checkout_date`, `end_date` (malam tertagih
+  terakhir, paling lambat `checkout_date − 1`, tidak sebelum mulai), dan satu baris catatan. Mode Demo: `LocalRepo` sama.
+- Setiap perubahan tercatat trigger audit (`changed_by = auth.uid()`), hanya bisa dibaca pemilik/admin.
+
+#### 7.37.3 Layar "Koreksi harga / tanggal" (`CorrectionModal`, `correctionModel.ts`)
+- **Pintu masuk**: tombol **Koreksi harga / tanggal** di detail sewa untuk yang boleh mengoreksi, pada sewa aktif dan
+  selesai (bukan yang dibatalkan); juga `/sewa/<id>?action=koreksi`. Perlu internet (`useLeaseActions.correctLease`).
+- **Isian** (terisi data tersimpan):
+  - **Tanggal masuk**: sewa aktif boleh diubah (`redateLease`, 7.6: periode semua tagihan ikut bergeser, dan tanggal keluar
+    ikut bergeser selama belum diketik); sewa selesai hanya dibaca.
+  - **Tanggal keluar** (hari check-out, konvensi 7.3): sewa selesai → `revise_checkout`; sewa aktif → akhir sewa, dan akhir
+    periode tagihan sewa terakhir ikut.
+  - **Total sewa**: total tagihan sewa non-void **terakhir**. Disimpan lewat `updateInvoice`; `price_per_period` menjadi
+    (total − add-on − listrik/denda/lainnya) ÷ jumlah periode yang dibayar, dibulatkan seperti Check-in cepat. Jumlah
+    periode dihitung dari tanggal tagihan bila pas sekian periode penuh, selain itu `quantity`; periode bonus (diskon =
+    harga × n) tidak dihitung dan diskonnya mengikuti harga baru. Tagihan berjenis lain dari sewa tidak mengubah harga sewa.
+    **Tagihan sebelumnya tidak pernah dihitung ulang** (ditulis di layar bila ada lebih dari satu).
+  - **Deposit disepakati**: `deposit_amount`. Bila berbeda dari deposit yang tercatat diterima, layar menyebutkannya.
+  - **Uang sewa diterima**: bisa diubah bila tagihan terakhir punya tepat satu pembayaran (bukan potong jaminan). Bila
+    beberapa, hanya ditampilkan; perbaiki satu per satu di **Pembayaran**.
+  - **Alasan** (opsional).
+- **Sebelum → Sesudah**: hanya nilai yang berubah, lalu satu baris akibat uangnya untuk tagihan terakhir: "Kurang bayar
+  Rp X: tagih ke penyewa", "Lebih bayar Rp X: kembalikan atau catat sebagai titipan", atau "Tidak ada selisih uang".
+- **Ditolak**: total di bawah uang yang tercatat diterima (pesan menyebut kedua angka); tanggal keluar sebelum tanggal
+  masuk atau sebelum awal tagihan terakhir; kamar sudah terisi/dipesan; bentrok `redateLease`; data sudah berubah di
+  perangkat lain. Semua diperiksa sebelum ada yang ditulis. Simpan nonaktif selama belum ada yang berubah.
+- **Urutan simpan**: tanggal masuk → tagihan → pembayaran → harga/deposit/akhir sewa → tanggal keluar (sewa selesai) →
+  catatan. Bila total turun di bawah yang tercatat dibayar dan pembayarannya ikut diturunkan, pembayaran disimpan lebih
+  dulu. Gagal di tengah: pesan menyebut yang **sudah** dan **BELUM** tersimpan, dan tombol simpan dimatikan.
+- **Catatan** di `leases.notes`: "Koreksi <tanggal>: <perubahan>" + "; peringatan dilewati: …" bila dicentang + "; alasan:
+  …" bila diisi. Tanpa e-mail: pelakunya ada di Riwayat perubahan.
+- **Batas**: `quantity` tagihan tidak ikut diubah (database menolaknya dari staf), jadi tagihan yang tanggalnya
+  dikoreksi masih menampilkan jumlah malam/minggu/bulan yang lama.
+
+#### 7.37.4 Pengaman: peringatan dan satu centang
+Peringatan tidak pernah menolak; satu centang **"Saya sudah periksa, tetap simpan"** menutup semuanya dan hilang bila isi
+peringatannya berubah. Di layar Koreksi hanya muncul bila tanggal atau total berubah. Aturan (`domain/stayCheck.ts`,
+dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
+- harga per periode di bawah **75%** atau di atas **175%** tarif kamar; kemungkinan salah ketik: **≤ 10%** atau **> 5×**
+  tarif, atau **Rp 50.000** ke bawah;
+- total tidak sama dengan jumlah periode × harga (selisih lebih dari Rp 1 per periode);
+- lama menginap lebih dari **14** malam, **8** minggu, atau **24** bulan;
+- check-in baru: tanggal masuk lebih dari **3** hari lalu atau lebih dari **30** hari ke depan;
+- koreksi: tanggal masuk atau keluar bergeser lebih dari **7** hari; sewa selesai diberi tanggal keluar yang belum tiba;
+  total di bawah **setengah** atau di atas **dua kali** total sebelumnya.
+
+#### 7.37.5 Halaman "Cek uang" (`/laporan/cek-uang`, pemilik/admin)
+- Dibuka dari Laporan dan kartu di Dashboard; satu hari (bawaan hari ini WIB, `?tanggal=`, tombol hari sebelum/sesudah),
+  mengikuti filter kos (pengeluaran bersama tidak dihitung saat satu kos dipilih, dengan peringatan).
+- **Total hari ini**: Tunai, Transfer, QRIS.
+- **Per anggota** yang mencatat: Tunai diterima; Transfer & QRIS (cocokkan dengan mutasi rekening); Potong jaminan dan
+  Lainnya (bukan tunai); Uang keluar dicatat; dan **tunai yang harus disetor** (tunai − semua uang keluar, karena
+  pengeluaran tidak mencatat cara bayar). Baris yang dicatat di hari sesudah tanggal bayarnya diberi tanda "dicatat
+  belakangan"; foto bukti bisa dibuka dan ditandai sudah dicek.
+- **Koreksi oleh staf**: perubahan/penghapusan sewa, tagihan, dan pembayaran (kolom uang, tanggal, kamar, penyewa, status
+  sewa) oleh yang bukan pemilik/admin pada hari itu, dari `audit_log`. Mode Demo tidak mencatat riwayat.
+- Perhitungan murni di `domain/cashCheck.ts`.
+
+- Uji: `features/leases/correctionModel.test.ts`, `CorrectionModal.test.tsx`, `useLeaseActions.test.tsx`,
+  `domain/stayCheck.test.ts`, `domain/cashCheck.test.ts`, `supabase/tests/37-koreksi.sql`, `e2e/koreksi.spec.ts`.

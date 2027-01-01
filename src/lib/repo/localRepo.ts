@@ -16,6 +16,11 @@ import {
   REDATE_NOT_FOUND_MESSAGE,
   REDATE_OVERLAP_MESSAGE,
   REDATE_SAME_DATE_MESSAGE,
+  REVISE_CHECKOUT_BEFORE_START_MESSAGE,
+  REVISE_CHECKOUT_INCOMPLETE_MESSAGE,
+  REVISE_CHECKOUT_NOT_ENDED_MESSAGE,
+  REVISE_CHECKOUT_SAME_DATE_MESSAGE,
+  REVISE_CHECKOUT_STALE_MESSAGE,
   StaleWriteError,
   UPDATE_DENIED_MESSAGE,
   VOID_PAID_INVOICE_MESSAGE,
@@ -25,7 +30,8 @@ import {
 import type { Lease, MemberRole, WaitlistEntry } from '../../types/db'
 import { HISTORY_INCOME_STATUSES, PERIOD_TYPES, SCAN_OUTCOMES, WAITLIST_STATUSES } from '../../types/db'
 import { guardedNights, leaseOverlaps, overlappingLease } from '../../domain/occupancy'
-import { todayISO } from '../format'
+import { formatDate, todayISO } from '../format'
+import { addDaysISO } from '../../domain/period'
 
 export const STORAGE_KEY = 'woombad.local.db.v1'
 
@@ -337,8 +343,9 @@ export class LocalRepo implements Repo {
       throw new Error('Tidak dapat mengubah peran pemilik terakhir.')
     }
     target.role = role
-    // set_member_role: "Hanya input" belongs to staff only
+    // set_member_role: "Hanya input" and "Boleh koreksi" belong to staff only
     if (role !== 'staff' && target.input_only) target.input_only = false
+    if (role !== 'staff' && target.can_correct) target.can_correct = false
     this.save()
   }
 
@@ -348,6 +355,15 @@ export class LocalRepo implements Repo {
     if (!target) throw new Error('Anggota tidak ditemukan.')
     if (target.role !== 'staff') throw new Error('Hanya staf yang dapat dibatasi menjadi hanya input.')
     target.input_only = inputOnly
+    this.save()
+  }
+
+  /** Same checks as public.set_member_can_correct; the caller's own role and id are the database's to check. */
+  async setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void> {
+    const target = this.db.organization_members.find((m) => m.org_id === orgId && m.user_id === userId)
+    if (!target) throw new Error('Anggota tidak ditemukan.')
+    if (target.role !== 'staff') throw new Error('Hanya staf yang perlu diberi izin koreksi.')
+    target.can_correct = value
     this.save()
   }
 
@@ -415,6 +431,61 @@ export class LocalRepo implements Repo {
       this.save()
     } catch (err) {
       this.db.invoices = prevInvoices
+      this.db.leases = prevLeases
+      throw err
+    }
+  }
+
+  /**
+   * Same checks, messages and result as public.revise_checkout: only the lease changes (checkout_date, end_date, a line
+   * in the notes). Demo mode has one local owner, so the permission check is the caller's, as for redateLease.
+   */
+  async reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string, orgId?: string): Promise<void> {
+    const lease = this.db.leases.find((l) => l.id === leaseId && (!orgId || l.org_id === orgId))
+    if (!lease) throw new Error(REDATE_NOT_FOUND_MESSAGE)
+    if (!isISODate(expectedCheckout) || !isISODate(newCheckout)) throw new Error(REVISE_CHECKOUT_INCOMPLETE_MESSAGE)
+    if (lease.status !== 'ended') throw new Error(REVISE_CHECKOUT_NOT_ENDED_MESSAGE)
+    const old = lease.checkout_date
+    if (old !== expectedCheckout) throw new StaleWriteError(REVISE_CHECKOUT_STALE_MESSAGE)
+    if (newCheckout === old) throw new Error(REVISE_CHECKOUT_SAME_DATE_MESSAGE)
+    if (newCheckout < lease.start_date) throw new Error(REVISE_CHECKOUT_BEFORE_START_MESSAGE)
+    const lastNight = addDaysISO(newCheckout, -1)
+    if (newCheckout > old) {
+      // the added nights [old checkout_date, new - 1]: every other non-cancelled lease of the room counts, past ones too
+      const firstAdded = old > lease.start_date ? old : lease.start_date
+      const taken = this.db.leases.some((o) => {
+        if (o.room_id !== lease.room_id || o.id === lease.id || o.status === 'cancelled') return false
+        const last = o.status === 'ended' && o.checkout_date ? addDaysISO(o.checkout_date, -1) : o.end_date
+        return last >= o.start_date && o.start_date <= lastNight && last >= firstAdded
+      })
+      if (taken) throw new Error(LEASE_OVERLAP_MESSAGE)
+    }
+
+    // the last billed night of the rent invoices that still stand
+    let covered = ''
+    for (const i of this.db.invoices) {
+      if (i.lease_id === lease.id && i.status !== 'void' && (i.invoice_type ?? 'rent') === 'rent' && i.period_end > covered) covered = i.period_end
+    }
+    let end = lease.end_date > covered ? lease.end_date : covered
+    if (end > lastNight) end = lastNight
+    if (end < lease.start_date) end = lease.start_date
+
+    const note = `Tanggal check-out dikoreksi dari ${formatDate(old)} ke ${formatDate(newCheckout)} (${formatDate(this.today())})`
+    const prevLeases = this.db.leases
+    this.db.leases = prevLeases.map((l) =>
+      l.id === lease.id
+        ? {
+            ...l,
+            checkout_date: newCheckout,
+            end_date: end,
+            notes: l.notes?.trim() ? `${l.notes.trim()}\n${note}` : note,
+            updated_at: new Date().toISOString(),
+          }
+        : l,
+    )
+    try {
+      this.save()
+    } catch (err) {
       this.db.leases = prevLeases
       throw err
     }

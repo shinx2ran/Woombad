@@ -112,6 +112,7 @@ const COLUMN_LABEL: Record<string, string> = {
   billing: 'Penagihan',
   role: 'Peran',
   input_only: 'Hanya input',
+  can_correct: 'Boleh koreksi harga & tanggal',
   paid_at: 'Tanggal bayar',
   expense_date: 'Tanggal',
   start_date: 'Mulai',

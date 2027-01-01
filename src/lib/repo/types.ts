@@ -65,6 +65,13 @@ export const REDATE_OVERLAP_MESSAGE = 'Jadwal bentrok dengan sewa lain di kamar 
 /** PGRST202: the app was published before supabase/schema.sql (with redate_lease) was re-run on the project. */
 export const REDATE_NOT_DEPLOYED_MESSAGE = 'Fitur ini belum aktif di server. Minta operator memperbarui database.'
 
+// Ubah tanggal check-out (a correction of an ended lease): the same texts as public.revise_checkout in supabase/schema.sql.
+export const REVISE_CHECKOUT_INCOMPLETE_MESSAGE = 'Data perubahan tanggal tidak lengkap.'
+export const REVISE_CHECKOUT_NOT_ENDED_MESSAGE = 'Hanya sewa yang sudah check-out yang bisa diubah tanggal check-out-nya.'
+export const REVISE_CHECKOUT_STALE_MESSAGE = 'Tanggal check-out sewa ini baru saja diubah dari perangkat lain. Periksa data terbaru di layar, lalu coba lagi.'
+export const REVISE_CHECKOUT_SAME_DATE_MESSAGE = 'Tanggal check-out sama dengan sebelumnya.'
+export const REVISE_CHECKOUT_BEFORE_START_MESSAGE = 'Tanggal check-out tidak boleh sebelum tanggal mulai sewa.'
+
 /**
  * Rencana keluar (SPEC 7.8): the check constraint leases_planned_checkout_check (planned_checkout_date null or after
  * start_date). A start-date correction never moves the planned check-out, so one that would reach it is refused too.
@@ -172,6 +179,8 @@ export interface Repo {
   setMemberRole(orgId: string, userId: string, role: MemberRole): Promise<void>
   /** Owner/admin only, staff members only, never yourself: limit a member to recording ("Hanya input"). */
   setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void>
+  /** Owner/admin only, staff members only, never yourself: let a member correct saved prices, dates and money. */
+  setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void>
   removeMember(orgId: string, userId: string): Promise<void>
 
   /**
@@ -181,6 +190,14 @@ export interface Repo {
    * never touched. Online this is the redate_lease RPC (owner/admin only, row-level security applies).
    */
   redateLease(input: RedateLeaseInput, orgId?: string): Promise<void>
+
+  /**
+   * Correct the check-out day of an ended lease: checkout_date, end_date and a line in the notes; no invoice or payment.
+   * Refuses a lease that is not ended, a check-out day that is no longer `expectedCheckout` (StaleWriteError), the same
+   * day, a day before the start and a later day on which the room is taken. Online this is the revise_checkout RPC
+   * (owner/admin or can_correct).
+   */
+  reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string, orgId?: string): Promise<void>
 }
 
 /**
@@ -204,9 +221,12 @@ export interface OrgRepo {
   createInvitation(role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation>
   setMemberRole(userId: string, role: MemberRole): Promise<void>
   setMemberInputOnly(userId: string, inputOnly: boolean): Promise<void>
+  setMemberCanCorrect(userId: string, value: boolean): Promise<void>
   removeMember(userId: string): Promise<void>
   /** see Repo.redateLease; scoped to this organisation */
   redateLease(input: RedateLeaseInput): Promise<void>
+  /** see Repo.reviseCheckout; scoped to this organisation */
+  reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string): Promise<void>
   /** underlying unscoped repo, for the rare cross-org operations (organisation switcher, etc.) */
   readonly raw: Repo
 }
@@ -251,7 +271,9 @@ export function bindOrg(repo: Repo, orgId: string): OrgRepo {
     createInvitation: (role, label) => repo.createInvitation(orgId, role, label),
     setMemberRole: (userId, role) => repo.setMemberRole(orgId, userId, role),
     setMemberInputOnly: (userId, inputOnly) => repo.setMemberInputOnly(orgId, userId, inputOnly),
+    setMemberCanCorrect: (userId, value) => repo.setMemberCanCorrect(orgId, userId, value),
     removeMember: (userId) => repo.removeMember(orgId, userId),
     redateLease: (input) => repo.redateLease(input, orgId),
+    reviseCheckout: (leaseId, expectedCheckout, newCheckout) => repo.reviseCheckout(leaseId, expectedCheckout, newCheckout, orgId),
   }
 }

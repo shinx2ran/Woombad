@@ -5,14 +5,16 @@ import { AlertTriangle, ScanLine, X } from 'lucide-react'
 import { Button, CountInput, Input, LoadingState, Modal, MoneyInput, Select, useToast } from '../../components/ui'
 import { nextReservation } from '../../domain/occupancy'
 import { daysBetween } from '../../domain/period'
+import { implausiblePrice } from '../../domain/priceCheck'
+import { stayWarnings } from '../../domain/stayCheck'
 import { normalizePlate } from '../../domain/plate'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
 import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import { ID_TYPE_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_UNIT_LABEL, type PaymentMethod, type PeriodType, type Room, type Tenant } from '../../types/db'
 import { PlateInput } from '../leases/PlateInput'
-import { usePriceConfirm } from '../leases/usePriceConfirm'
-import { PriceConfirm } from '../leases/PriceConfirm'
+import { StayConfirm } from '../leases/StayConfirm'
+import { useStayConfirm } from '../leases/useStayConfirm'
 import { useRencanaActions } from '../rencana/useRencanaActions'
 import { DocumentScanner } from '../scanner/DocumentScanner'
 import { SCAN_FIELD_LABEL, SCAN_PREFILL_ORDER, type ScanPrefill } from '../scanner/types'
@@ -326,7 +328,12 @@ export function QuickCheckInModal({
   /** a payment row is written with this check-in */
   const collects = paidAmount > 0 || (deposit?.paidNow ?? false)
   // SPEC 7.14: the price per night / week / month the total works out to, against the room's rate
-  const priceCheck = usePriceConfirm(plan?.pricePerPeriod ?? 0, rate, unit)
+  const priceWarning = implausiblePrice(plan?.pricePerPeriod ?? 0, rate, unit)
+  // the smaller slips (a wrong date, a long stay, a price some way off the rate) share one tick with it
+  const slips = plan
+    ? stayWarnings({ mode: 'checkin', periodType, startDate, endDate: plan.end, quantity, pricePerPeriod: plan.pricePerPeriod, total, standardRate: rate, today })
+    : []
+  const stayConfirm = useStayConfirm([...(priceWarning ? [priceWarning.message] : []), ...slips.map((w) => w.message)])
 
   const changePhoto = (file: File | null) => {
     if (initialPhoto && photo === initialPhoto && file !== initialPhoto) onPhotoRemoved?.()
@@ -352,8 +359,8 @@ export function QuickCheckInModal({
       }
       return
     }
-    if (!priceCheck.ok) {
-      priceCheck.focus()
+    if (!stayConfirm.ok) {
+      stayConfirm.focus()
       return
     }
     if (receiptMissing) {
@@ -635,7 +642,6 @@ export function QuickCheckInModal({
             error={touched ? errors.total : undefined}
             hint={plan ? perPeriodText(plan, total, periodType) : rate ? `Tarif kamar ${formatRupiah(rate)} / ${unit}` : `Kamar ini belum punya tarif ${kind === 'yearly' ? 'bulanan' : STAY_KINDS.find((k) => k.kind === kind)!.label.toLowerCase()}.`}
           />
-          <PriceConfirm state={priceCheck} showError={touched} />
           <label className="flex items-center gap-2 text-sm text-slate-700">
             <input type="checkbox" checked={paidFull} onChange={(e) => setPaidFull(e.target.checked)} />
             Sudah dibayar lunas
@@ -695,6 +701,7 @@ export function QuickCheckInModal({
               )}
             </div>
           )}
+          <StayConfirm state={stayConfirm} showError={touched} />
           <p className="text-xs text-slate-500">Add-on (listrik, laundry, dll.): pakai Form lengkap.</p>
         </div>
       )}

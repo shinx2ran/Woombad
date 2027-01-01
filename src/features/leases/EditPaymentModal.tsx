@@ -118,7 +118,9 @@ export function EditPaymentModal({ payment, onClose, lease, invoices, payments, 
           disabled={locks.amount}
           hint={
             locks.amount
-              ? 'Pembayaran dari jaminan: hapus lalu catat ulang bila jumlahnya salah.'
+              ? actions.isAdmin
+                ? 'Pembayaran dari jaminan: hapus lalu catat ulang bila jumlahnya salah.'
+                : 'Pembayaran dari jaminan: bila jumlahnya salah, minta pemilik/admin menghapusnya lalu catat ulang.'
               : room !== null
                 ? `Paling banyak ${formatRupiah(room)} (sisa tagihan tanpa pembayaran ini).`
                 : undefined
@@ -146,8 +148,13 @@ export function EditPaymentModal({ payment, onClose, lease, invoices, payments, 
             {error}
           </p>
         )}
-        <p className="text-xs text-slate-500">Salah tagihan? Hapus pembayaran ini lalu catat ulang lewat Bayar pada tagihan yang benar.</p>
-        <RecordHistory table="payments" rowId={payment.id} />
+        <p className="text-xs text-slate-500">
+          {actions.isAdmin
+            ? 'Salah tagihan? Hapus pembayaran ini lalu catat ulang lewat Bayar pada tagihan yang benar.'
+            : 'Salah tagihan? Minta pemilik/admin menghapus pembayaran ini, lalu catat ulang lewat Bayar pada tagihan yang benar.'}
+        </p>
+        {/* the change history is read by owners/admins only */}
+        {actions.isAdmin && <RecordHistory table="payments" rowId={payment.id} />}
       </div>
     </Modal>
   )

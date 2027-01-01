@@ -60,6 +60,8 @@ create table if not exists public.organization_members (
   role text not null check (role in ('owner', 'admin', 'staff')),
   -- Hanya input (input-only): a staff member who may only record (see the restrictive policies below)
   input_only boolean not null default false,
+  -- Boleh koreksi harga & tanggal: a staff member who may correct saved prices, dates and money (can_correct_terms)
+  can_correct boolean not null default false,
   created_at timestamptz not null default now(),
   unique (org_id, user_id)
 );
@@ -72,6 +74,16 @@ begin
   if not exists (select 1 from pg_constraint where conrelid = 'public.organization_members'::regclass and conname = 'organization_members_input_only_check') then
     alter table public.organization_members add constraint organization_members_input_only_check
       check (not input_only or role = 'staff');
+  end if;
+end $$;
+-- Boleh koreksi harga & tanggal, likewise staff only (owners and admins may correct anyway): set_member_can_correct sets
+-- it, set_member_role clears it. Independent of input_only. Added without dropping anything.
+alter table public.organization_members add column if not exists can_correct boolean not null default false;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.organization_members'::regclass and conname = 'organization_members_can_correct_check') then
+    alter table public.organization_members add constraint organization_members_can_correct_check
+      check (not can_correct or role = 'staff');
   end if;
 end $$;
 
@@ -175,6 +187,16 @@ returns boolean language sql stable security definer set search_path = public, p
   select exists (
     select 1 from public.organization_members m
     where m.org_id = p_org_id and m.user_id = auth.uid() and m.role = 'staff' and m.input_only
+  );
+$$;
+
+-- true for whoever may correct saved lease terms and money: owners/admins, and staff flagged "Boleh koreksi harga & tanggal"
+create or replace function public.can_correct_terms(p_org uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+    select 1 from public.organization_members m
+    where m.org_id = p_org and m.user_id = auth.uid()
+      and (m.role in ('owner', 'admin') or (m.role = 'staff' and m.can_correct))
   );
 $$;
 
@@ -364,8 +386,10 @@ begin
      and (select count(*) from public.organization_members where org_id = p_org_id and role = 'owner') <= 1 then
     raise exception 'Tidak dapat mengubah peran pemilik terakhir.';
   end if;
-  -- "Hanya input" belongs to staff only: any other role clears it (in the same update, for the check constraint)
-  update public.organization_members set role = p_role, input_only = input_only and p_role = 'staff'
+  -- "Hanya input" and "Boleh koreksi" belong to staff only: any other role clears them (in the same update, for the
+  -- check constraints)
+  update public.organization_members
+     set role = p_role, input_only = input_only and p_role = 'staff', can_correct = can_correct and p_role = 'staff'
    where org_id = p_org_id and user_id = p_user_id and role <> p_role;
   -- staff cannot invite: codes they made earlier stop working
   if p_role = 'staff' then
@@ -400,6 +424,35 @@ begin
   end if;
   update public.organization_members set input_only = p_input_only
    where org_id = p_org_id and user_id = p_user_id and input_only <> p_input_only;
+end $$;
+
+-- Owner/admin: let a staff member correct saved prices, dates and money ("Boleh koreksi harga & tanggal"), or take that
+-- back. Nobody changes their own.
+create or replace function public.set_member_can_correct(p_org_id uuid, p_user_id uuid, p_can_correct boolean)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  target_role text;
+begin
+  -- serialise with role changes of the same organisation (set_member_role)
+  perform 1 from public.organizations where id = p_org_id for no key update;
+  if not public.is_org_admin(p_org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat mengatur akses anggota.';
+  end if;
+  if p_can_correct is null then
+    raise exception 'Pilihan tidak valid.';
+  end if;
+  if p_user_id = auth.uid() then
+    raise exception 'Tidak dapat mengubah akses diri sendiri.';
+  end if;
+  select role into target_role from public.organization_members where org_id = p_org_id and user_id = p_user_id;
+  if target_role is null then
+    raise exception 'Anggota tidak ditemukan.';
+  end if;
+  if target_role <> 'staff' then
+    raise exception 'Hanya staf yang perlu diberi izin koreksi.';
+  end if;
+  update public.organization_members set can_correct = p_can_correct
+   where org_id = p_org_id and user_id = p_user_id and can_correct <> p_can_correct;
 end $$;
 
 create or replace function public.remove_member(p_org_id uuid, p_user_id uuid)
@@ -961,6 +1014,7 @@ create trigger rooms_price_guard
   before update on public.rooms
   for each row execute function public.rooms_price_guard();
 
+-- Lease terms: owners/admins, and staff with "Boleh koreksi harga & tanggal" (can_correct_terms).
 create or replace function public.leases_terms_guard()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
@@ -968,13 +1022,13 @@ begin
      and (new.price_per_period is distinct from old.price_per_period
        or new.deposit_amount is distinct from old.deposit_amount
        or new.period_type is distinct from old.period_type)
-     and not public.is_org_admin(old.org_id) then
+     and not public.can_correct_terms(old.org_id) then
     raise exception 'Hanya pemilik/admin yang dapat mengubah harga atau jenis sewa.';
   end if;
-  -- the start date anchors every billing period (SPEC 7.6): moving it is an owner/admin correction (redate_lease)
+  -- the start date anchors every billing period (SPEC 7.6): moving it is a correction (redate_lease)
   if auth.uid() is not null
      and new.start_date is distinct from old.start_date
-     and not public.is_org_admin(old.org_id) then
+     and not public.can_correct_terms(old.org_id) then
     raise exception 'Hanya pemilik/admin yang dapat mengubah tanggal mulai sewa.';
   end if;
   return new;
@@ -1045,10 +1099,59 @@ create trigger payments_proof_guard
   before update on public.payments
   for each row execute function public.payments_proof_guard();
 
+-- "Boleh koreksi harga & tanggal": the update policies of payments and invoices let such a staff member in; these guards
+-- limit everyone who is not owner/admin to the figures being corrected. Every column not named here is refused, so a
+-- column added later is guarded until it is listed. They compare whole rows, so the firing order does not matter: what
+-- other triggers set (updated_at, the proof columns, the derived invoice status) is left out of the comparison.
+-- Payments: amount, paid_at, method and notes. The proof columns are payments_proof_guard's (above), which also turns a
+-- checked proof back to 'pending' when the amount changes.
+create or replace function public.payments_correction_guard()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+declare
+  free constant text[] := array['amount', 'paid_at', 'method', 'notes', 'proof_path', 'proof_status', 'proof_note', 'proof_checked_at'];
+begin
+  if auth.uid() is not null and not public.is_org_admin(old.org_id)
+     and (to_jsonb(new) - free) is distinct from (to_jsonb(old) - free) then
+    raise exception 'Hanya jumlah, tanggal, metode, dan catatan pembayaran yang dapat dikoreksi.';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists payments_correction_guard on public.payments;
+create trigger payments_correction_guard
+  before update on public.payments
+  for each row execute function public.payments_correction_guard();
+
+-- Invoices: the amounts, the period dates, due_date and notes. The status follows the payments (invoices_recalc, and
+-- recalc_invoice_status when any member records a payment), so a change between unpaid/partial/paid passes: whatever the
+-- client sent is recomputed. Voiding an invoice, or bringing a void one back, stays with owners/admins.
+create or replace function public.invoices_correction_guard()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+declare
+  free constant text[] := array['base_amount', 'addons_amount', 'extra_amount', 'discount_amount', 'total_amount',
+    'period_start', 'period_end', 'due_date', 'notes', 'status', 'updated_at'];
+begin
+  if auth.uid() is null or public.is_org_admin(old.org_id) then
+    return new;
+  end if;
+  if (new.status = 'void') is distinct from (old.status = 'void') then
+    raise exception 'Hanya pemilik/admin yang dapat membatalkan tagihan.';
+  end if;
+  if (to_jsonb(new) - free) is distinct from (to_jsonb(old) - free) then
+    raise exception 'Hanya jumlah, tanggal, dan catatan tagihan yang dapat dikoreksi.';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists invoices_correction_guard on public.invoices;
+create trigger invoices_correction_guard
+  before update on public.invoices
+  for each row execute function public.invoices_correction_guard();
+
 -- ---------- lease start correction (SPEC 7.6) ----------
 -- The owner typed a wrong start date and noticed months later. The app plans the new dates of the lease and of every
 -- one of its invoices (src/features/leases/redate.ts) and saves them here in ONE transaction. Security invoker: the
--- caller's row-level security and every trigger still apply (only owners/admins may update invoices); amounts, numbers,
+-- caller's row-level security and every trigger still apply (only can_correct_terms may update invoices); amounts, numbers,
 -- statuses and payments are never touched. SQLSTATE WB002 = the lease or its invoices changed since the screen read
 -- them (another device): nothing is written and the app reloads. Mode Demo mirrors this in LocalRepo.redateLease.
 -- A planned check-out (planned_checkout_date, SPEC 7.8) is never moved: a new start on or after it is refused by
@@ -1075,7 +1178,7 @@ begin
   if not found then
     raise exception 'Sewa tidak ditemukan.';
   end if;
-  if auth.uid() is not null and not public.is_org_admin(l.org_id) then
+  if auth.uid() is not null and not public.can_correct_terms(l.org_id) then
     raise exception 'Hanya pemilik/admin yang dapat mengubah tanggal mulai sewa.';
   end if;
   if p_expected_start is null or p_new_start is null or p_new_end is null or p_invoices is null or jsonb_typeof(p_invoices) <> 'array' then
@@ -1144,6 +1247,78 @@ begin
    where id = l.id;
 end $$;
 
+-- ---------- check-out date correction ----------
+-- A wrong check-out day was saved and noticed after the lease ended. Only the lease changes: checkout_date, end_date and
+-- a line in its notes; no invoice and no payment (money is corrected separately). Security invoker, as redate_lease.
+-- SQLSTATE WB002 = the check-out day changed since the screen read it (another device): nothing is written.
+-- end_date is what the app's checkout would have stored for the new day (cancelledLeaseEndDate): min(the last billed
+-- night, checkout_date - 1), never before start_date. The checkout being corrected already cut end_date, so for a later
+-- day the last billed night is read back from the rent invoices that still stand.
+-- leases_overlap_guard only looks at active leases, so a later day is checked here: same lock, same rule and same
+-- SQLSTATE (WB003). Every added night counts, past ones too: the next tenant's stay is a fact as well.
+create or replace function public.revise_checkout(p_lease_id uuid, p_expected_checkout date, p_new_checkout date)
+returns void language plpgsql security invoker set search_path = public, pg_temp as $$
+declare
+  l public.leases%rowtype;
+  v_covered date;
+  v_note text;
+  v_months constant text[] := array['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'];
+  v_today constant date := (now() at time zone 'Asia/Jakarta')::date;
+begin
+  select * into l from public.leases where id = p_lease_id for update;
+  if not found then
+    raise exception 'Sewa tidak ditemukan.';
+  end if;
+  if auth.uid() is not null and not public.can_correct_terms(l.org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat mengubah tanggal check-out.';
+  end if;
+  if p_expected_checkout is null or p_new_checkout is null then
+    raise exception 'Data perubahan tanggal tidak lengkap.';
+  end if;
+  if l.status <> 'ended' then
+    raise exception 'Hanya sewa yang sudah check-out yang bisa diubah tanggal check-out-nya.';
+  end if;
+  if l.checkout_date is distinct from p_expected_checkout then
+    raise exception using errcode = 'WB002', message = 'Tanggal check-out sewa ini baru saja diubah dari perangkat lain. Periksa data terbaru di layar, lalu coba lagi.';
+  end if;
+  if p_new_checkout = l.checkout_date then
+    raise exception 'Tanggal check-out sama dengan sebelumnya.';
+  end if;
+  if p_new_checkout < l.start_date then
+    raise exception 'Tanggal check-out tidak boleh sebelum tanggal mulai sewa.';
+  end if;
+  if p_new_checkout > l.checkout_date then
+    perform pg_advisory_xact_lock(hashtextextended('leases_overlap_guard:' || l.room_id::text, 0));
+    -- the added nights: [old checkout_date, p_new_checkout - 1]
+    if exists (
+      select 1 from (
+        select o.start_date as first_night,
+               case when o.status = 'ended' and o.checkout_date is not null then o.checkout_date - 1 else o.end_date end as last_night
+          from public.leases o
+         where o.room_id = l.room_id and o.id <> l.id and o.status <> 'cancelled'
+      ) h
+       where h.last_night >= h.first_night and h.first_night <= p_new_checkout - 1
+         and h.last_night >= greatest(l.checkout_date, l.start_date)) then
+      raise exception using errcode = 'WB003', message = 'Kamar sudah terisi atau dipesan pada tanggal itu.';
+    end if;
+  end if;
+
+  select max(i.period_end) into v_covered from public.invoices i
+   where i.lease_id = l.id and i.status <> 'void' and i.invoice_type = 'rent';
+  -- e.g. 'Tanggal check-out dikoreksi dari 1 Sep 2026 ke 18 Agt 2026 (23 Okt 2026)', as the app writes for a start date
+  select 'Tanggal check-out dikoreksi dari ' || d[1] || ' ke ' || d[2] || ' (' || d[3] || ')' into v_note
+    from (select array_agg(extract(day from x) || ' ' || v_months[extract(month from x)::int] || ' ' || extract(year from x) order by n) as d
+            from unnest(array[l.checkout_date, p_new_checkout, v_today]) with ordinality as t(x, n)) f;
+  update public.leases
+     set checkout_date = p_new_checkout,
+         end_date = greatest(start_date, least(greatest(end_date, v_covered), p_new_checkout - 1)),
+         notes = case
+           when nullif(btrim(coalesce(notes, ''), E' \t\r\n'), '') is null then v_note
+           else btrim(notes, E' \t\r\n') || E'\n' || v_note
+         end
+   where id = l.id;
+end $$;
+
 -- ---------- double booking (SPEC 2b.8, 7.7) ----------
 -- The app checks a room before it books it, but two phones can book the same room at the same moment. This trigger
 -- serialises bookings per room (a transaction advisory lock on the room id: the second phone waits until the first
@@ -1155,7 +1330,7 @@ end $$;
 --  * UPDATE keeping room, start_date and status active while end_date grows (Perpanjang / Tagih):
 --    [greatest(old end_date + 1, today), new end_date];
 --  * not checked: room moves (the app checks them, SPEC 2b.9), start-date corrections (redate_lease checks itself),
---    shorter ends, checkouts and cancels.
+--    shorter ends, checkouts and cancels; a corrected check-out day of an ended lease (revise_checkout checks itself).
 -- "Today" is the kos's day in WIB (the server runs in UTC): the app and Mode Demo use the phone's date, and WIB is the
 -- westernmost Indonesian zone, so the guard never starts later than the app's own check. A caller who may not write the
 -- row (not a member of its organisation, or a room of another organisation) is left to row-level security and the
@@ -1460,8 +1635,12 @@ begin
   foreach t in array array['rooms', 'tenants', 'leases', 'lease_addons'] loop
     execute format('create policy %I on public.%I for update using (public.is_org_member(org_id)) with check (public.is_org_member(org_id))', t || '_update', t);
   end loop;
-  foreach t in array array['properties', 'addon_catalog', 'invoices', 'payments', 'expenses'] loop
+  foreach t in array array['properties', 'addon_catalog', 'expenses'] loop
     execute format('create policy %I on public.%I for update using (public.is_org_admin(org_id)) with check (public.is_org_admin(org_id))', t || '_update', t);
+  end loop;
+  -- owners/admins, and staff with "Boleh koreksi harga & tanggal" within what the *_correction_guard triggers allow
+  foreach t in array array['invoices', 'payments'] loop
+    execute format('create policy %I on public.%I for update using (public.can_correct_terms(org_id)) with check (public.can_correct_terms(org_id))', t || '_update', t);
   end loop;
 
   -- delete: staff may delete tenants and lease add-ons (the DB restricts rows still referenced)
@@ -1684,14 +1863,17 @@ grant execute on function public.join_with_code(text) to authenticated;
 grant execute on function public.create_invitation(uuid, text, text) to authenticated;
 grant execute on function public.set_member_role(uuid, uuid, text) to authenticated;
 grant execute on function public.set_member_input_only(uuid, uuid, boolean) to authenticated;
+grant execute on function public.set_member_can_correct(uuid, uuid, boolean) to authenticated;
 grant execute on function public.remove_member(uuid, uuid) to authenticated;
 grant execute on function public.recalc_invoice_status(uuid) to authenticated;
 grant execute on function public.redate_lease(uuid, date, date, date, jsonb, text) to authenticated;
+grant execute on function public.revise_checkout(uuid, date, date) to authenticated;
 -- policy and trigger helpers are evaluated as the calling role and must stay executable
 grant execute on function public.is_org_member(uuid) to authenticated;
 grant execute on function public.is_org_admin(uuid) to authenticated;
 grant execute on function public.is_org_owner(uuid) to authenticated;
 grant execute on function public.is_input_only(uuid) to authenticated;
+grant execute on function public.can_correct_terms(uuid) to authenticated;
 grant execute on function public.path_org_id(text) to authenticated;
 grant execute on function public.invoice_status_for(bigint, bigint) to authenticated;
 -- the scheduled keep-alive ping uses the public key, i.e. the anon role
