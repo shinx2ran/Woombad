@@ -221,7 +221,7 @@ export const isOtherNumber = (scanned: string, typed: string) =>
 
 /** words before a name that are not part of it */
 const HONORIFICS = new Set(['pak', 'bapak', 'bpk', 'bu', 'ibu', 'mas', 'mbak', 'kak', 'bang', 'om', 'tante', 'sdr', 'sdri'])
-const nameWords = (name: string) =>
+export const nameWords = (name: string) =>
   name
     .toLowerCase()
     .split(/[\s.,]+/)
@@ -290,7 +290,8 @@ export function compactIdNumber(idType: IdType, typed: string): string {
   return idType === 'ktp' ? typed.replace(/[\s.-]+/g, '') : typed.replace(/\s+/g, '').toUpperCase()
 }
 
-export function stayIdentity(scanned: ScanPrefill | null, typed: string): StayIdentity {
+/** `tenants`: a number typed over the card's that is one of theirs is their number, however close to the one read */
+export function stayIdentity(scanned: ScanPrefill | null, typed: string, tenants: Tenant[] = []): StayIdentity {
   const idType: IdType = scanned?.id_type ?? 'ktp'
   const column = idType === 'ktp' ? 'nik' : 'id_number'
   const compact = compactIdNumber(idType, typed)
@@ -298,7 +299,7 @@ export function stayIdentity(scanned: ScanPrefill | null, typed: string): StayId
   const error = (idType === 'ktp' ? errors.nik : errors.id_number) ?? null
   const value = !compact || error ? null : compact
   const read = compactIdNumber(idType, scannedNumber(scanned))
-  const otherCard = Boolean(value && read && isOtherNumber(read, value))
+  const otherCard = Boolean(value && read && (isOtherNumber(read, value) || (value !== read && tenantByDocument(tenants, { id_type: idType, [column]: value }))))
   let prefill: ScanPrefill | null = null
   if (scanned && !otherCard) {
     prefill = { ...scanned }

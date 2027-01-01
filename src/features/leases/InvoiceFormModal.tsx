@@ -4,13 +4,14 @@ import { CancelButton, Button, ConfirmBody, ConfirmFooter, CountInput, Input, Mo
 import { METHOD_WORDS, dayWords, editSentence, moneySentence, moneyWords } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
 import type { Expense, Invoice, Lease, LeaseAddon, Payment, PaymentMethod, PeriodType, Room } from '../../types/db'
-import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
+import { PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { buildInvoiceDraft, chargeNote, chargeNoteRest, depositBalance, isChargeInvoice, nextPeriodBounds, outstandingFor, paidAmountFor, type ExtraBreakdown, type InvoiceDraft } from '../../domain/billing'
 import { newId } from '../../lib/ids'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, lastNightISO, todayISO } from '../../lib/format'
 import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { plannedCheckoutOf } from '../../domain/occupancy'
 import {
+  cashMethodOptions,
   checkoutInputError,
   composeInvoiceNotes,
   coverUntilCheckout,
@@ -33,16 +34,15 @@ import { PeriodTypePicker, PriceField, Row } from './components'
 import { INVOICE_ZERO_MESSAGE, InvoiceIssuedError, type LeaseActions } from './useLeaseActions'
 import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
+import { saveFailureText } from '../../lib/networkError'
 import { CHARGE_DESCRIPTION_MAX } from './charges'
 import { RecordHistory } from '../settings/audit/RecordHistory'
 import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
 import { StayConfirm } from './StayConfirm'
 import { useStayConfirm } from './useStayConfirm'
-import { depositWarning, entryDateWarning, shiftWarning, stayWarnings } from '../../domain/stayCheck'
-
-/** cash in hand: every method except 'potong jaminan' (deposit and rent handed over now) */
-const CASH_METHODS = PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))
+import { NEW_PAYMENT_DATE_TOO_OLD_MESSAGE, newPaymentDateTooOld } from '../../lib/repo/types'
+import { depositClearedMessage, depositWarning, entryDateWarning, shiftWarning, stayWarnings } from '../../domain/stayCheck'
 
 interface ExtraFieldsProps {
   parts: ExtraBreakdown
@@ -143,6 +143,8 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const { simple, showSaved } = useSimpleUi()
   /** SPEC 7.38: the next bill in one sentence, for "Ubah" or "Simpan" */
   const [confirming, setConfirming] = useState(false)
+  /** SPEC 7.38: the last save's failure, kept beside the button */
+  const [failure, setFailure] = useState<string | null>(null)
   const lock = useSaveLock()
   /** the bill of this opened sheet: a second try after a lost answer finds it instead of billing again */
   const invoiceId = useRef('')
@@ -215,6 +217,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     priceCheck.reset()
     setTouched(false)
     setConfirming(false)
+    setFailure(null)
     invoiceId.current = newId()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
@@ -326,12 +329,15 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const leavingBefore = planned !== null && billedFrom !== null && planned <= billedFrom
 
   const dateError = customError ?? untilError
+  // SPEC 7.38: a next period for nothing is the owner's to give (issueInvoice refuses it too)
+  const customPriceError = simple && custom && baseAmount <= 0 ? 'Isi harga periode khusus.' : undefined
   // SPEC 7.13: money handed over here pays the NEXT period; an older bill still open is named so it is not mistaken for it
   const openBefore = useMemo(() => (payNow ? openInvoicesSorted(lease.id, leaseInvoices, payments) : []), [payNow, lease.id, leaseInvoices, payments])
   // SPEC 7.13: the rent handed over now, recorded on the fresh invoice (a part payment: untick, then Catat pembayaran)
   const paying = payNow && paidFull
   const today = todayISO()
-  const payError = paying ? (!paidAt ? 'Isi tanggal bayar.' : paidAt > today ? 'Tanggal bayar tidak boleh sesudah hari ini.' : undefined) : undefined
+  const payError = paying ? (!paidAt ? 'Isi tanggal bayar.' : paidAt > today ? 'Tanggal bayar tidak boleh sesudah hari ini.' : simple && newPaymentDateTooOld(paidAt, today) ? NEW_PAYMENT_DATE_TOO_OLD_MESSAGE : undefined) : undefined
+  const cashMethods = cashMethodOptions(simple)
   /** money is received with this invoice: a payment row is written */
   const collects = paying || (depositDue > 0 && depositNow)
   // SPEC 7.38: the questions of a check-in for the next period too, for a "Hanya input" member. A price agreed before is
@@ -355,15 +361,15 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     if (custom && proRata && shiftWarning('price_shift', '', proRata.amount, baseAmount)) {
       messages.push(`Harga yang disarankan ${formatRupiah(proRata.amount)} untuk ${proRata.days} malam, Anda mengisi ${formatRupiah(baseAmount)}. Sudah benar?`)
     }
-    if (setsDeposit && depositTyped) messages.push(depositWarning(depositAmount, price, periodType)?.message ?? '')
-    if (paying) messages.push(entryDateWarning('bayar', paidAt, today) ?? '')
+    if (setsDeposit && depositTyped) messages.push(depositClearedMessage(lease.deposit_amount, depositAmount) ?? depositWarning(depositAmount, price, periodType)?.message ?? '')
+    if (paying && !payError) messages.push(entryDateWarning('bayar', paidAt, today) ?? '')
     return messages.filter(Boolean)
   }
   const stayCheck = useStayConfirm(questions())
   /** everything that holds a save back; also asked again by "Simpan" under the sentence (SPEC 7.38) */
   const ready = () => {
     setTouched(true)
-    if (!preview.draft || priceError || dateError || depositError || payError) return false
+    if (!preview.draft || priceError || customPriceError || dateError || depositError || payError) return false
     if (!priceCheck.ok) {
       setConfirming(false)
       priceCheck.focus()
@@ -384,6 +390,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const submitSteps = async (proof?: Proof) => {
     if (!preview.draft) return
     setSaving(true)
+    setFailure(null)
     try {
       // the photo goes before the invoice: when it cannot be uploaded, nothing is written
       if (proof) await proof.path()
@@ -416,7 +423,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
           await actions.recordRentPayment({ invoice, lease, payments: [], amount: invoice.total_amount, method: payMethod, paidAt, notes: null, ...(proof ? { proof } : {}) })
           rentPaid = true
         } catch (err) {
-          failures.push(`pembayaran sewanya gagal dicatat: ${errorText(err)} Catat lewat Catat pembayaran.`)
+          failures.push(`pembayaran sewanya gagal dicatat: ${errorText(err)} ${simple ? 'Tekan “Terima pembayaran” untuk mencatatnya.' : 'Catat lewat Catat pembayaran.'}`)
         }
       }
       let deposit = ''
@@ -429,7 +436,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
           await actions.recordDeposit(lease, depositDue, depositMethod, paying ? paidAt : todayISO(), 'Uang jaminan', undefined, proof)
           deposit = ` Deposit ${formatRupiah(depositAmount)}, ${rest}diterima ${formatRupiah(depositDue)} (${PAYMENT_METHOD_LABEL[depositMethod]}).`
         } catch (err) {
-          failures.push(`deposit yang diterima gagal dicatat: ${errorText(err)} Catat lewat Lainnya → Catat deposit diterima.`)
+          failures.push(`deposit yang diterima gagal dicatat: ${errorText(err)} ${simple ? 'Beri tahu pemilik.' : 'Catat lewat Lainnya → Catat deposit diterima.'}`)
         }
       }
       if (failures.length > 0) {
@@ -443,7 +450,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
         ? `lunas, ${formatRupiah(invoice.total_amount)} diterima (${PAYMENT_METHOD_LABEL[payMethod]}).`
         : 'dibuat.'
       const done = `Tagihan ${invoice.invoice_number} ${billed} Sewa diperpanjang, check-out ${formatCheckout(invoice.period_end)}.${terms}${deposit}`
-      // SPEC 7.38: the "Tersimpan" screen instead of the share sheet; the bill can be sent from "Lihat rincian"
+      // SPEC 7.38: the "Tersimpan" screen instead of the share sheet; sending a bill is the owner's
       if (simple) showSaved(done)
       else {
         toast.success(done)
@@ -453,12 +460,14 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     } catch (err) {
       if (err instanceof InvoiceIssuedError) {
         // the invoice exists: say what is left and close, so a retry cannot bill (and pay) another period
-        const left = paying ? ' Pembayaran sewanya belum dicatat: catat lewat Catat pembayaran.' : ''
+        const left = paying ? ` Pembayaran sewanya belum dicatat: ${simple ? 'tekan “Terima pembayaran”.' : 'catat lewat Catat pembayaran.'}` : ''
         toast.error(`${err.message}${left} Jangan buat tagihan lagi${actions.isAdmin ? ': periksa data sewanya.' : '; minta pemilik memeriksa sewa ini.'}`, { durationMs: 12_000 })
         onClose()
         return
       }
-      toast.error(err instanceof Error ? err.message : 'Gagal membuat tagihan.')
+      const message = err instanceof Error ? err.message : 'Gagal membuat tagihan.'
+      toast.error(message)
+      setFailure(saveFailureText(message))
       setConfirming(false)
     } finally {
       setSaving(false)
@@ -470,8 +479,14 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     if (!ready()) return
     if (simple && !confirmed) return setConfirming(true)
     if (!lock.take()) return
+    setFailure(null)
     try {
       await (collects && photo ? actions.withProof('Tagihan berikutnya', photo, submitSteps) : runAsOfflineAction('Tagihan berikutnya', () => submitSteps()))
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Gagal membuat tagihan.'
+      toast.error(message)
+      setFailure(saveFailureText(message))
+      setConfirming(false)
     } finally {
       lock.free()
     }
@@ -482,6 +497,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
       open={open}
       onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
       title={confirming ? 'Sudah benar?' : payNow ? 'Bayar & perpanjang' : 'Buat tagihan berikutnya'}
+      alert={simple && !confirming ? (failure ?? undefined) : undefined}
       footer={
         confirming ? (
           <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
@@ -510,6 +526,9 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
               `Sewa sampai ${dayWords(checkoutISO(preview.draft.period_end))}.`,
               // what stays after this bill: the price of every next one
               ...(makePermanent ? [`Harga sewa seterusnya menjadi ${formatRupiah(price)} per ${unit}.`] : []),
+              ...(setsDeposit && depositAmount !== lease.deposit_amount
+                ? [`Deposit disepakati berubah dari ${formatRupiah(lease.deposit_amount)} menjadi ${formatRupiah(depositAmount)}.`]
+                : []),
               ...(depositDue > 0
                 ? [depositNow ? `Deposit diterima ${moneyWords(depositDue)}, ${METHOD_WORDS[depositMethod]}.` : `Deposit ${moneyWords(depositDue)} belum diterima.`]
                 : []),
@@ -525,7 +544,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
               <strong>
                 Masih ada tagihan belum lunas: {openBefore.map((i) => `${i.invoice_number} (sisa ${formatRupiah(outstandingFor(i, payments))})`).join(', ')}.
               </strong>{' '}
-              Pembayaran di sini untuk periode berikutnya. Untuk melunasi tagihan itu, tutup lembar ini dan pakai Catat pembayaran.
+              Pembayaran di sini untuk periode berikutnya. Untuk melunasi tagihan itu, tutup lembar ini dan pakai {simple ? 'Terima pembayaran' : 'Catat pembayaran'}.
             </span>
           </p>
         )}
@@ -534,7 +553,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             <span>
               <strong>Penyewa berencana keluar {formatDate(planned)}.</strong> Tagihan ini untuk periode mulai {formatDate(billedFrom)}: pastikan ia memang
-              memperpanjang. Bila rencananya berubah, ubah atau batalkan lewat Lainnya → Rencana keluar.
+              memperpanjang. {simple ? 'Bila rencananya berubah, beri tahu pemilik.' : 'Bila rencananya berubah, ubah atau batalkan lewat Lainnya → Rencana keluar.'}
             </span>
           </p>
         )}
@@ -604,7 +623,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
                       <input type="checkbox" checked={depositNow} onChange={(e) => setDepositNowChoice(e.target.checked)} />
                       {depositReceived > 0 ? 'Sisa deposit' : 'Deposit'} {formatRupiah(depositDue)} sudah diterima
                     </label>
-                    {depositNow && <Select label="Metode deposit" value={depositMethod} onChange={(e) => setDepositMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />}
+                    {depositNow && <Select label="Metode deposit" value={depositMethod} onChange={(e) => setDepositMethod(e.target.value as PaymentMethod)} options={cashMethods} />}
                   </>
                 )}
               </>
@@ -655,6 +674,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
                 setBaseTouched(true)
                 setBaseAmount(v)
               }}
+              error={touched ? customPriceError : undefined}
               hint={
                 proRata
                   ? `Saran pro-rata: ${formatRupiah(proRata.amount)} untuk ${proRata.days} malam (${formatRupiah(price)} / ${proRata.fullDays} malam).${
@@ -701,35 +721,38 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
             </label>
             {paidFull ? (
               <div className="grid grid-cols-2 gap-3">
-                <Select label="Metode bayar" value={payMethod} onChange={(e) => setPayMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />
+                <Select label="Metode bayar" value={payMethod} onChange={(e) => setPayMethod(e.target.value as PaymentMethod)} options={cashMethods} />
                 <Input label="Tanggal bayar" type="date" value={paidAt} max={today} onChange={(e) => setPaidAt(e.target.value)} required error={touched ? payError : undefined} />
               </div>
             ) : (
-              <p className="text-xs text-slate-600">Tagihan dibuat belum dibayar. Dibayar sebagian? Catat lewat Catat pembayaran sesudah ini.</p>
+              <p className="text-xs text-slate-600">Tagihan dibuat belum dibayar. Dibayar sebagian? Catat lewat {simple ? 'Terima pembayaran' : 'Catat pembayaran'} sesudah ini.</p>
             )}
           </div>
         )}
         <StayConfirm state={stayCheck} showError={touched} />
         {collects && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
-        <button
-          type="button"
-          onClick={() => setShowExtras((v) => !v)}
-          aria-expanded={showExtras}
-          className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
-        >
-          <span>
-            Tambahan & diskon
-            {!showExtras && (extraAmount > 0 || discount > 0 || text.trim()) ? (
-              <span className="ml-2 text-xs font-normal text-slate-500">
-                {extraAmount > 0 ? `+${formatRupiah(extraAmount)}` : ''}
-                {extraAmount > 0 && discount > 0 ? ' · ' : ''}
-                {discount > 0 ? `diskon ${formatRupiah(discount)}` : ''}
-              </span>
-            ) : null}
-          </span>
-          {showExtras ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
-        </button>
-        {showExtras && <ExtraFields parts={parts} onChange={setParts} discount={discount} onDiscount={setDiscount} text={text} onText={setText} />}
+        {/* SPEC 7.38: not for a "Hanya input" member: a discount is the owner's decision, and electricity or a fine is "Tambah biaya" */}
+        {!simple && (
+          <button
+            type="button"
+            onClick={() => setShowExtras((v) => !v)}
+            aria-expanded={showExtras}
+            className="flex w-full items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+          >
+            <span>
+              Tambahan & diskon
+              {!showExtras && (extraAmount > 0 || discount > 0 || text.trim()) ? (
+                <span className="ml-2 text-xs font-normal text-slate-500">
+                  {extraAmount > 0 ? `+${formatRupiah(extraAmount)}` : ''}
+                  {extraAmount > 0 && discount > 0 ? ' · ' : ''}
+                  {discount > 0 ? `diskon ${formatRupiah(discount)}` : ''}
+                </span>
+              ) : null}
+            </span>
+            {showExtras ? <ChevronUp className="h-4 w-4 text-slate-400" /> : <ChevronDown className="h-4 w-4 text-slate-400" />}
+          </button>
+        )}
+        {!simple && showExtras && <ExtraFields parts={parts} onChange={setParts} discount={discount} onDiscount={setDiscount} text={text} onText={setText} />}
       </div>
       )}
     </Modal>

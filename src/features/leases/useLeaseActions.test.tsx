@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, renderHook } from '@testing-library/react'
 import type { Invoice, Lease, MemberRole, Payment } from '../../types/db'
 import { LocalRepo, emptyLocalDb } from '../../lib/repo/localRepo'
-import { CANCEL_CHECKIN_TOO_OLD_MESSAGE, DELETE_DENIED_MESSAGE, VOID_PAID_INVOICE_MESSAGE, bindOrg, type OrgRepo } from '../../lib/repo/types'
+import { CANCEL_CHECKIN_TOO_OLD_MESSAGE, DELETE_DENIED_MESSAGE, PAYMENT_STAY_OVER_MESSAGE, VOID_PAID_INVOICE_MESSAGE, bindOrg, type OrgRepo } from '../../lib/repo/types'
 import { outstandingInvoices, summarizeFinance } from '../../domain/finance'
 import { LEASE_DATA_CHANGED_MESSAGE, type DepositSettlement } from './leaseUtils'
 
@@ -20,7 +20,9 @@ import {
   CHECKOUT_CANCELLED_MESSAGE,
   CHECKOUT_ENDED_MESSAGE,
   CheckoutPartialError,
+  CORRECTION_NOTHING_MESSAGE,
   CorrectionPartialError,
+  DISCOUNT_STAFF_MESSAGE,
   EXCESS_STAFF_MESSAGE,
   INVOICE_ZERO_MESSAGE,
   LEASE_NOT_ACTIVE_MESSAGE,
@@ -646,6 +648,20 @@ describe('"Boleh koreksi harga & tanggal": a flagged staff member', () => {
     expect(byId((await data()).invoices, SEP).total_amount).toBe(0)
   })
 
+  it('may not change a payment once the tenant was checked out on another phone; the owner may', async () => {
+    const before = await asCorrector()
+    const dp = before.payments.find((p) => p.invoice_id === OCT) as Payment
+    // the screen still shows the stay as running
+    const ctx = { invoice: byId(before.invoices, OCT), payments: before.payments, lease: before.lease, expenses: before.expenses }
+    const edit = { amount: dp.amount, paid_at: dp.paid_at, method: dp.method, notes: 'salah ketik' }
+    await repo.update('leases', before.lease.id, { status: 'ended', checkout_date: '2026-09-20' })
+    await expect(actions().updatePayment(dp, edit, ctx)).rejects.toThrow(PAYMENT_STAY_OVER_MESSAGE)
+    expect((await data()).payments).toEqual(before.payments)
+    state.role = 'owner'
+    await actions().updatePayment(dp, edit, ctx)
+    expect((await data()).payments.find((p) => p.id === dp.id)?.notes).toBe('salah ketik')
+  })
+
   it('cancels a check-in of the last 7 days, not an old tenancy', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     try {
@@ -751,6 +767,19 @@ describe('"Boleh koreksi harga & tanggal": a flagged staff member', () => {
     await expect(actions().recordRentPayment(input)).resolves.toMatchObject({ remaining: 0 })
   })
 
+  it('"Hanya input" cannot extend a stay for nothing or with a discount; other staff can', async () => {
+    const before = await asCorrector()
+    state.inputOnly = true
+    const input = { lease: before.lease, addons: [], quantity: 1, notes: null, existingInvoices: before.invoices, orgInvoices: before.invoices }
+    await expect(actions().issueInvoice({ ...input, discountAmount: 1_500_000 })).rejects.toThrow(DISCOUNT_STAFF_MESSAGE)
+    await expect(actions().issueInvoice({ ...input, discountAmount: 50_000 })).rejects.toThrow(DISCOUNT_STAFF_MESSAGE)
+    await expect(actions().issueInvoice({ ...input, periodEnd: '2026-12-14', baseAmount: 0 })).rejects.toThrow(INVOICE_ZERO_MESSAGE)
+    expect(await data()).toEqual(before)
+    await expect(actions().issueInvoice(input)).resolves.toMatchObject({ total_amount: 1_500_000 })
+    await asCorrector()
+    await expect(actions().issueInvoice({ ...input, discountAmount: 1_500_000, lease: (await data()).lease })).resolves.toMatchObject({ total_amount: 0 })
+  })
+
   it('"Hanya input" cannot record more than the bill as other income (an extra zero)', async () => {
     const before = await asCorrector()
     state.inputOnly = true
@@ -811,6 +840,24 @@ describe("correctLease ('Koreksi harga / tanggal', SPEC 7.37)", () => {
 
   const correct = (base: ReturnType<typeof correctionBase>, patch: Partial<CorrectionForm>, today = '2026-11-05') =>
     actions().correctLease({ base, form: { ...initialCorrection(base), ...patch }, standardRate: 1_500_000, skipped: [], today })
+
+  // SPEC 7.37.3: room turnover on one day is ordinary. The stay as it ends up overlaps nobody; only the moved-but-not-yet-shortened one would.
+  it('a check-in moved a day later, the check-out typed back, saves beside the next guest of that day', async () => {
+    const base = await stay()
+    state.role = 'staff'
+    state.canCorrect = true
+    const next = { property_id: 'P1', room_id: 'R1', tenant_id: 'T2', period_type: 'monthly' as const, price_per_period: 1_500_000, deposit_amount: 0, start_date: '2026-12-01', end_date: '2026-12-31', status: 'active' as const, checkout_date: null, notes: null }
+    await repo.insert('leases', next)
+    // with the check-out left to move along, the stay would run into that guest: still refused
+    await expect(correct(base, { startDate: '2026-09-02' })).rejects.toThrow('Bentrok dengan sewa')
+    await expect(correct(base, { startDate: '2026-09-02', checkoutDate: '2026-12-02' })).rejects.toThrow(/Bentrok|sudah terisi/)
+    const writes = recordWrites()
+    await correct(base, { startDate: '2026-09-02', checkoutDate: '2026-12-01' })
+    expect(writes[0]).toBe('redate')
+    const after = await data()
+    expect(after.lease).toMatchObject({ start_date: '2026-09-02', end_date: '2026-11-30' })
+    expect(byId(after.invoices, NOV)).toMatchObject({ period_start: '2026-11-02', period_end: '2026-11-30', total_amount: 1_500_000 })
+  })
 
   it('saves in order: check-in, price and deposit, invoice, payment, then one note line', async () => {
     const base = await stay()
@@ -904,6 +951,72 @@ describe("correctLease ('Koreksi harga / tanggal', SPEC 7.37)", () => {
     expect(after.lease).toMatchObject({ price_per_period: 1_600_000, deposit_amount: 300_000 })
     expect(byId(after.invoices, NOV)).toMatchObject({ total_amount: 1_600_000, base_amount: 1_600_000, status: 'paid' })
     expect(after.payments.find((p) => p.invoice_id === NOV)?.amount).toBe(1_600_000)
+  })
+
+  // SPEC 7.37.3, worked by hand: 17-20 Okt, 3 nights x (150.000 + extra bed 50.000) = 600.000, the next guest comes on 20 Okt.
+  // Corrected to 18-20 Okt, total and received 500.000: 2 nights, extra bed 100.000, so 400.000 / 2 = 200.000 a night.
+  describe('whichever write fails or loses its answer, the same correction again ends as a clean save', () => {
+    const wanted = { startDate: '2026-10-18', checkoutDate: '2026-10-20', total: 500_000, received: 500_000 }
+    async function daily() {
+      await seed()
+      const l = await repo.insert('leases', { property_id: 'P1', room_id: 'R9', tenant_id: 'T1', period_type: 'daily', price_per_period: 150_000, deposit_amount: 0, start_date: '2026-10-17', end_date: '2026-10-19', status: 'active', checkout_date: null, notes: null })
+      await repo.insert('leases', { property_id: 'P1', room_id: 'R9', tenant_id: 'T2', period_type: 'daily', price_per_period: 150_000, deposit_amount: 0, start_date: '2026-10-20', end_date: '2026-10-21', status: 'active', checkout_date: null, notes: null })
+      await repo.insert('lease_addons', { lease_id: l.id, name: 'Kasur tambahan', amount: 50_000, billing: 'per_period' })
+      const inv = await repo.insert('invoices', { property_id: 'P1', lease_id: l.id, invoice_number: 'INV-202610-0091', invoice_type: 'rent', period_type: 'daily', period_start: '2026-10-17', period_end: '2026-10-19', quantity: 3, base_amount: 450_000, addons_amount: 150_000, extra_amount: 0, discount_amount: 0, total_amount: 600_000, due_date: '2026-10-17', status: 'paid', notes: null })
+      await repo.insert('payments', { property_id: 'P1', invoice_id: inv.id, lease_id: l.id, amount: 600_000, paid_at: '2026-10-17', method: 'cash', kind: 'rent', notes: null })
+      return l.id
+    }
+    async function baseOf(id: string) {
+      const where = { lease_id: id }
+      return correctionBase((await repo.get('leases', id))!, await repo.list('invoices', { where }), await repo.list('payments', { where }), [], await repo.list('lease_addons', { where }))
+    }
+    async function stored(id: string) {
+      const b = await baseOf(id)
+      const { price_per_period, start_date, end_date } = b.lease
+      const { period_start, period_end, quantity, base_amount, addons_amount, total_amount, status } = b.invoice!
+      return { price_per_period, start_date, end_date, period_start, period_end, quantity, base_amount, addons_amount, total_amount, status, received: b.payments.map((p) => p.amount) }
+    }
+    /** the n-th write fails; `lost`: it is stored, only its answer is not received */
+    function breakAt(n: number, lost: boolean) {
+      let count = 0
+      const real = repo
+      const wrap = async <T,>(run: () => Promise<T>): Promise<T> => {
+        count += 1
+        if (count !== n) return run()
+        if (lost) await run()
+        throw new TypeError('Failed to fetch')
+      }
+      state.repo = {
+        ...real,
+        update: ((table: 'leases', id: string, patch: object) => wrap(() => real.update(table, id, patch))) as OrgRepo['update'],
+        redateLease: (input) => wrap(() => real.redateLease(input)),
+      }
+    }
+    const CLEAN = { price_per_period: 200_000, start_date: '2026-10-18', end_date: '2026-10-19', period_start: '2026-10-18', period_end: '2026-10-19', quantity: 2, base_amount: 400_000, addons_amount: 100_000, total_amount: 500_000, status: 'paid', received: [500_000] }
+
+    it('a clean save', async () => {
+      const id = await daily()
+      await correct(await baseOf(id), wanted, '2026-10-19')
+      expect(await stored(id)).toEqual(CLEAN)
+    })
+
+    it.each([1, 2, 3, 4, 5, 6].flatMap((n) => [[n, false] as const, [n, true] as const]))('write %i, answer lost: %s', async (n, lost) => {
+      const id = await daily()
+      breakAt(n, lost)
+      await correct(await baseOf(id), wanted, '2026-10-19').catch(() => undefined)
+      state.repo = repo
+      await correct(await baseOf(id), wanted, '2026-10-19').catch((e: Error) => expect(e.message).toBe(CORRECTION_NOTHING_MESSAGE))
+      expect(await stored(id)).toEqual(CLEAN)
+    })
+
+    it('an add-on changed on another phone since the sheet opened: refused before anything is written', async () => {
+      const id = await daily()
+      const base = await baseOf(id)
+      await repo.insert('lease_addons', { lease_id: id, name: 'Sarapan', amount: 20_000, billing: 'per_period' })
+      const before = await stored(id)
+      await expect(correct(base, wanted, '2026-10-19')).rejects.toThrow('baru saja diubah')
+      expect(await stored(id)).toEqual(before)
+    })
   })
 
   it('a failure at the first step is the plain error; a failed note is a warning', async () => {
@@ -1019,6 +1132,48 @@ describe('a stay that ended or was cancelled on another phone', () => {
       await expect(out).rejects.toThrow(message)
     }
     expect(await data()).toEqual(stored)
+  })
+})
+
+describe('the day of a check-out (SPEC 7.37.2)', () => {
+  // the stay is paid to 30 Nov; the next guest comes on 2 Des. Today is 1 Des.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-01T10:00:00+07:00'))
+  })
+  afterEach(() => void vi.useRealTimers())
+  async function withNext(role: MemberRole, inputOnly = false) {
+    await seed({ deposit: 500_000 })
+    await repo.insert('tenants', { id: 'T2', property_id: 'P1', full_name: 'Tamu Berikut' } as never)
+    await repo.insert('leases', { property_id: 'P1', room_id: 'R1', tenant_id: 'T2', period_type: 'daily', price_per_period: 100_000, deposit_amount: 0, start_date: '2026-12-02', end_date: '2026-12-04', status: 'active', checkout_date: null, notes: null })
+    state.role = role
+    state.inputOnly = inputOnly
+  }
+  const out = async (checkoutDate: string) => {
+    const d = await data()
+    return actions().checkout({ lease: d.lease, checkoutDate, invoices: d.invoices, payments: d.payments, settlement: { ...noSettlement(), refund: 500_000 }, partialDecisions: {} })
+  }
+
+  it('over the next booking: refused before the deposit is given back, naming the guest', async () => {
+    await withNext('staff')
+    const before = await data()
+    await expect(out('2026-12-04')).rejects.toThrow('Kamar ini sudah dipesan Tamu Berikut mulai 2 Des 2026. Pilih tanggal check-out paling lambat 2 Des 2026.')
+    expect(await data()).toEqual(before)
+    await out('2026-12-02')
+    expect((await data()).lease).toMatchObject({ status: 'ended', checkout_date: '2026-12-02' })
+  })
+
+  it('a "Hanya input" member: not more than seven days ahead', async () => {
+    await withNext('staff', true)
+    const before = await data()
+    await expect(out('2026-12-09')).rejects.toThrow('Tanggal check-out paling lama 7 hari dari sekarang.')
+    expect(await data()).toEqual(before)
+  })
+
+  it('the owner is not limited', async () => {
+    await withNext('owner')
+    await out('2026-12-04')
+    expect((await data()).lease).toMatchObject({ status: 'ended', checkout_date: '2026-12-04' })
   })
 })
 
@@ -1198,5 +1353,59 @@ describe('a screen that is no longer up to date, or an answer that got lost (SPE
     await expect(actions().issueInvoice(await toMonthly('sheet-1', before))).rejects.toThrow('Tidak dapat terhubung')
     await expect(actions().issueInvoice(await toMonthly('sheet-2', before))).rejects.toThrow(LEASE_DATA_CHANGED_MESSAGE)
     expect(await monthlyBills()).toEqual([['2026-11-20', 1_800_000]])
+  })
+})
+
+// SPEC 7.38.2: stored by the server, the answer lost: the screen must not say "Belum tersimpan"
+describe('check-out and Ubah pembayaran whose answer got lost', () => {
+  const lost = () => new Error('Tidak dapat terhubung ke server. Periksa koneksi internet.')
+  function loseAnswer(method: 'insert' | 'update', table: string) {
+    const real = repo
+    const inner = real[method] as (...args: unknown[]) => Promise<unknown>
+    state.repo = {
+      ...real,
+      [method]: async (name: string, ...rest: unknown[]) => {
+        const row = await inner(name, ...rest)
+        if (name === table) throw lost()
+        return row
+      },
+    } as OrgRepo
+  }
+  const checkout = async (settlement: DepositSettlement) => {
+    const d = await data()
+    return actions()
+      .checkout({ lease: d.lease, checkoutDate: '2026-12-01', invoices: d.invoices, payments: d.payments, settlement, partialDecisions: {} })
+      .then(() => null, (e: unknown) => e as Error & { maybeSaved?: boolean })
+  }
+
+  it.each([
+    ['the deposit given back', 'insert', 'expenses'],
+    ['the end of the stay', 'update', 'leases'],
+  ] as const)('%s: the error says it may be stored', async (_what, method, table) => {
+    await seed({ deposit: 500_000, dp: 1_500_000 })
+    loseAnswer(method, table)
+    const error = await checkout({ ...noSettlement(), refund: 500_000 })
+    expect(error?.maybeSaved).toBe(true)
+  })
+
+  it('a check-out that sends nothing for lack of signal is not "maybe"', async () => {
+    await seed({ deposit: 500_000 })
+    const real = repo
+    state.repo = { ...real, get: (async () => Promise.reject(lost())) as OrgRepo['get'] }
+    const error = await checkout({ ...noSettlement(), refund: 500_000 })
+    expect(error?.message).toMatch(/Tidak dapat terhubung/)
+    expect(error?.maybeSaved).toBeUndefined()
+  })
+
+  it('Ubah pembayaran: the change is stored, the answer is not', async () => {
+    await seed()
+    const before = await data()
+    const dp = before.payments[0]!
+    loseAnswer('update', 'payments')
+    const error = await actions()
+      .updatePayment(dp, { amount: dp.amount, paid_at: dp.paid_at, method: 'cash', notes: dp.notes }, { invoice: byId(before.invoices, OCT), payments: before.payments, lease, expenses: [] })
+      .then(() => null, (e: unknown) => e as Error & { maybeSaved?: boolean })
+    expect(error?.maybeSaved).toBe(true)
+    expect(invalidate).toHaveBeenCalledWith('payments', 'invoices')
   })
 })

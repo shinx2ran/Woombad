@@ -20,7 +20,7 @@ import {
 import { checkinTooOldToCancel, correctionDataChanged, correctionNoteLine, editableDeposit, editablePayment, planCorrection, type CorrectionBase, type CorrectionForm, type CorrectionPlan } from './correctionModel'
 import { CHARGE_PAYMENT_NOTE, chargeInvoiceRow, hasChargeErrors, validateCharge, type ChargeInput, type ChargePayWith } from './charges'
 import { formatCheckout, formatDate, formatRupiah, todayISO } from '../../lib/format'
-import { guardedNights, overlappingLease } from '../../domain/occupancy'
+import { checkoutAddedNights, guardedNights, overlappingLease } from '../../domain/occupancy'
 import { normalizePlate } from '../../domain/plate'
 import {
   LEASE_DATA_CHANGED_MESSAGE,
@@ -54,11 +54,11 @@ import {
 } from './leaseUtils'
 import { isSamePayment, validatePaymentEdit, type PaymentEditContext, type PaymentEditPatch } from './paymentEdit'
 import { REDATE_INACTIVE_MESSAGE, REDATE_STAFF_MESSAGE, planLeaseRedate, redateDataChanged, redateNoteLine, type LeaseRedatePlan } from './redate'
-import { CANCEL_CHECKIN_NOTE, CANCEL_CHECKIN_STAFF_MESSAGE, CANCEL_CHECKIN_TOO_OLD_MESSAGE, CHARGE_SHAPE_MESSAGE, StaleWriteError, type CancelCheckinResult } from '../../lib/repo/types'
+import { CANCEL_CHECKIN_NOTE, CANCEL_CHECKIN_STAFF_MESSAGE, CANCEL_CHECKIN_TOO_OLD_MESSAGE, CHARGE_SHAPE_MESSAGE, CHECKOUT_TOO_FAR_MESSAGE, INVOICE_ZERO_MESSAGE, PAYMENT_STAY_OVER_MESSAGE, StaleWriteError, checkoutTooFar, type CancelCheckinResult } from '../../lib/repo/types'
 import { runAsOfflineAction, runOnlineOnly } from '../../lib/offline/actionGroup'
 import { proofColumn, withProof, type Proof } from '../proof/proofUpload'
 import { onlineOnly, requireOnline } from '../../lib/offline/requireOnline'
-import { isFetchFailure } from '../../lib/networkError'
+import { isFetchFailure, markMaybeSaved } from '../../lib/networkError'
 
 export type { PartialDecision } from './leaseUtils'
 
@@ -90,8 +90,9 @@ export const LEASE_NOT_ACTIVE_MESSAGE = 'Sewa ini sudah selesai atau dibatalkan 
 export const PAYMENT_CANCELLED_MESSAGE = 'Sewa ini sudah dibatalkan, jadi tidak ada lagi yang harus dibayar. Tidak ada yang disimpan.'
 export const CHECKOUT_CANCELLED_MESSAGE = 'Sewa ini sudah dibatalkan, jadi tidak perlu check-out. Tidak ada yang disimpan. Tutup layar ini.'
 export const CHECKOUT_ENDED_MESSAGE = 'Sewa ini sudah tercatat check-out, jadi tidak perlu diulang. Tutup layar ini.'
-export const INVOICE_ZERO_MESSAGE = 'Hanya pemilik/admin yang dapat membuat total tagihan menjadi Rp 0.'
+export { INVOICE_ZERO_MESSAGE }
 export const SETTLE_DISCOUNT_MESSAGE = 'Anggap lunas mengurangi tagihan. Minta pemilik/admin yang melakukannya.'
+export const DISCOUNT_STAFF_MESSAGE = 'Diskon diberikan oleh pemilik/admin. Beri tahu pemilik.'
 export const EXCESS_STAFF_MESSAGE = 'Uang yang diterima lebih besar dari sisa tagihan. Periksa angka nolnya. Kalau uangnya memang lebih, beri tahu pemilik.'
 export const CORRECTION_STAFF_MESSAGE = 'Hanya pemilik/admin atau staf yang diberi izin koreksi yang dapat mengubah data ini.'
 export const CORRECTION_CANCELLED_MESSAGE = 'Sewa yang dibatalkan tidak bisa dikoreksi.'
@@ -122,7 +123,8 @@ export class CorrectionPartialError extends Error {
 /** "Batalkan check-in" got no answer and the stay does not show it: it may still be cancelled, so never "belum". */
 export class CancelUnsureError extends Error {
   constructor() {
-    super('Mungkin sudah dibatalkan: sinyal putus. Tunggu sinyal, lalu tekan "Batalkan check-in ini" sekali lagi.')
+    // the stay may be cancelled already, and then the sheet and this button are gone: never send them looking for it
+    super('Mungkin sudah dibatalkan: sinyal putus. Tunggu sinyal, lalu periksa. Kalau tombol "Batalkan check-in ini" masih ada, tekan sekali lagi. Kalau tamunya dari daftar tunggu, periksa juga Daftar tunggu.')
     this.name = 'CancelUnsureError'
   }
 }
@@ -144,7 +146,9 @@ export class CheckoutPartialError extends Error {
   }
 }
 
-export function checkoutPartialText(saved: string[], detail: string): string {
+export function checkoutPartialText(saved: string[], detail: string, maybeEnded = false): string {
+  if (maybeEnded)
+    return `Check-out mungkin sudah tersimpan: sinyal putus. Sudah tersimpan: ${saved.join(', ')}. Tunggu sinyal, lalu periksa dulu. Kalau kamarnya masih terisi, tekan "Selesaikan checkout" sekali lagi; yang sudah tersimpan tidak dicatat dua kali.`
   return `Check-out belum selesai. Sudah tersimpan: ${saved.join(', ')}. BELUM tersimpan: check-out. Sebab: ${detail}. Tekan "Selesaikan checkout" sekali lagi; yang sudah tersimpan tidak dicatat dua kali.`
 }
 
@@ -188,6 +192,8 @@ export interface RedateLeaseActionInput {
   reason?: string | null
   /** to name the tenant of a colliding lease */
   tenants?: Pick<Tenant, 'id' | 'full_name'>[]
+  /** a correction that also shortens the stay: its new last night (PlanLeaseRedateOptions.endAt) */
+  endAt?: string
   /** the day written in the note; default today */
   today?: string
 }
@@ -417,6 +423,25 @@ export function useLeaseActions() {
       )
     }
 
+    /**
+     * The database refuses staff a check-out day that runs over another booking of the room (leases_overlap_guard): the
+     * ended stay would hold those nights. Checked before the deposit is given back, naming the booking in the way.
+     */
+    async function assertCheckoutDayFree(lease: Lease, checkoutDate: string): Promise<void> {
+      const today = todayISO()
+      const nights = isAdmin ? null : checkoutAddedNights(lease, checkoutDate, today)
+      if (!nights) return
+      // earliest first: the day named below is then the latest that works
+      const roomLeases = (await repo.list('leases', { where: { room_id: lease.room_id } })).sort((a, b) => a.start_date.localeCompare(b.start_date))
+      const other = overlappingLease(roomLeases, lease.room_id, nights.from, nights.to, lease.id)
+      if (!other) return
+      const tenant = await repo.get('tenants', other.tenant_id).catch(() => null)
+      throw new Error(
+        `Kamar ini sudah ${other.start_date > today ? 'dipesan' : 'ditempati'} ${tenant?.full_name ?? 'penyewa lain'} mulai ${formatDate(other.start_date)}. ` +
+          `Pilih tanggal check-out paling lambat ${formatDate(other.start_date > nights.from ? other.start_date : nights.from)}.`,
+      )
+    }
+
     /** Insert an invoice from a draft; on a duplicate number (two devices) rebuild with fresh numbering (SPEC 2b.11). */
     async function insertFromDraft(input: InvoiceDraftInput, notes: string | null, id?: string): Promise<{ invoice: Invoice; draft: InvoiceDraft }> {
       let orgInvoices = input.orgInvoices ?? input.existingInvoices
@@ -502,6 +527,8 @@ export function useLeaseActions() {
       if (typeSwitch && !canWriteInvoiceStatus && invoicesToPinType(input.lease, input.existingInvoices, input.periodType).length > 0) {
         throw new Error('Hanya pemilik/admin yang dapat mengganti jenis sewa secara tetap (tagihan lama perlu ditandai jenisnya).')
       }
+      // SPEC 7.38: rent given away leaves no payment and no change for the owner to see in Cek uang
+      if (inputOnly && !isAdmin && (input.discountAmount ?? 0) > 0) throw new Error(DISCOUNT_STAFF_MESSAGE)
       if (await leaseStartMoved(input.lease)) {
         await invalidate('invoices', 'leases', 'lease_addons')
         throw new Error(LEASE_DATA_CHANGED_MESSAGE)
@@ -522,6 +549,7 @@ export function useLeaseActions() {
         existingInvoices: input.existingInvoices,
         orgInvoices: input.orgInvoices,
       }
+      if (inputOnly && !isAdmin && buildInvoiceDraft(draftInput).total_amount <= 0) throw new Error(INVOICE_ZERO_MESSAGE)
       const { invoice, draft } = earlier ? await continueEarlierBill(earlier, draftInput) : await insertFromDraft(draftInput, input.notes, input.invoiceId)
       // end_date follows the new invoice (SPEC 2b.10); a type/price switch made permanent updates the lease
       // terms and leaves a note (SPEC 5.2); a new agreed deposit goes in the same write (SPEC 7.12).
@@ -783,17 +811,18 @@ export function useLeaseActions() {
 
     /**
      * `base_amount` (harga sewa of this invoice, SPEC 7.5) is optional: left out, the stored one stays. So is
-     * `period_end` (the last night) and `quantity`, which only a correction of the check-out day moves (SPEC 7.37, 7.38).
+     * `period_end` (the last night), `quantity` and `addons_amount`, which only a correction changes (SPEC 7.37, 7.38).
      */
     async function updateInvoice(
       invoice: Invoice,
       payments: Payment[],
-      patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number; period_end?: string; quantity?: number },
+      patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number; addons_amount?: number; period_end?: string; quantity?: number },
     ): Promise<void> {
       if (!canUpdateInvoices) throw new Error(STAFF_INVOICE_ERROR)
       const base = patch.base_amount ?? invoice.base_amount
-      if (patch.extra_amount < 0 || patch.discount_amount < 0 || base < 0) throw new Error('Nilai tidak boleh negatif.')
-      const total = base + invoice.addons_amount + patch.extra_amount - patch.discount_amount
+      const addons = patch.addons_amount ?? invoice.addons_amount
+      if (patch.extra_amount < 0 || patch.discount_amount < 0 || base < 0 || addons < 0) throw new Error('Nilai tidak boleh negatif.')
+      const total = base + addons + patch.extra_amount - patch.discount_amount
       if (total < 0) throw new Error('Diskon melebihi jumlah tagihan.')
       // a total of 0 reads as paid: no debt and no payment (invoices_correction_guard)
       if (!isAdmin && total <= 0 && invoice.total_amount > 0) throw new Error(INVOICE_ZERO_MESSAGE)
@@ -804,6 +833,7 @@ export function useLeaseActions() {
       await assertInvoiceUnchanged(invoice)
       await repo.update('invoices', invoice.id, {
         ...(base !== invoice.base_amount ? { base_amount: base } : {}),
+        ...(addons !== invoice.addons_amount ? { addons_amount: addons } : {}),
         ...(patch.period_end !== undefined && patch.period_end !== invoice.period_end ? { period_end: patch.period_end } : {}),
         ...(patch.quantity !== undefined && patch.quantity !== invoice.quantity ? { quantity: patch.quantity } : {}),
         extra_amount: patch.extra_amount,
@@ -858,6 +888,7 @@ export function useLeaseActions() {
       if (!canUpdatePayments) throw new Error('Hanya pemilik/admin yang dapat mengubah pembayaran.')
       const error = validatePaymentEdit(payment, patch, { ...ctx, staffToday: isAdmin ? undefined : todayISO() })
       if (error) throw new Error(error)
+      if (!isAdmin) await assertStayRuns(payment, ctx)
       const stored = await repo.get('payments', payment.id)
       if (!stored || !isSamePayment(stored, payment) || stored.invoice_id !== payment.invoice_id) {
         await invalidate('payments', 'invoices')
@@ -877,9 +908,24 @@ export function useLeaseActions() {
         ...(patch.method !== payment.method ? { method: patch.method } : {}),
         ...((patch.notes ?? null) !== (payment.notes ?? null) ? { notes: patch.notes } : {}),
       }
-      if (Object.keys(changed).length > 0) await repo.update('payments', payment.id, changed)
-      if (payment.invoice_id) await syncInvoiceStatus(payment.invoice_id)
-      await invalidate('payments', 'invoices')
+      try {
+        if (Object.keys(changed).length > 0) await repo.update('payments', payment.id, changed)
+        if (payment.invoice_id) await syncInvoiceStatus(payment.invoice_id)
+      } catch (err) {
+        // SPEC 7.38.2: the write was sent: a lost answer is not "not saved"
+        throw markMaybeSaved(err)
+      } finally {
+        await invalidate('payments', 'invoices')
+      }
+    }
+
+    /** SPEC 7.37.2: checked out (or cancelled) on another phone meanwhile: its payments are the owner's now. */
+    async function assertStayRuns(payment: Payment, ctx: PaymentEditContext): Promise<void> {
+      const leaseId = payment.lease_id ?? ctx.invoice?.lease_id ?? ctx.lease?.id
+      const stay = leaseId ? await repo.get('leases', leaseId) : null
+      if (!stay || stay.status === 'active') return
+      await invalidate('leases', 'payments', 'invoices')
+      throw new Error(PAYMENT_STAY_OVER_MESSAGE)
     }
 
     /** The bill and the other payments a new amount is checked against, as stored now. */
@@ -1029,6 +1075,7 @@ export function useLeaseActions() {
       const { lease, checkoutDate, invoices, payments, settlement, partialDecisions } = input
       if (!checkoutDate) throw new Error('Tanggal checkout wajib diisi.')
       if (checkoutDate < lease.start_date) throw new Error('Tanggal checkout tidak boleh sebelum tanggal mulai sewa.')
+      if (inputOnly && checkoutTooFar(checkoutDate, todayISO())) throw new Error(CHECKOUT_TOO_FAR_MESSAGE)
       const future = futureInvoicesAtCheckout(lease.id, invoices, payments, checkoutDate)
       if ((future.toVoid.length > 0 || future.partial.length > 0) && !canEditInvoices) throw new Error(STAFF_INVOICE_ERROR)
       requireDecisions(future.partial, partialDecisions)
@@ -1040,10 +1087,13 @@ export function useLeaseActions() {
       const saved: string[] = []
       const rest = { ...settlement }
       let rentSaved = 0
+      /** every earlier step is done and the stay itself is being ended */
+      let ending = false
       try {
         const stored = await repo.get('leases', lease.id)
         if (stored?.status === 'cancelled') throw new Error(CHECKOUT_CANCELLED_MESSAGE)
         if (stored?.status === 'ended') throw new Error(CHECKOUT_ENDED_MESSAGE)
+        if (stored) await assertCheckoutDayFree(stored, checkoutDate)
         const fresh = await freshLeaseInvoices(lease, invoices, payments, touched)
         const settled = settlement.refund + settlement.rent + settlement.damage
         if (settled > 0) {
@@ -1068,14 +1118,18 @@ export function useLeaseActions() {
               saved.push(`potongan jaminan untuk tagihan ${formatRupiah(rentSaved)}`)
             }
           })
+          ending = true
           await repo.update('leases', lease.id, {
             status: 'ended',
             checkout_date: checkoutDate,
             end_date: cancelledLeaseEndDate(lease, checkoutDate),
           })
         } catch (err) {
-          if (saved.length === 0) throw err
-          throw new CheckoutPartialError(saved, rest, errorDetail(err))
+          // SPEC 7.38.2: these are all writes: a lost answer may hide a stored row, or the ended stay itself
+          if (saved.length === 0) throw markMaybeSaved(err)
+          const partly = new CheckoutPartialError(saved, rest, errorDetail(err))
+          if (ending && isFetchFailure(err)) Object.assign(partly, { maybeSaved: true, message: checkoutPartialText(saved, partly.detail, true) })
+          throw partly
         }
       } finally {
         // also after a failure, so the screen shows what was saved
@@ -1242,7 +1296,7 @@ export function useLeaseActions() {
         const freshInvoices = await repo.list('invoices', { where: { lease_id: input.lease.id } })
         if (!fresh || redateDataChanged(input.lease, input.invoices, fresh, freshInvoices)) throw new Error(LEASE_DATA_CHANGED_MESSAGE)
         const roomLeases = await repo.list('leases', { where: { room_id: fresh.room_id } })
-        const plan = planLeaseRedate(fresh, freshInvoices, input.newStart, { leases: roomLeases, tenants: input.tenants })
+        const plan = planLeaseRedate(fresh, freshInvoices, input.newStart, { leases: roomLeases, tenants: input.tenants, endAt: input.endAt })
         if (plan.error) throw new Error(plan.error)
         await repo.redateLease({
           leaseId: fresh.id,
@@ -1283,7 +1337,8 @@ export function useLeaseActions() {
         const fresh = await repo.get('leases', lease.id)
         const freshInvoices = await repo.list('invoices', { where: { lease_id: lease.id } })
         const freshPayments = await repo.list('payments', { where: { lease_id: lease.id } })
-        if (!fresh || correctionDataChanged(base, fresh, freshInvoices, freshPayments)) throw new Error(LEASE_DATA_CHANGED_MESSAGE)
+        const freshAddons = await repo.list('lease_addons', { where: { lease_id: lease.id } })
+        if (!fresh || correctionDataChanged(base, fresh, freshInvoices, freshPayments, freshAddons)) throw new Error(LEASE_DATA_CHANGED_MESSAGE)
         const roomLeases = await repo.list('leases', { where: { room_id: fresh.room_id } })
         const plan = planCorrection(base, form, { leases: roomLeases, tenants: input.tenants, standardRate: input.standardRate, today })
         if (plan.error) throw new Error(plan.error)
@@ -1294,7 +1349,7 @@ export function useLeaseActions() {
           steps.push({
             label: 'tanggal masuk',
             run: async () => {
-              await redateLease({ lease, invoices: base.invoices, newStart, reason: form.reason, tenants: input.tenants, today })
+              await redateLease({ lease, invoices: base.invoices, newStart, reason: form.reason, tenants: input.tenants, today, endAt: plan.redateEnd ?? undefined })
             },
           })
         }
@@ -1310,6 +1365,7 @@ export function useLeaseActions() {
           await updateInvoice(current, payments, {
             base_amount: patch.base_amount,
             discount_amount: patch.discount_amount,
+            addons_amount: patch.addons_amount,
             extra_amount: current.extra_amount,
             notes: current.notes,
             period_end: patch.period_end,

@@ -44,6 +44,8 @@ values (zz.id('lease'), zz.id('org'), zz.id('prop'), zz.id('room'), zz.id('tenan
 insert into public.lease_addons (id, org_id, lease_id, name, amount) values (zz.id('addon'), zz.id('org'), zz.id('lease'), 'Extra bed', 100000);
 insert into public.history_income (org_id, property_id, source, source_ref, paid_at, amount)
 values (zz.id('org'), zz.id('prop'), 'kelolapro', '35-1', '2024-03-05', 1500000);
+-- the deposit received: what she gives back is no more than that (38-bibi, section 11)
+insert into public.payments (org_id, property_id, lease_id, amount, paid_at, method, kind) values (zz.id('org'), zz.id('prop'), zz.id('lease'), 200000, current_date - 3, 'cash', 'deposit');
 insert into public.expenses (id, org_id, property_id, lease_id, category, amount, expense_date, description, created_by) values
   (zz.id('e_owner'), zz.id('org'), zz.id('prop'), null, 'wages', 900000, current_date, 'Gaji', zz.id('owner')),
   (zz.id('e_deposit'), zz.id('org'), zz.id('prop'), zz.id('lease'), 'deposit_refund', 50000, current_date, 'Pengembalian jaminan', zz.id('owner')),

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation } from 'react-router'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { EmptyState, ErrorState, LoadingState, useBackStep } from '../../components/ui'
+import { EmptyState, LoadingState, useBackStep } from '../../components/ui'
 import { useSettled } from '../../components/ui/useSettled'
 import { useUnsentCount } from '../../hooks/useOfflineQueue'
 import { useOrg } from '../../hooks/useOrg'
@@ -9,6 +9,7 @@ import { useTable } from '../../hooks/useTable'
 import { formatCheckout, todayISO, whatsappLink } from '../../lib/format'
 import { listDrafts } from '../../lib/formDraft'
 import { waitlistDraftPrefix } from '../quick/checkinRecovery'
+import { LoadFailed } from '../intake/SimpleHome'
 import type { Room, WaitlistEntry } from '../../types/db'
 import { QuickCheckInModal, type QuickCheckInSaved } from '../quick/QuickCheckInModal'
 import { NOT_DEPLOYED_MESSAGE, NOT_DEPLOYED_RE } from './notDeployed'
@@ -18,7 +19,7 @@ import { SimpleWaitlistForm } from './SimpleWaitlistForm'
 import { DANGER_BUTTON, FIELD_ERROR, PRIMARY_BUTTON, SECONDARY_BUTTON } from './simpleClasses'
 import { useRencanaActions } from './useRencanaActions'
 import { inKosFilter, sortWaitlist } from './waitlist'
-import { addedText, checkInFromEntry, dayText, isOverdue, localPhone, stayText, wantedText } from './waitlistSimple'
+import { addedText, checkInFromEntry, checkInMoneyLine, dayText, isOverdue, localPhone, stayText, wantedText } from './waitlistSimple'
 
 /** One screen, one task. */
 type Screen =
@@ -37,10 +38,12 @@ export function SimpleWaitlistPage() {
   const { org, properties, propertyFilterIds, selectedPropertyId, isLocalMode } = useOrg()
   const waitlist = useTable('waitlist')
   const rooms = useTable('rooms')
+  const leases = useTable('leases')
   const location = useLocation()
   const actions = useRencanaActions()
   const unsent = useUnsentCount(!isLocalMode)
-  const [screen, setScreen] = useState<Screen>({ kind: 'list' })
+  // "Lanjutkan daftar tunggu" on the first screen opens the entry that was left
+  const [screen, setScreen] = useState<Screen>(() => ((location.state as { newEntry?: boolean } | null)?.newEntry ? { kind: 'form', entry: null } : { kind: 'list' }))
   const [showDone, setShowDone] = useState(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
@@ -107,6 +110,7 @@ export function SimpleWaitlistPage() {
       lines: [
         `Check-in kamar ${saved.roomName} untuk ${saved.tenantName} tersimpan.`,
         `Masuk ${dayText(saved.startDate, today)}, keluar ${formatCheckout(saved.endDate, 'EEEE, d MMM')}.`,
+        checkInMoneyLine(saved),
         ...(saved.waitlistError ? [`Tetapi ${entry.name} masih tertulis di daftar tunggu. Jangan check-in lagi, beri tahu pemilik.`] : []),
       ],
     })
@@ -202,7 +206,7 @@ export function SimpleWaitlistPage() {
       ) : loadError instanceof Error && NOT_DEPLOYED_RE.test(loadError.message) ? (
         <EmptyState title="Daftar tunggu belum aktif di server" description={NOT_DEPLOYED_MESSAGE} />
       ) : loadError ? (
-        <ErrorState error={loadError} />
+        <LoadFailed />
       ) : (
         <>
           {waiting.length === 0 && <p className="text-xl">Belum ada yang menunggu.</p>}
@@ -250,24 +254,28 @@ export function SimpleWaitlistPage() {
               )}
               {showDone && (
                 <ul className="space-y-4" data-testid="waitlist-done">
-                  {done.map((e) => (
+                  {done.map((e) => {
+                    // the owner's "Batalkan sewa", or a cancel whose answer was lost, leaves the entry booked
+                    const stayCancelled = e.status === 'booked' && Boolean(leases.data?.some((l) => l.id === e.lease_id && l.status === 'cancelled'))
+                    return (
                     <li key={e.id} className="space-y-3 rounded-2xl border-2 border-slate-300 bg-slate-50 p-4" data-testid="waitlist-done-entry" data-name={e.name}>
                       <p className="text-2xl font-semibold break-words">{e.name}</p>
                       <p className="text-lg">
-                        {e.status === 'booked' ? 'Sudah dapat kamar' : 'Dibatalkan'} · {stayText(e, today)}
+                        {e.status !== 'booked' ? 'Dibatalkan' : stayCancelled ? 'Sewa dibatalkan' : 'Sudah dapat kamar'} · {stayText(e, today)}
                       </p>
                       {e.status === 'booked' && e.lease_id && (
                         <Link to={`/sewa/${e.lease_id}`} className={SECONDARY_BUTTON}>
                           Lihat sewa
                         </Link>
                       )}
-                      {e.status === 'cancelled' && (
+                      {(e.status === 'cancelled' || stayCancelled) && (
                         <button type="button" className={SECONDARY_BUTTON} disabled={busy} onClick={() => void setStatus(e, 'waiting', `${e.name} menunggu lagi.`)}>
                           Masukkan lagi ke daftar
                         </button>
                       )}
                     </li>
-                  ))}
+                    )
+                  })}
                 </ul>
               )}
             </div>

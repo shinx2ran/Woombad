@@ -65,6 +65,23 @@ describe('ErrorScreen (online)', () => {
     }
   })
 
+  it.each([
+    ['a crash', 'Cannot read properties of undefined', /Halaman belum bisa dibuka/],
+    ['a piece of the app gone after an update', 'Failed to fetch dynamically imported module: https://x/LeaseDetailPage.js', /Aplikasi baru diperbarui/],
+  ])('gives a "Hanya input" member plain words and two big buttons after %s, no "Keluar"', (_, message, title) => {
+    rememberInputOnly(true)
+    try {
+      render(<ErrorScreen error={new Error(message)} />)
+      const simple = screen.getByTestId('error-simple')
+      expect(simple.textContent).toMatch(title)
+      expect(simple.textContent).not.toContain(message)
+      expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Coba lagi'])
+      expect(screen.getByRole('link', { name: 'Ke layar awal' }).getAttribute('href')).toBe(`${import.meta.env.BASE_URL}catat`)
+    } finally {
+      rememberInputOnly(false)
+    }
+  })
+
   it('keeps the generic text for other errors, without the Supabase hint', () => {
     render(<ErrorScreen error={new Error('Organisasi tidak ditemukan.')} />)
     expect(screen.getByText('Aplikasi mengalami masalah. Coba muat ulang.')).toBeTruthy()

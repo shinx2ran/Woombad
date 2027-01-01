@@ -19,6 +19,9 @@ export function getSupabase(): SupabaseClient {
     client = createClient(url!, anonKey!, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
       global: { fetch: (input, init) => watchedFetch(input, init) },
+      // SPEC 7.38: on a dropped signal supabase-js would repeat each read 3 times (7 s each) before saying so; the
+      // screens' queries still try once more (react-query)
+      db: { retry: false },
     })
   }
   return client

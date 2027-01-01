@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Invoice, Lease, Payment } from '../../types/db'
+import type { Invoice, Lease, LeaseAddon, Payment } from '../../types/db'
 import {
   belowPaidMessage,
   cancelledText,
@@ -180,6 +180,33 @@ describe('planCorrection', () => {
     expect(longer.warnings).toEqual([])
   })
 
+  // SPEC 5.4 and 7.37.3: 1 night extended at Rp 100.000 "khusus untuk tagihan ini"; the lease stays at Rp 150.000
+  it('a bill with a price of its own: its correction leaves the agreed price of the stay alone', () => {
+    const l = lease({ end_date: '2026-10-20' })
+    const special = invoice({ id: 'I2', invoice_number: 'INV-202610-0002', period_start: '2026-10-20', period_end: '2026-10-20', quantity: 1, base_amount: 100_000, total_amount: 100_000 })
+    const plan = run(l, [invoice(), special], [], { total: 120_000 })
+    expect(plan.leasePatch).toEqual({})
+    expect(plan.invoicePatch).toMatchObject({ base_amount: 120_000, discount_amount: 0 })
+    expect(plan.changes.map((c) => c.key)).toEqual(['total'])
+    expect(plan.warnings).toEqual([])
+    // one night more at the bill's own price: the sum is right, the low price is still asked about
+    const longer = run(l, [invoice(), special], [], { total: 200_000, checkoutDate: '2026-10-22' })
+    expect(longer.leasePatch).toEqual({ end_date: '2026-10-21' })
+    expect(longer.warnings.map((w) => w.code)).toEqual(['price_vs_rate'])
+    // a zero too many in it is still asked about
+    expect(run(l, [invoice(), special], [], { total: 1_200_000 }).priceMessage).not.toBeNull()
+  })
+
+  it('a price rounded from the total is the agreed one: it follows the corrected total', () => {
+    const l = lease({ price_per_period: 166_667 })
+    expect(run(l, [invoice({ base_amount: 500_000, total_amount: 500_000 })], [], { total: 480_000 }).leasePatch).toEqual({ price_per_period: 160_000 })
+  })
+
+  it('a second try after only the new price of the lease was saved finishes the bill', () => {
+    const plan = run(lease({ price_per_period: 200_000 }), [invoice()], [], { total: 600_000 })
+    expect(plan).toMatchObject({ leasePatch: {}, invoicePatch: { base_amount: 600_000 } })
+  })
+
   it('bonus months are still found when an earlier try already saved the new price of the lease', () => {
     const l = lease({ period_type: 'monthly', price_per_period: 1_200_000, start_date: '2026-01-01', end_date: '2026-03-31' })
     const inv = invoice({ period_type: 'monthly', period_start: '2026-01-01', period_end: '2026-03-31', quantity: 3, base_amount: 3_000_000, discount_amount: 1_000_000, total_amount: 2_000_000 })
@@ -318,6 +345,174 @@ describe('planCorrection', () => {
   })
 })
 
+describe('planCorrection: a correction in two steps, or saved by half (SPEC 7.37.3)', () => {
+  it('the only bill, its check-out saved first: the later total sets the price per night', () => {
+    // 3 nights x 150.000; only the check-out was saved (4 nights, still 450.000). 720.000 / 4 = 180.000
+    const plan = run(lease({ end_date: '2026-10-20' }), [invoice({ period_end: '2026-10-20', quantity: 4 })], [], { total: 720_000 })
+    expect(plan.leasePatch).toEqual({ price_per_period: 180_000 })
+    expect(plan.priceNote).toBeNull()
+  })
+
+  it('the only bill, a wrong total that saved only the price: the next total puts the price right', () => {
+    // 720.000 saved 240.000 a night and failed at the bill; the right total is 540.000 / 3 = 180.000
+    expect(run(lease({ price_per_period: 240_000 }), [invoice()], [], { total: 540_000 }).leasePatch).toEqual({ price_per_period: 180_000 })
+  })
+
+  it('one of several bills at its own price: the plan says that the agreed price stays', () => {
+    const special = invoice({ id: 'I2', period_start: '2026-10-20', period_end: '2026-10-20', quantity: 1, base_amount: 100_000, total_amount: 100_000 })
+    const plan = run(lease({ end_date: '2026-10-20' }), [invoice(), special], [], { total: 120_000 })
+    expect(plan.leasePatch).toEqual({})
+    expect(plan.priceNote).toBe('Hanya tagihan ini yang berubah: harga per malam yang disepakati tetap Rp 150.000')
+  })
+
+  // 17-20 Okt at 3 x 150.000, corrected to 18-20 Okt for 400.000: the check-in step stored the dates 18-19 and failed after
+  const half = { period_start: '2026-10-18', period_end: '2026-10-19', quantity: 3 }
+  it('the dates stored without the number of nights: the next save puts nights and price right', () => {
+    const plan = run(lease({ start_date: '2026-10-18' }), [invoice(half)], [], { total: 400_000 })
+    expect(plan).toMatchObject({ leasePatch: { price_per_period: 200_000 }, invoicePatch: { base_amount: 400_000, quantity: 2 } })
+    expect(plan.changes).toContainEqual({ key: 'quantity', label: 'Jumlah malam di tagihan', from: '3', to: '2' })
+    // also when it is the last of several bills
+    const before = invoice({ id: 'I0', period_start: '2026-10-15', period_end: '2026-10-17' })
+    expect(run(lease({ start_date: '2026-10-15' }), [before, invoice(half)], [], { total: 400_000 }).leasePatch).toEqual({ price_per_period: 200_000 })
+    // nothing typed: nothing to save
+    expect(run(lease({ start_date: '2026-10-18' }), [invoice(half)], [], {})).toMatchObject({ changes: [], invoicePatch: null })
+  })
+})
+
+// 2 nights x 180.000 = 360.000, really 3 nights for 540.000. The total is corrected first: 270.000 a night; then the check-out
+describe('planCorrection: the total corrected first, the check-out day after it (SPEC 7.37.3)', () => {
+  const two = (over: Partial<Lease> = {}) => lease({ price_per_period: 180_000, end_date: '2026-10-18', ...over })
+  const bill = (total: number, over: Partial<Invoice> = {}) => invoice({ period_end: '2026-10-18', quantity: 2, base_amount: total, total_amount: total, ...over })
+  /** the stay as the first correction leaves it, its note line included */
+  const first = (total: number, standardRate: number | null) => {
+    const plan = run(two(), [bill(360_000)], [], { total }, { standardRate } as never)
+    return lease({ ...two(), ...plan.leasePatch, notes: `Titip kunci\n${correctionNoteLine(plan.changes, [], '', '2026-10-22')}` })
+  }
+
+  it.each([['the room rate', 180_000], ['another room rate', 250_000], ['no room rate', null]])('%s: the price per night follows the bill, and a right total is not questioned', (_, standardRate) => {
+    const l = first(540_000, standardRate)
+    expect(l.price_per_period).toBe(270_000)
+    const plan = run(l, [bill(540_000)], [], { checkoutDate: '2026-10-20' }, { standardRate } as never)
+    expect(plan.leasePatch).toEqual({ price_per_period: 180_000, end_date: '2026-10-19' })
+    expect(plan.changes).toContainEqual({ key: 'price', label: 'Harga per malam', from: 'Rp 270.000', to: 'Rp 180.000' })
+    expect(plan.warnings.filter((w) => w.code === 'total_mismatch')).toEqual([])
+    expect(plan.invoicePatch).toMatchObject({ base_amount: 540_000, quantity: 3, period_end: '2026-10-19' })
+  })
+
+  it('without a note the room rate says it, and only when it is exactly that price', () => {
+    const l = two({ price_per_period: 270_000 })
+    expect(run(l, [bill(540_000)], [], { checkoutDate: '2026-10-20' }, { standardRate: 180_000 }).leasePatch.price_per_period).toBe(180_000)
+    expect(run(l, [bill(540_000)], [], { checkoutDate: '2026-10-20' }, { standardRate: 200_000 }).leasePatch).not.toHaveProperty('price_per_period')
+  })
+
+  it('another price than before the first correction: the sum is held against the one before, not the one in between', () => {
+    const plan = run(first(600_000, 180_000), [bill(600_000)], [], { checkoutDate: '2026-10-20' }, { standardRate: 180_000 })
+    expect(plan.leasePatch.price_per_period).toBe(200_000)
+    expect(plan.warnings.map((w) => w.message)).toEqual(['3 malam × Rp 180.000 = Rp 540.000, Anda mengisi Rp 600.000.'])
+  })
+
+  it('a night less with nothing given back, or a night more with the total forgotten: the agreed price stays', () => {
+    // 400.000 for 2 nights was right (200.000 a night)
+    const l = first(400_000, 180_000)
+    const shorter = run(l, [bill(400_000)], [], { checkoutDate: '2026-10-18' }, { standardRate: 180_000 })
+    expect(shorter.leasePatch).toEqual({ end_date: '2026-10-17' })
+    const longer = run(l, [bill(400_000)], [], { checkoutDate: '2026-10-20' }, { standardRate: 180_000 })
+    expect(longer.leasePatch).toEqual({ end_date: '2026-10-19' })
+    expect(longer.warnings.map((w) => w.message)).toEqual(['3 malam × Rp 200.000 = Rp 600.000, Anda mengisi Rp 400.000.'])
+  })
+})
+
+// 'Bayar & perpanjang' with "Periode khusus": 5 nights for 900.000 and an extra bed of 50.000, stored with quantity 1
+describe('planCorrection: a bill of a "Periode khusus"', () => {
+  const bed: LeaseAddon = { id: 'A1', org_id: 'o', created_at: '2026-10-17T00:00:00Z', lease_id: 'L1', name: 'Kasur tambahan', amount: 50_000, billing: 'per_period' }
+  const l = lease({ price_per_period: 180_000, end_date: '2026-10-24' })
+  const before = invoice({ base_amount: 540_000, addons_amount: 150_000, total_amount: 690_000 })
+  const special = (base: number) => invoice({ id: 'I2', period_start: '2026-10-20', period_end: '2026-10-24', quantity: 1, base_amount: base, addons_amount: 50_000, total_amount: base + 50_000 })
+  const plan = (bill: Invoice, patch: Partial<CorrectionForm>) => {
+    const base = correctionBase(l, [before, bill], [], [], [bed])
+    return planCorrection(base, { ...initialCorrection(base), ...patch }, { ...ctx, standardRate: 180_000 })
+  }
+
+  it.each([900_000, 200_000])('another deposit leaves the bill (%i) as it is', (base) => {
+    const p = plan(special(base), { deposit: 150_000 })
+    expect(p.error).toBeNull()
+    expect(p.changes.map((c) => c.key)).toEqual(['deposit'])
+    expect(p.invoicePatch).toBeNull()
+  })
+
+  it('another total or check-out day keeps its one add-on and its quantity', () => {
+    expect(plan(special(900_000), { total: 1_000_000 }).invoicePatch).toEqual({ base_amount: 950_000, discount_amount: 0 })
+    expect(plan(special(900_000), { total: 770_000, checkoutDate: '2026-10-24' }).invoicePatch).toEqual({ base_amount: 720_000, discount_amount: 0, period_end: '2026-10-23' })
+  })
+})
+
+describe('planCorrection: a total for some whole months or weeks and a few days', () => {
+  const stay = (period_type: 'monthly' | 'weekly', price: number, end: string, over: Partial<Lease> = {}) => lease({ period_type, price_per_period: price, start_date: '2026-10-01', end_date: end, ...over })
+  const billed = (period_type: 'monthly' | 'weekly', price: number, end: string) => invoice({ period_type, period_start: '2026-10-01', period_end: end, quantity: 1, base_amount: price, total_amount: price })
+  const asks = (l: Lease, bill: Invoice, patch: Partial<CorrectionForm>) => run(l, [bill], [], patch, { standardRate: l.price_per_period }).warnings.map((w) => w.message)
+
+  // 1 month and 2 days: 1.800.000 + 2/30 x 1.800.000 = 1.920.000; two nights at a daily price (2.200.000) pass too
+  it('one month and two days: far from the price for that time is asked about', () => {
+    const l = stay('monthly', 1_800_000, '2026-10-31')
+    const bill = billed('monthly', 1_800_000, '2026-10-31')
+    const at = (total: number) => asks(l, bill, { checkoutDate: '2026-11-03', total })
+    for (const total of [1_000_000, 1_290_000, 1_790_000, 2_910_000, 3_600_000]) expect(at(total)).toHaveLength(1)
+    for (const total of [1_810_000, 1_920_000, 2_200_000]) expect(at(total)).toEqual([])
+    expect(at(1_290_000)).toEqual(['1 bulan 2 hari dengan harga Rp 1.800.000 / bulan kira-kira Rp 1.920.000, Anda mengisi Rp 1.290.000. Sudah benar?'])
+  })
+
+  it('swapped digits in the total of a longer month; a week and two nights', () => {
+    expect(asks(stay('monthly', 2_160_000, '2026-10-31'), billed('monthly', 2_160_000, '2026-10-31'), { checkoutDate: '2026-11-03', total: 1_260_000 })).toHaveLength(1)
+    const week = (total: number) => asks(stay('weekly', 900_000, '2026-10-07'), billed('weekly', 900_000, '2026-10-07'), { checkoutDate: '2026-10-10', total })
+    expect([610_000, 1_160_000, 1_400_000, 1_610_000].map((t) => week(t).length)).toEqual([1, 0, 0, 1])
+  })
+})
+
+describe('planCorrection: add-ons paid per night, week or month (SPEC 7.37.3)', () => {
+  const addon = (over: Partial<LeaseAddon> = {}): LeaseAddon => ({ id: 'A1', org_id: 'o', created_at: '2026-10-17T00:00:00Z', lease_id: 'L1', name: 'Kasur tambahan', amount: 50_000, billing: 'per_period', ...over })
+  const withAddons = (l: Lease, inv: Invoice, addons: LeaseAddon[], patch: Partial<CorrectionForm>, standardRate = 150_000) => {
+    const base = correctionBase(l, [inv], [], [], addons)
+    return planCorrection(base, { ...initialCorrection(base), ...patch }, { ...ctx, standardRate })
+  }
+  const bill = invoice({ addons_amount: 150_000, total_amount: 600_000 })
+
+  it('a night more: the add-on follows the nights, the price stays', () => {
+    // 3 x (150.000 + 50.000) = 600.000; 4 nights = 800.000 = 4 x 150.000 + 4 x 50.000
+    const plan = withAddons(lease(), bill, [addon()], { checkoutDate: '2026-10-21', total: 800_000 })
+    expect(plan.leasePatch).toEqual({ end_date: '2026-10-20' })
+    expect(plan.invoicePatch).toEqual({ base_amount: 600_000, addons_amount: 200_000, discount_amount: 0, period_end: '2026-10-20', quantity: 4 })
+    expect(plan.changes).toContainEqual({ key: 'addons', label: 'Biaya tambahan di tagihan', from: 'Rp 150.000', to: 'Rp 200.000' })
+    expect(plan.warnings).toEqual([])
+  })
+
+  it('a week less, with a one-time add-on beside it: only the weekly part shrinks', () => {
+    const weekly = lease({ period_type: 'weekly', price_per_period: 700_000, start_date: '2026-10-01', end_date: '2026-10-28' })
+    const inv = invoice({ period_type: 'weekly', period_start: '2026-10-01', period_end: '2026-10-28', quantity: 4, base_amount: 2_800_000, addons_amount: 425_000, total_amount: 3_225_000 })
+    const plan = withAddons(weekly, inv, [addon({ amount: 100_000 }), addon({ id: 'A2', amount: 25_000, billing: 'one_time' })], { checkoutDate: '2026-10-22', total: 2_425_000 }, 700_000)
+    expect(plan.leasePatch).toEqual({ end_date: '2026-10-21' })
+    expect(plan.invoicePatch).toMatchObject({ base_amount: 2_100_000, addons_amount: 325_000, quantity: 3 })
+  })
+
+  it('only the check-out saved, the total later: the same as in one save', () => {
+    const first = withAddons(lease(), bill, [addon()], { checkoutDate: '2026-10-21' })
+    expect(first.invoicePatch).toMatchObject({ base_amount: 400_000, addons_amount: 200_000, quantity: 4 })
+    expect(first.warnings.map((w) => w.code)).toEqual(['total_mismatch'])
+    const then = withAddons(lease({ end_date: '2026-10-20' }), { ...bill, ...first.invoicePatch }, [addon()], { total: 800_000 })
+    expect(then.leasePatch).toEqual({})
+    expect(then.invoicePatch).toEqual({ base_amount: 600_000, discount_amount: 0 })
+  })
+
+  it('add-ons that are not what the bill was made with stay as they are on it', () => {
+    const plan = withAddons(lease(), bill, [addon({ amount: 70_000 })], { checkoutDate: '2026-10-21', total: 750_000 })
+    expect(plan.invoicePatch).not.toHaveProperty('addons_amount')
+  })
+
+  it('a total that the add-ons alone already reach is refused, also when only the dates change', () => {
+    const plan = withAddons(lease(), invoice({ base_amount: 50_000, addons_amount: 150_000, total_amount: 200_000 }), [addon()], { checkoutDate: '2026-10-21' })
+    expect(plan.error).toContain('Total sewa harus lebih besar dari biaya tambahan')
+  })
+})
+
 describe('planCorrection: slips that used to pass', () => {
   const monthly = (over: Partial<Lease> = {}) => lease({ period_type: 'monthly', price_per_period: 1_500_000, ...over })
   const month = (over: Partial<Invoice> = {}) => invoice({ period_type: 'monthly', quantity: 1, base_amount: 1_500_000, total_amount: 1_500_000, ...over })
@@ -418,6 +613,13 @@ describe('planCorrection: what a question or the money line must not leave out (
     expect(plan.warnings[0]!.message).toContain('Rp 540.000')
     expect(plan.moneyText).toBe('Tagihan Rp 540.000 untuk malam sesudah tanggal keluar masih ada: tanyakan pemilik')
     expect(skippedWarnings(plan)).toEqual(['ada tagihan sesudah tanggal keluar'])
+  })
+
+  it('one unpaid bill is not named twice: neither owed by the tenant nor as two debts', () => {
+    const ended = lease({ status: 'ended', checkout_date: '2026-10-19', end_date: '2026-10-18', price_per_period: 180_000 })
+    const only = invoice({ period_end: '2026-10-18', quantity: 2, base_amount: 360_000, total_amount: 360_000, status: 'unpaid' })
+    const plan = run(ended, [only], [], { checkoutDate: '2026-10-17' }, { standardRate: 180_000 })
+    expect(plan.moneyText).toBe('Tagihan Rp 360.000 untuk malam sesudah tanggal keluar masih ada: tanyakan pemilik')
   })
 
   it('a deposit below 0 is refused', () => {

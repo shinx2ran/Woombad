@@ -452,6 +452,24 @@ describe('a half-filled check-in survives the app being closed', () => {
   })
 })
 
+describe('check-in with a part payment', () => {
+  it('a tenth of the total waits for the tick; an ordinary part payment does not; "Lainnya" is not a way to pay', async () => {
+    show(<QuickCheckInModal room={room} onClose={() => {}} onSaved={() => {}} />)
+    await screen.findByLabelText(/^Total bayar/)
+    type(/^Nama penyewa/, 'Tamu Contoh')
+    type(/^Jumlah malam/, '3')
+    type(/^Total bayar/, '450000')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Sudah dibayar lunas' }))
+    type(/^DP dibayar sekarang/, '100000')
+    expect(screen.queryByTestId('stay-confirm')).toBeNull()
+    expect([...(screen.getByLabelText('Metode') as HTMLSelectElement).options].map((o) => o.value)).toEqual(['cash', 'transfer', 'qris'])
+    type(/^DP dibayar sekarang/, '45000')
+    expect(screen.getByTestId('stay-confirm').textContent?.replace(/\u00a0/g, ' ')).toContain('Total sewa Rp 450.000, Anda mengisi Rp 45.000. Kurang angka nol?')
+    press('Simpan check-in')
+    expect(screen.queryByTestId('confirm-sentence')).toBeNull()
+  })
+})
+
 describe('a save that cannot happen says so beside "Simpan"', () => {
   const box = () => document.querySelector('.modal-alert')?.textContent ?? ''
   const failing = () => vi.fn(async () => Promise.reject(new Error('Kamar sedang diisi.')))
@@ -535,31 +553,41 @@ describe('a save that cannot happen says so beside "Simpan"', () => {
 describe('a date far from today waits for a tick (today is 18 Okt 2026)', () => {
   const tick = () => fireEvent.click(screen.getByRole('checkbox', { name: 'Saya sudah periksa, tetap simpan' }))
 
-  it('check-out dated next year', async () => {
-    show(<CheckoutModal open onClose={() => {}} lease={lease} invoices={[invoice('paid')]} payments={[paid]} expenses={[]} actions={leaseActions({ checkout: vi.fn() })} roomName="D2" />)
+  const checkout = () => show(<CheckoutModal open onClose={() => {}} lease={lease} invoices={[invoice('paid')]} payments={[paid]} expenses={[]} actions={leaseActions({ checkout: vi.fn() })} roomName="D2" />)
+
+  it('check-out dated five days ahead', async () => {
+    checkout()
     expect(screen.queryByTestId('stay-confirm')).toBeNull()
-    type(/^Tanggal checkout/, '2027-10-18')
-    expect(screen.getByTestId('stay-confirm').textContent).toContain('18 Okt 2027 masih 365 hari lagi')
+    type(/^Tanggal checkout/, '2026-10-23')
+    expect(screen.getByTestId('stay-confirm').textContent).toContain('23 Okt 2026 masih 5 hari lagi')
     press('Selesaikan checkout')
     expect(screen.queryByTestId('confirm-sentence')).toBeNull()
     tick()
     press('Selesaikan checkout')
-    expect(await sentence()).toContain('Senin 18 Okt 2027')
+    expect(await sentence()).toContain('Jumat 23 Okt 2026')
+  })
+
+  it('check-out dated next year: refused beside the field, no tick lets it through', () => {
+    checkout()
+    type(/^Tanggal checkout/, '2027-10-18')
+    expect(screen.getByText('Tanggal check-out paling lama 7 hari dari sekarang. Periksa tanggalnya, atau catat check-out saat penyewa keluar.')).toBeTruthy()
+    expect(screen.queryByTestId('stay-confirm')).toBeNull()
+    expect((screen.getByRole('button', { name: 'Selesaikan checkout' }) as HTMLButtonElement).disabled).toBe(true)
   })
 
   it.each([
     ['expense', () => <ExpenseFormModal mode="create" title="Catat pengeluaran" onClose={() => {}} initial={{ amount: 25_000, description: 'Sabun', expense_date: '2026-10-18', property_id: 'P1', lease_id: null, category: 'supplies' as const, vendor: null, receipt_path: null }} />, /^Tanggal/, 'Simpan pengeluaran'],
     ['deposit', () => <DepositModal open onClose={() => {}} lease={lease} payments={[]} expenses={[]} actions={leaseActions({ recordDeposit: vi.fn() })} roomName="D2" />, /^Tanggal/, 'Simpan deposit'],
     ['payment', () => <PaymentModal open onClose={() => {}} lease={lease} invoices={[invoice('issued')]} payments={[]} expenses={[]} property={undefined} room={room} tenant={tenant} actions={leaseActions({})} />, /^Tanggal bayar/, 'Simpan pembayaran'],
-  ])('%s dated a year ago', async (_what, sheet, label, button) => {
+  ])('%s dated three months ago', async (_what, sheet, label, button) => {
     show(sheet())
-    type(label, '2025-10-18')
-    expect(screen.getByTestId('stay-confirm').textContent).toContain('sudah 365 hari yang lalu')
+    type(label, '2026-07-18')
+    expect(screen.getByTestId('stay-confirm').textContent).toContain('sudah 92 hari yang lalu')
     press(button)
     expect(screen.queryByTestId('confirm-sentence')).toBeNull()
     tick()
     press(button)
-    expect(await sentence()).toContain('2025')
+    expect(await sentence()).toContain('18 Jul 2026')
   })
 })
 

@@ -40,10 +40,11 @@ export function canSetCanCorrect(myRole: MemberRole, target: MemberLike, selfId:
 
 export const CAN_CORRECT_LABEL = 'Boleh koreksi harga & tanggal'
 export const CAN_CORRECT_HELP =
-  'Boleh membetulkan harga, deposit, tanggal masuk dan tanggal keluar yang sudah tersimpan. Setiap koreksi tercatat di Riwayat perubahan dan di Cek uang.'
+  'Boleh membetulkan harga, deposit, tanggal masuk dan tanggal keluar yang sudah tersimpan. Juga uang yang sudah tercatat diterima (hanya selama sewanya masih berjalan), dan membatalkan check-in yang salah (paling lama 7 hari). Setiap koreksi tercatat di Riwayat perubahan dan di Cek uang.'
 
 export const INPUT_ONLY_LABEL = 'Hanya input'
-export const INPUT_ONLY_HELP = 'Hanya bisa mencatat: tempel pesan, check-in, check-out, pengeluaran. Tidak melihat laporan dan pengaturan.'
+export const INPUT_ONLY_HELP =
+  'Hanya bisa mencatat: tempel pesan, check-in, check-out, pembayaran, perpanjang, biaya tambahan, daftar tunggu, pengeluaran. Tidak melihat laporan dan pengaturan kos.'
 
 export function isInvitationExpired(inv: { expires_at: string }, now: Date = new Date()): boolean {
   return new Date(inv.expires_at).getTime() <= now.getTime()

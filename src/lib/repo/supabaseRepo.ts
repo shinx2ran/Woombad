@@ -4,6 +4,7 @@ import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseIn
 import {
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
+  DEADLOCK_MESSAGE,
   LEASE_OVERLAP_MESSAGE,
   NotMemberError,
   PLANNED_CHECKOUT_BEFORE_START_MESSAGE,
@@ -42,6 +43,8 @@ export function translateDbError(error: string | DbError): string {
   }
   // leases_overlap_guard (SQLSTATE WB003): a double booking of a room (SPEC 7.7)
   if (code === 'WB003') return LEASE_OVERLAP_MESSAGE
+  // e.g. a payment of a stay at the moment another phone cancels its check-in: the whole write was undone
+  if (code === '40P01') return DEADLOCK_MESSAGE
   // Rencana keluar (SPEC 7.8): leases_planned_checkout_check; or the column is not on the server yet (PGRST204: the app
   // went out before schema.sql was re-run)
   if (/leases_planned_checkout_check/.test(message)) return PLANNED_CHECKOUT_BEFORE_START_MESSAGE

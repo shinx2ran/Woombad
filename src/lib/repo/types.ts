@@ -90,6 +90,9 @@ export const CANCEL_CHECKIN_STALE_MESSAGE = 'Tanggal masuk sewa ini baru saja di
 export const LEASE_CANCELLED_STAFF_MESSAGE = 'Sewa ini sudah dibatalkan. Hanya pemilik/admin yang dapat mengubahnya lagi.'
 /** cancelling takes what the stay still owes out of the figures: cancelMistakenCheckin is the only way for staff */
 export const LEASE_CANCEL_STAFF_MESSAGE = 'Hanya pemilik/admin yang dapat membatalkan sewa.'
+/** an ended stay is reopened by nobody but owner/admin: its payments could be changed, or the stay cancelled (SPEC 7.37.2) */
+export const LEASE_REOPEN_STAFF_MESSAGE = 'Hanya pemilik/admin yang dapat membuka kembali atau membatalkan sewa yang sudah selesai.'
+export const LEASE_END_AFTER_CHECKOUT_MESSAGE = 'Tanggal akhir sewa tidak boleh sesudah tanggal check-out.'
 export const LEASE_ENTRY_DAY_STAFF_MESSAGE = 'Hanya pemilik/admin yang dapat mengubah tanggal pencatatan sewa.'
 /** a payment's day is not moved back to more than this many days before the day it was entered (v_max_days) */
 export const PAYMENT_DATE_MAX_DAYS_BEFORE_ENTRY = 180
@@ -99,8 +102,50 @@ export function paymentDateTooOld(payment: Pick<Payment, 'paid_at' | 'created_at
   return paidAt < payment.paid_at && paidAt < addDaysISO(toDateISO(new Date(payment.created_at)), -PAYMENT_DATE_MAX_DAYS_BEFORE_ENTRY)
 }
 
+/** beside the date of a payment being entered: nothing was "dicatat" yet */
+export const NEW_PAYMENT_DATE_TOO_OLD_MESSAGE = 'Tanggal bayar terlalu lama yang lalu. Periksa bulan dan tahunnya.'
+
+/** the same limit for a payment being entered today: the forms of a "Hanya input" member, and payments_proof_insert for her */
+export function newPaymentDateTooOld(paidAt: string, today: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(paidAt) && paidAt < addDaysISO(today, -PAYMENT_DATE_MAX_DAYS_BEFORE_ENTRY)
+}
+
 /** money received is dated at most one day after today by who is no owner/admin (payments_proof_insert); forms refuse any later day */
 export const PAYMENT_DATE_FUTURE_MESSAGE = 'Tanggal bayar tidak boleh setelah hari ini.'
+
+// A new record of who is no owner/admin: the same texts as payments_proof_insert, expenses_entry_time, invoices_insert_guard
+// and leases_terms_guard in supabase/schema.sql.
+/** "Hanya input": money received is cash or a transfer */
+export const PAYMENT_METHOD_OTHER_NEW_MESSAGE = 'Hanya pemilik/admin yang dapat mencatat pembayaran dengan cara lain. Pilih tunai, transfer, atau QRIS.'
+/** "Hanya input": a deduction goes no further than the deposit still held (depositBalance) */
+export const DEDUCTION_TOO_HIGH_MESSAGE = 'Potongan jaminan melebihi uang jaminan yang dipegang.'
+/** a payment belongs to the stay whose bill it pays */
+export const PAYMENT_OTHER_STAY_MESSAGE = 'Pembayaran ini bukan untuk tagihan sewa tersebut. Muat ulang, lalu coba lagi.'
+/** a deposit received is not corrected to less than what was deducted and given back (payments_correction_guard) */
+export const DEPOSIT_BELOW_USED_MESSAGE = 'Uang jaminan yang sudah dipakai atau dikembalikan lebih besar dari jumlah ini.'
+/** "Hanya input": money given back to a tenant is no more than what was received for that stay */
+export const DEPOSIT_REFUND_TOO_HIGH_MESSAGE = 'Pengembalian jaminan melebihi uang jaminan yang dipegang.'
+export const RENT_REFUND_TOO_HIGH_MESSAGE = 'Pengembalian sewa melebihi uang sewa yang diterima.'
+export const REFUND_TOO_FAR_MESSAGE = 'Tanggal pengembalian paling lama 7 hari dari sekarang. Periksa tanggalnya.'
+/** a bill of Rp 0 reads as paid: the nights would be paid without money */
+export const INVOICE_ZERO_MESSAGE = 'Hanya pemilik/admin yang dapat membuat total tagihan menjadi Rp 0.'
+export const CHECKOUT_DATE_REQUIRED_MESSAGE = 'Tanggal check-out wajib diisi.'
+export const EXPENSE_DATE_FUTURE_MESSAGE = 'Tanggal pengeluaran tidak boleh setelah hari ini.'
+export const EXPENSE_DATE_TOO_OLD_MESSAGE = 'Tanggal pengeluaran terlalu lama yang lalu. Periksa bulan dan tahunnya.'
+export const INVOICE_CANCELLED_STAY_MESSAGE = 'Sewa ini sudah dibatalkan. Hanya pemilik/admin yang dapat menambah tagihannya.'
+/** "Hanya input": a check-out ends the stay at once, so its day is at most this far ahead (v_max_ahead) */
+export const CHECKOUT_MAX_DAYS_AHEAD = 7
+export const CHECKOUT_TOO_FAR_MESSAGE = `Tanggal check-out paling lama ${CHECKOUT_MAX_DAYS_AHEAD} hari dari sekarang. Periksa tanggalnya, atau catat check-out saat penyewa keluar.`
+
+export function checkoutTooFar(checkoutDate: string, today: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(checkoutDate) && checkoutDate > addDaysISO(today, CHECKOUT_MAX_DAYS_AHEAD)
+}
+
+/** 40P01: the database stopped one of two writes that waited for each other; that one is not saved */
+export const DEADLOCK_MESSAGE = 'Ada perangkat lain yang sedang menyimpan data yang sama. Belum tersimpan, coba sekali lagi.'
+
+/** the payments of a stay that ended or was cancelled are the owner's to change (payments_correction_guard, SPEC 7.37.2) */
+export const PAYMENT_STAY_OVER_MESSAGE = 'Penyewa ini sudah check-out atau sewanya dibatalkan. Hanya pemilik/admin yang dapat mengubah pembayarannya.'
 
 /** What public.cancel_mistaken_checkin answers: the money already recorded is kept, never deleted. */
 export interface CancelCheckinResult {

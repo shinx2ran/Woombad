@@ -90,6 +90,12 @@ export interface PlanLeaseRedateOptions {
   leases?: Lease[]
   /** to name the tenant of a colliding lease */
   tenants?: Pick<Tenant, 'id' | 'full_name'>[]
+  /**
+   * The last night the stay ends on after a correction that also shortens it (SPEC 7.37.3): used when it is earlier than
+   * where the move alone would put the end. The conflict is judged on that span, and the lease and its latest rent
+   * invoice end there in the same write.
+   */
+  endAt?: string
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -244,6 +250,12 @@ export function planLeaseRedate(lease: Lease, invoices: Invoice[], newStart: str
     newEnd = addDaysISO(newBoundary, -1)
   }
   if (newEnd < newStart) newEnd = newStart
+  const endAt = opts.endAt
+  if (endAt && endAt >= newStart && endAt < newEnd) {
+    newEnd = endAt
+    const moved = latest && after.get(latest.id)
+    if (moved && moved.dates.period_start <= endAt && moved.dates.period_end > endAt) moved.dates = { ...moved.dates, period_end: endAt }
+  }
 
   const rows: InvoiceRedate[] = [...own]
     .sort((a, b) => a.period_start.localeCompare(b.period_start) || a.invoice_number.localeCompare(b.invoice_number))

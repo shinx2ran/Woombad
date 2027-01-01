@@ -36,7 +36,8 @@ import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
 import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
-import { saveFailureText } from '../../lib/networkError'
+import { isMaybeSaved, keepUnsure, saveFailureText, UNSURE_SAVE_MESSAGE } from '../../lib/networkError'
+import { CHECKOUT_TOO_FAR_MESSAGE, checkoutTooFar } from '../../lib/repo/types'
 import { StayConfirm } from './StayConfirm'
 import { useEntryDateConfirm } from './useEntryDateConfirm'
 
@@ -120,6 +121,11 @@ export interface CheckoutModalProps {
    * an unpaid charge is an open invoice the deposit can settle. Without it the button is not shown.
    */
   onAddCharge?: () => void
+  /**
+   * SPEC 7.38: the chat message this check-out came from says the deposit was not given back. The sheet starts on giving
+   * all of it back, so for a "Hanya input" member a refund then waits for the tick
+   */
+  depositSaidKept?: boolean
   /** SPEC 7.22 (pindah & ganti jenis sewa): the day the sheet starts on instead of the plan / today */
   initialDate?: string
   /** called after a successful checkout with its date, before onClose */
@@ -138,7 +144,7 @@ export interface CheckoutModalProps {
  * starts at the tenant's Rencana keluar when one is recorded (SPEC 7.8), else today. An agreed deposit that was never
  * recorded as received is pointed out above the settlement, which only returns what was received (SPEC 7.15).
  */
-export function CheckoutModal({ open, onClose, lease, invoices, payments, expenses, actions, onRecordDeposit, onAddCharge, initialDate, onDone, notice, roomName, tenantName }: CheckoutModalProps) {
+export function CheckoutModal({ open, onClose, lease, invoices, payments, expenses, actions, onRecordDeposit, onAddCharge, depositSaidKept, initialDate, onDone, notice, roomName, tenantName }: CheckoutModalProps) {
   const toast = useToast()
   const { simple, showSaved } = useSimpleUi()
   /** SPEC 7.38: the check-out in one sentence, for "Ubah" or "Simpan" */
@@ -161,10 +167,18 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   const [photoMissing, setPhotoMissing] = useState(false)
   /** SPEC 7.15: the sheet closes for "Catat deposit diterima" and comes back: keep what was typed */
   const resumeRef = useRef(false)
+  /** the same, for the sheet itself: "Kembali" after the round trip still asks before the values are dropped */
+  const [detoured, setDetoured] = useState(false)
+  const leaveFor = (other: () => void) => {
+    resumeRef.current = true
+    setDetoured(true)
+    other()
+  }
 
   useEffect(() => {
     if (!open) return
     setConfirming(false)
+    setDetoured(false)
     if (resumeRef.current) {
       resumeRef.current = false
       setSettlement((s) => fitSettlement(s, balance.held))
@@ -197,11 +211,15 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   }, [lease.id, invoices, payments, future])
   const rentCapacity = open_.reduce((s, i) => s + outstandingFor(i, payments), 0)
   const settlementError = balance.held > 0 ? validateSettlement(settlement, balance.held, rentCapacity) : null
-  const dateError = !date ? 'Tanggal checkout wajib diisi.' : date < lease.start_date ? 'Tanggal checkout tidak boleh sebelum tanggal mulai sewa.' : null
+  const dateError = !date ? 'Tanggal checkout wajib diisi.' : date < lease.start_date ? 'Tanggal checkout tidak boleh sebelum tanggal mulai sewa.' : simple && checkoutTooFar(date, todayISO()) ? CHECKOUT_TOO_FAR_MESSAGE : null
   const missing = future.partial.some((i) => !decisions[i.id])
   // SPEC 7.38: a guest who stayed on after his last bill: after the check-out nobody would ask for those nights
   const unbilled = dateError ? null : unbilledAtCheckout(lease.id, invoices, date)
-  const dateCheck = useEntryDateConfirm('check-out', date, [unbilled?.text ?? null])
+  const notGivenBack =
+    depositSaidKept && balance.held > 0 && settlement.refund > 0
+      ? `Di pesan tertulis uang jaminan belum dikembalikan, tetapi di sini ${formatRupiah(settlement.refund)} dicatat sudah dikembalikan. Simpan hanya kalau uangnya sudah diberikan ke penyewa.`
+      : null
+  const dateCheck = useEntryDateConfirm('check-out', dateError ? '' : date, [unbilled?.text ?? null, notGivenBack])
   // Invoices after the checkout date must be voided or settled, which only owners/admins may do (SPEC 6.2).
   const needsAdmin = !actions.canEditInvoices && (future.toVoid.length > 0 || future.partial.length > 0)
 
@@ -255,13 +273,16 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
     } catch (err) {
       const partly = err instanceof CheckoutPartialError ? err : null
       const saved = [...savedBefore, ...(partly?.saved ?? [])]
-      const message = saved.length > 0 ? checkoutPartialText(saved, partly?.detail ?? errorDetail(err)) : err instanceof Error ? err.message : 'Gagal mencatat checkout.'
+      // SPEC 7.38.2: a write was sent and its answer got lost: never "belum tersimpan"
+      const unsure = isMaybeSaved(err)
+      const message =
+        saved.length > 0 ? checkoutPartialText(saved, partly?.detail ?? errorDetail(err), unsure) : unsure ? UNSURE_SAVE_MESSAGE : err instanceof Error ? err.message : 'Gagal mencatat checkout.'
       if (partly) {
         setSavedBefore(saved)
         setSettlement(partly.rest)
       }
       toast.error(message)
-      setFailure(saved.length > 0 ? message : saveFailureText(message))
+      setFailure(keepUnsure(failure, saved.length > 0 || unsure ? message : saveFailureText(message), err))
       setConfirming(false)
     } finally {
       lock.free()
@@ -273,6 +294,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
     <Modal
       open={open}
       onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      detoured={detoured}
       // SPEC 7.38: her sheet names the room and the person: a wrong card tapped is seen here
       title={confirming ? 'Sudah benar?' : simple ? ['Check-out', roomName && `Kamar ${roomName}`, tenantName].filter(Boolean).join(' · ') : 'Checkout penyewa'}
       alert={simple && !confirming ? (failure ?? (blocked ? `Belum bisa diselesaikan: ${blocked}` : undefined)) : undefined}
@@ -345,10 +367,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
             fullWidth
             // the label wraps on a phone instead of running out of the button
             className="h-auto min-h-10 py-2 text-center"
-            onClick={() => {
-              resumeRef.current = true
-              onAddCharge()
-            }}
+            onClick={() => leaveFor(onAddCharge)}
           >
             Tambah biaya tambahan (late checkout, kerusakan)
           </Button>
@@ -395,10 +414,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => {
-                  resumeRef.current = true
-                  onRecordDeposit()
-                }}
+                onClick={() => leaveFor(onRecordDeposit)}
               >
                 Catat deposit diterima
               </Button>

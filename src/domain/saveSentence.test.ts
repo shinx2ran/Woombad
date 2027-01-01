@@ -49,6 +49,9 @@ describe('the sentence before a save (SPEC 7.38)', () => {
   })
 
   it('an expense and a payment', () => {
+    expect(expenseSentence({ amount: 450_000, description: 'Kembali', category: 'Pengembalian Sewa', stay: { room: 'D2', tenant: 'Tamu Contoh' }, property: 'Kos Contoh', date: '2026-01-10' }).replace(/\u00a0/g, ' ')).toBe(
+      'Pengeluaran Rp 450.000 (empat ratus lima puluh ribu rupiah) untuk "Kembali" (Pengembalian Sewa), dikembalikan ke kamar D2, atas nama Tamu Contoh, Kos Contoh, tanggal Sabtu 10 Jan 2026.',
+    )
     expect(expenseSentence({ amount: 12_500, description: 'sabun', category: 'Kebersihan', property: 'Kos Contoh', date: '2026-01-10' })).toBe(
       'Pengeluaran Rp 12.500 (dua belas ribu lima ratus rupiah) untuk "sabun" (Kebersihan), Kos Contoh, tanggal Sabtu 10 Jan 2026.',
     )

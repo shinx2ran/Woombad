@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
-import { ErrorState, LoadingState } from '../../components/ui'
+import { LoadingState } from '../../components/ui'
+import { LoadFailed, OneKos } from '../intake/SimpleHome'
 import { useOrg } from '../../hooks/useOrg'
 import { formatRupiah, todayISO } from '../../lib/format'
 import { PERIOD_UNIT_LABEL, type Room, type WaitlistEntry } from '../../types/db'
@@ -12,7 +13,9 @@ import { dayText } from './waitlistSimple'
 
 /** 'Jadikan check-in': which room? Only rooms free for the whole stay are offered, best fit first. */
 export function SimpleRoomPicker({ entry, onBack, onEdit, onPick }: { entry: WaitlistEntry; onBack: () => void; onEdit: () => void; onPick: (room: Room) => void }) {
-  const { propertyFilterIds } = useOrg()
+  const { propertyFilterIds, properties, selectedPropertyId, setSelectedPropertyId } = useOrg()
+  // an entry for any kos, while the picker shows one kos only: that one is named (SPEC 7.38)
+  const oneKos = !entry.property_id && properties.length > 1 ? properties.find((p) => p.id === selectedPropertyId) : undefined
   const data = useLeaseData()
   const today = todayISO()
   const start = waitlistStart(entry, today)
@@ -41,10 +44,11 @@ export function SimpleRoomPicker({ entry, onBack, onEdit, onPick }: { entry: Wai
           {length}, masuk {dayText(start, today)}, keluar {dayText(found.stay.checkout, today)}.
         </p>
       )}
+      {oneKos && <OneKos text={`Hanya kamar ${oneKos.name} yang dicari.`} onShowAll={() => setSelectedPropertyId('all')} />}
       {data.isPending ? (
         <LoadingState />
       ) : data.error ? (
-        <ErrorState error={data.error} />
+        <LoadFailed />
       ) : free.length === 0 ? (
         <div className="space-y-4">
           <p className="text-xl font-semibold">Tidak ada kamar kosong untuk tanggal itu.</p>

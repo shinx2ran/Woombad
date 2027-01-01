@@ -127,6 +127,39 @@ describe('the list', () => {
     expect((await all()).find((e) => e.name === 'Tamu Scan')).toMatchObject({ nik: NIK, tenant_prefill: { address: 'Jl. Contoh 1' } })
   })
 
+  // the owner's "Batalkan sewa" leaves the entry booked: it must not read as if the person had a room
+  it('an entry whose stay was cancelled says so', async () => {
+    const lease = await repo.insert('leases', { property_id: 'P1', room_id: 'R1', tenant_id: 'T1', period_type: 'daily', price_per_period: 100_000, deposit_amount: 0, start_date: '2027-01-09', end_date: '2027-01-11', status: 'cancelled', checkout_date: null, notes: null } as never)
+    await add({ name: 'Batal Sewa', status: 'booked', lease_id: lease.id })
+    show()
+    fireEvent.click(await screen.findByRole('button', { name: 'Sudah selesai (1)' }))
+    const card = within(screen.getByTestId('waitlist-done'))
+    await waitFor(() => expect(card.getByText(/^Sewa dibatalkan · /)).toBeTruthy())
+    expect(card.queryByText(/Sudah dapat kamar/)).toBeNull()
+  })
+
+  // a cancel whose answer was lost leaves the entry booked: without this button the person is never offered a room again
+  it('an entry whose stay was cancelled can be put back on the list', async () => {
+    await repo.insert('leases', { id: 'L1', property_id: 'P1', room_id: 'R1', tenant_id: 'T1', period_type: 'daily', price_per_period: 100_000, deposit_amount: 0, start_date: '2027-01-09', end_date: '2027-01-11', status: 'cancelled', checkout_date: null, notes: null } as never)
+    await add({ name: 'Batal Sewa', status: 'booked', lease_id: 'L1' })
+    show()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sudah selesai (1)' })).toBeTruthy())
+    click('Sudah selesai (1)')
+    fireEvent.click(await screen.findByRole('button', { name: 'Masukkan lagi ke daftar' }))
+    expect(await screen.findByTestId('waitlist-saved')).toBeTruthy()
+    expect(await all()).toMatchObject([{ status: 'waiting', lease_id: null }])
+  })
+
+  it('an entry whose stay runs has no such button', async () => {
+    await repo.insert('leases', { id: 'L1', property_id: 'P1', room_id: 'R1', tenant_id: 'T1', period_type: 'daily', price_per_period: 100_000, deposit_amount: 0, start_date: '2027-01-09', end_date: '2027-01-11', status: 'active', checkout_date: null, notes: null } as never)
+    await add({ name: 'Sudah Masuk', status: 'booked', lease_id: 'L1' })
+    show()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Sudah selesai (1)' })).toBeTruthy())
+    click('Sudah selesai (1)')
+    await screen.findByText(/Sudah dapat kamar/)
+    expect(screen.queryByRole('button', { name: 'Masukkan lagi ke daftar' })).toBeNull()
+  })
+
   it('cancelling asks once, names the person, and never deletes', async () => {
     const e = await add({ name: 'Nanti' })
     show()
@@ -334,6 +367,8 @@ describe('Jadikan check-in', () => {
     expect((dialog.getByLabelText('Sudah dibayar lunas') as HTMLInputElement).checked).toBe(false)
     fireEvent.click(dialog.getByRole('button', { name: 'Simpan check-in' }))
     expect(await screen.findByText('Check-in kamar A3 untuk Tamu Nanti tersimpan.')).toBeTruthy()
+    // an entry holds no money: the saved screen says that nothing was received, as the normal check-in names the money
+    expect(screen.getByTestId('waitlist-saved').textContent?.replace(/\u00a0/g, ' ')).toContain('Total Rp 300.000. Uang sewa belum diterima.')
     const [lease] = await repo.list('leases')
     expect(lease).toMatchObject({ room_id: 'R1', start_date: '2027-01-09', end_date: '2027-01-11' })
     expect(await repo.list('payments')).toHaveLength(0)
@@ -424,6 +459,33 @@ describe('Jadikan check-in', () => {
     await waitFor(() => expect(entries()).toHaveLength(1))
     click('Jadikan check-in')
     expect(await screen.findByText('Tidak ada kamar kosong untuk tanggal itu.')).toBeTruthy()
+  })
+})
+
+// the phone closes the app in the middle of a check-in from here, and the entry is changed afterwards
+describe('a check-in kept for an entry', () => {
+  const openRoom = async () => {
+    await waitFor(() => expect(entries()).toHaveLength(1))
+    click('Jadikan check-in')
+    fireEvent.click(await screen.findByRole('button', { name: /Pilih kamar A3/ }))
+    return (await screen.findByLabelText(/^Tanggal check-in/)) as HTMLInputElement
+  }
+
+  it('comes back while the entry is the same, and is dropped once the entry was changed', async () => {
+    const entry = await add({ name: 'Antre' })
+    show()
+    expect((await openRoom()).value).toBe('2027-01-09')
+    cleanup()
+    show()
+    await openRoom()
+    expect(screen.getByTestId('draft-restored')).toBeTruthy()
+    cleanup()
+    await repo.update('waitlist', entry.id, { wanted_from: '2027-01-16', quantity: 5 })
+    show()
+    expect((await openRoom()).value).toBe('2027-01-16')
+    expect((screen.getByLabelText(/^Jumlah malam/) as HTMLInputElement).value).toBe('5')
+    expect((screen.getByLabelText(/^Total bayar/) as HTMLInputElement).value).toBe('500.000')
+    expect(screen.queryByTestId('draft-restored')).toBeNull()
   })
 })
 

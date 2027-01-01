@@ -64,6 +64,7 @@ export const HOLD_HIDDEN_MESSAGE = 'Data ini sudah ada di server tetapi tidak bi
 export const HOLD_PHOTO_LOST_MESSAGE = 'Foto bukti tidak ada lagi di perangkat ini. Buang catatan ini lalu catat ulang.'
 export const HOLD_LEASE_CANCELLED_MESSAGE = 'Sewa ini sudah dibatalkan, jadi uang jaminan ini belum dicatat. Periksa dengan pemilik apakah uangnya sudah dikembalikan.'
 export const HOLD_LEASE_CANCELLED_RENT_MESSAGE = 'Sewa ini sudah dibatalkan, jadi uang ini belum dicatat. Periksa dengan pemilik apakah uangnya sudah dikembalikan.'
+export const HOLD_LEASE_CANCELLED_BILL_MESSAGE = 'Sewa ini sudah dibatalkan, jadi tagihan ini belum dicatat. Periksa dengan pemilik: kalau memang harus ditagih, pemilik yang mencatatnya.'
 export const HOLD_INVOICE_GONE_MESSAGE = 'Tagihan ini sudah tidak ada atau dibatalkan di server.'
 export const holdOverpaidMessage = (left: number) => `Tagihan ini sudah dibayar dari perangkat lain. Sisa di server: ${formatRupiah(left)}.`
 export const HOLD_ROOM_MESSAGE = 'Kamar ini sudah dipesan dari perangkat lain untuk tanggal tersebut.'
@@ -436,9 +437,28 @@ export class OutboxSync {
         return this.hold(entry, messageOf(err), generation)
       }
     }
+    if (entry.table === 'invoices') {
+      try {
+        if (await this.billsCancelledStay(entry)) {
+          // sent before the cancellation, the answer was lost: it is there
+          if (await this.remote.get('invoices', entry.rowId)) return await this.alreadyThere(entry, generation)
+          return await this.hold(entry, HOLD_LEASE_CANCELLED_BILL_MESSAGE, generation, { code: 'gone' })
+        }
+      } catch (err) {
+        if (isFetchFailure(err)) return { kind: 'network' }
+        return this.hold(entry, messageOf(err), generation)
+      }
+    }
     const step = await this.deliverInsert(entry, generation)
     if (step.kind === 'sent' && typeof invoiceId === 'string') await this.adoptInvoice(invoiceId, generation)
     return step
+  }
+
+  /** A queued bill of a stay that was cancelled meanwhile: a debt no list would show (invoices_insert_guard). */
+  private async billsCancelledStay(entry: OutboxEntry): Promise<boolean> {
+    const leaseId = entry.row?.lease_id
+    if (typeof leaseId !== 'string') return false
+    return ((await this.remote.get('leases', leaseId)) as Lease | null)?.status === 'cancelled'
   }
 
   /**
@@ -554,6 +574,8 @@ export class OutboxSync {
         } else if (entry.table === 'payments') {
           const refusal = await this.paymentRefusal(entry, earlier)
           if (refusal) return { ...refusal, entry }
+        } else if (entry.table === 'invoices') {
+          if ((await this.billsCancelledStay(entry)) && !(await serverRow('invoices', entry.rowId))) return { reason: HOLD_LEASE_CANCELLED_BILL_MESSAGE, code: 'gone', entry }
         }
         continue
       }

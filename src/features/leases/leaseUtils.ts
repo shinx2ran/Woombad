@@ -2,8 +2,8 @@
  * UI-side helpers for the leases module. Money/date rules live in src/domain; these functions only
  * arrange domain results for display (sorting, search, timeline segments, form conventions).
  */
-import type { Expense, Invoice, Lease, LeaseAddon, OrgInsert, Payment, PeriodType, Property, Room, Tenant, Update } from '../../types/db'
-import { PERIOD_TYPE_LABEL } from '../../types/db'
+import type { Expense, Invoice, Lease, LeaseAddon, OrgInsert, Payment, PaymentMethod, PeriodType, Property, Room, Tenant, Update } from '../../types/db'
+import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL } from '../../types/db'
 import type { BillingState, ExtraBreakdown, InvoiceDraft, LeaseBillingSummary } from '../../domain/billing'
 import {
   activeInvoicesSorted,
@@ -26,6 +26,16 @@ import { addDaysISO, daysBetween, periodEnd, periodsToCover } from '../../domain
 import { plateMatches } from '../../domain/plate'
 import { compareRoomNames, isCancelledWithoutStay, isLeaseActiveOn, isLeaseReservedOn, leaseOverlaps, nextReservation, plannedCheckoutOf } from '../../domain/occupancy'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, lastNightISO, todayISO } from '../../lib/format'
+
+// ---------- payment methods ----------
+
+/**
+ * How money handed over now came in: every method except 'potong jaminan'. A "Hanya input" member (`simple`) is not offered
+ * 'Lainnya': it is in neither the cash count nor the transfers to match, and she could not put it right (SPEC 7.38.2).
+ */
+export function cashMethodOptions(simple: boolean): { value: PaymentMethod; label: string }[] {
+  return PAYMENT_METHODS.filter((m) => m !== 'deposit' && !(simple && m === 'other')).map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))
+}
 
 // ---------- billing state presentation ----------
 

@@ -16,6 +16,7 @@ import {
   stayText,
   toScanPrefill,
   waitlistWarnings,
+  checkInMoneyLine,
 } from './waitlistSimple'
 
 // Invented people. 1 Jan 2027 is a Friday.
@@ -166,5 +167,22 @@ describe('storedPrefill and a NIK typed over with another one', () => {
   it('drops the card, keeps it when only a misread digit was corrected', () => {
     expect(storedPrefill({ name: 'Tamu Scan', nik: '6171000000000999', tenantPrefill: card })).toBeNull()
     expect(storedPrefill({ name: 'Tamu Scan', nik: '6171000000000007', tenantPrefill: card })).toMatchObject({ nik: '6171000000000007', address: 'Jl. Contoh 1' })
+  })
+})
+
+describe('the money line of a check-in from the list', () => {
+  const saved = { total: 300_000, paidAmount: 0, deposit: null, problem: null }
+  const line = (over: object) => checkInMoneyLine({ ...saved, ...over }).replace(/\u00a0/g, ' ')
+
+  it.each([
+    [{}, 'Total Rp 300.000. Uang sewa belum diterima.'],
+    [{ paidAmount: 300_000 }, 'Total Rp 300.000, diterima Rp 300.000.'],
+    [{ paidAmount: 100_000, deposit: { amount: 200_000, paidNow: true } }, 'Total Rp 300.000, diterima Rp 300.000.'],
+    [{ deposit: { amount: 200_000, paidNow: true } }, 'Total Rp 300.000, diterima Rp 200.000. Uang sewa belum diterima.'],
+    [{ deposit: { amount: 200_000, paidNow: false } }, 'Total Rp 300.000. Uang sewa belum diterima.'],
+  ])('%j', (over, text) => expect(line(over)).toBe(text))
+
+  it('claims no money when a step after the stay failed', () => {
+    expect(line({ paidAmount: 300_000, problem: 'x' })).toBe('Uangnya belum tentu tercatat: periksa sewanya.')
   })
 })

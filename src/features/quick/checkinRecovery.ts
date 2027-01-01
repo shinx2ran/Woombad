@@ -3,7 +3,8 @@
  * phone closed the app behind her back: a form typed but not saved, or a save cut off half-way (the stay may be written
  * and the money not). Read from the phone's own notes (lib/formDraft) and checked against the data.
  */
-import type { Invoice, Lease, Payment, PaymentMethod, Room, Tenant, WaitlistEntry } from '../../types/db'
+import { outstandingFor } from '../../domain/billing'
+import type { Expense, ExpenseCategory, Invoice, Lease, Payment, PaymentMethod, Room, Tenant, WaitlistEntry } from '../../types/db'
 
 export const checkInDraftKey = (orgId: string, roomId: string) => `checkin.${orgId}.${roomId}`
 export const checkInDraftPrefix = (orgId: string) => `checkin.${orgId}.`
@@ -14,6 +15,62 @@ export const waitlistDraftKey = (orgId: string, entryId: string) => `tunggu.${or
 export const waitlistDraftPrefix = (orgId: string) => `tunggu.${orgId}.`
 export const paymentDraftKey = (orgId: string, leaseId: string) => `bayar.${orgId}.${leaseId}`
 export const paymentDraftPrefix = (orgId: string) => `bayar.${orgId}.`
+
+/** the sheets of a stay but "Terima pembayaran" leave a note while open: nothing is kept of what was typed in them */
+export const sheetNoteKey = (orgId: string, leaseId: string) => `lembar.${orgId}.${leaseId}`
+export const sheetNotePrefix = (orgId: string) => `lembar.${orgId}.`
+/** a new daftar tunggu entry not saved yet (SimpleWaitlistForm) */
+export const newEntryDraftKey = (orgId: string) => `waitlist.${orgId}`
+
+/** an expense typed by hand and not saved yet (ExpenseFormModal): the receipt camera can close the app */
+export const expenseDraftKey = (orgId: string) => `pengeluaran.${orgId}`
+
+export interface ExpenseKept {
+  expenseDate: string
+  property: string
+  category: ExpenseCategory
+  leaseId: string
+  amount: number
+  description: string
+  vendor: string
+  split: boolean
+  /** the expenses there were when it was typed, null while they were not read */
+  before: string[] | null
+}
+
+/** saved after all (the app closed during the save): one like it came since; split over the kos the amounts differ */
+export const expenseDraftSaved = (draft: ExpenseKept, expenses: readonly Expense[]) =>
+  draft.before !== null &&
+  expenses.some(
+    (e) =>
+      !draft.before!.includes(e.id) &&
+      e.category === draft.category &&
+      e.expense_date === draft.expenseDate &&
+      e.description === draft.description.trim() &&
+      (draft.split || e.amount === draft.amount),
+  )
+
+export interface SheetNote {
+  /** Bayar & perpanjang, Tambah biaya, Terima uang jaminan, Check-out, Ubah check-in */
+  kind: 'perpanjang' | 'biaya' | 'jaminan' | 'checkout' | 'koreksi'
+  /** the stay's bills and payments when the sheet opened: what came since tells how far the save got */
+  bills: string[]
+  payments: string[]
+}
+
+/** "Ubah check-in" writes this just before it saves and removes it once everything is saved (or nothing was) */
+export const correctionNoteKey = (orgId: string, leaseId: string) => `koreksi.${orgId}.${leaseId}`
+export const correctionNotePrefix = (orgId: string) => `koreksi.${orgId}.`
+
+export interface CorrectionNote {
+  /** the line its last step writes in the stay's notes, and how often it stood there before: once more = all saved */
+  line: string
+  before: number
+  /** what the stay should say afterwards */
+  wanted: { label: string; to: string }[]
+}
+
+export const lineCount = (notes: string | null, line: string) => (notes ?? '').split('\n').filter((l) => l === line).length
 
 /** What is kept of a payment not saved yet: no photo, no tick. */
 export interface PaymentDraft {
@@ -48,10 +105,18 @@ export type CheckInNotice =
   | { kind: 'interrupted'; roomId: string; roomName: string; tenantName: string; roomFree: boolean; entryId?: string }
   /** a payment typed and left: it comes back with the stay */
   | { kind: 'payment'; roomId: string; roomName: string; tenantName: string; leaseId: string }
+  /** a sheet of a stay neither saved nor closed; `billed` = its bill is stored, the money is not */
+  | { kind: 'sheet'; sheet: SheetNote['kind']; billed: boolean; roomId: string; roomName: string; tenantName: string; leaseId: string }
+  /** a correction of a stay cut off while it was saved: some of it may be stored */
+  | { kind: 'correction'; wanted: CorrectionNote['wanted']; roomId: string; roomName: string; tenantName: string; leaseId: string }
+  /** a new daftar tunggu entry typed and left */
+  | { kind: 'newEntry'; roomId: ''; roomName: ''; tenantName: string }
   /** a check-in from Daftar tunggu typed and left: it comes back with the entry */
   | { kind: 'waitlist'; roomId: string; roomName: string; tenantName: string; entryId: string }
   /** a form typed and left: it comes back with the room */
   | { kind: 'draft'; roomId: string; roomName: string }
+  /** an expense typed and left: money paid out that is recorded nowhere */
+  | { kind: 'expense'; roomId: ''; roomName: ''; amount: number; description: string }
 
 export interface NoticeInput {
   rooms: readonly Room[]
@@ -66,10 +131,17 @@ export interface NoticeInput {
   waitlistDrafts?: readonly { id: string; values: { roomId?: string } }[]
   entries?: readonly WaitlistEntry[]
   tenants?: readonly Tenant[]
+  sheets?: readonly { id: string; values: SheetNote }[]
+  corrections?: readonly { id: string; values: CorrectionNote }[]
+  newEntry?: { name: string } | null
+  expense?: { amount: number; description: string } | null
 }
 
-/** The notices, most urgent first, and the rooms whose cut-off save turned out to be complete (their note goes). */
-export function checkInNotices(input: NoticeInput): { notices: CheckInNotice[]; complete: string[] } {
+/**
+ * The notices, most urgent first, the rooms whose cut-off save turned out to be complete, and the stays whose sheet note
+ * or correction note has no use any more (those notes go).
+ */
+export function checkInNotices(input: NoticeInput): { notices: CheckInNotice[]; complete: string[]; sheetsDone: string[]; correctionsDone: string[] } {
   const unpaid: CheckInNotice[] = []
   const interrupted: CheckInNotice[] = []
   const complete: string[] = []
@@ -104,10 +176,45 @@ export function checkInNotices(input: NoticeInput): { notices: CheckInNotice[]; 
     const lease = input.leases.find((l) => l.id === id && l.status !== 'cancelled')
     const room = lease ? roomById.get(lease.room_id) : undefined
     if (!lease || !room || paymentDraftStale(values, input.payments, id)) return []
+    // nothing owed: the stay offers no "Terima pembayaran", so there is nothing to continue
+    if (!input.invoices.some((i) => i.lease_id === id && outstandingFor(i, input.payments as Payment[]) > 0)) return []
     return [{ kind: 'payment' as const, roomId: room.id, roomName: room.name, tenantName: input.tenants?.find((t) => t.id === lease.tenant_id)?.full_name ?? '', leaseId: id }]
   })
   const fromList: CheckInNotice[] = waiting.flatMap(({ entry, room }) =>
     !noted.has(room.id) && !input.taken(room) ? [{ kind: 'waitlist' as const, roomId: room.id, roomName: room.name, tenantName: entry.name, entryId: entry.id }] : [],
   )
-  return { notices: [...unpaid, ...interrupted, ...payments, ...fromList, ...drafts], complete }
+  const half: CheckInNotice[] = []
+  const unsaved: CheckInNotice[] = []
+  const sheetsDone: string[] = []
+  for (const { id: leaseId, values } of input.sheets ?? []) {
+    // a charge and a correction are also made on a stay that is over; the rest only while it runs, and a check-out or a
+    // deposit asked of an ended stay has arrived or is not asked any more
+    const afterwards = values.kind === 'biaya' || values.kind === 'koreksi'
+    const lease = input.leases.find((l) => l.id === leaseId && (l.status === 'active' || (afterwards && l.status === 'ended')))
+    const room = lease ? roomById.get(lease.room_id) : undefined
+    // money recorded since says a money sheet was saved. Not a check-out: its deductions are stored before the stay ends
+    const moneyCame = values.kind !== 'checkout' && values.kind !== 'koreksi' && input.payments.some((p) => p.lease_id === leaseId && !values.payments.includes(p.id))
+    // a correction being saved has its own, more exact note
+    const savingCorrection = values.kind === 'koreksi' && (input.corrections ?? []).some((c) => c.id === leaseId)
+    if (!lease || !room || moneyCame || savingCorrection) {
+      sheetsDone.push(leaseId)
+      continue
+    }
+    const billed =
+      (values.kind === 'perpanjang' || values.kind === 'biaya') &&
+      input.invoices.some((i) => i.lease_id === leaseId && !values.bills.includes(i.id) && outstandingFor(i, input.payments as Payment[]) > 0)
+    const tenantName = input.tenants?.find((t) => t.id === lease.tenant_id)?.full_name ?? ''
+    ;(billed ? half : unsaved).push({ kind: 'sheet', sheet: values.kind, billed, roomId: room.id, roomName: room.name, tenantName, leaseId })
+  }
+  const corrected: CheckInNotice[] = []
+  const correctionsDone: string[] = []
+  for (const { id: leaseId, values } of input.corrections ?? []) {
+    const lease = input.leases.find((l) => l.id === leaseId && l.status !== 'cancelled')
+    const room = lease ? roomById.get(lease.room_id) : undefined
+    if (!lease || !room || lineCount(lease.notes, values.line) > values.before) correctionsDone.push(leaseId)
+    else corrected.push({ kind: 'correction', wanted: values.wanted, roomId: room.id, roomName: room.name, tenantName: input.tenants?.find((t) => t.id === lease.tenant_id)?.full_name ?? '', leaseId })
+  }
+  const newEntry: CheckInNotice[] = input.newEntry ? [{ kind: 'newEntry', roomId: '', roomName: '', tenantName: input.newEntry.name }] : []
+  const expense: CheckInNotice[] = input.expense ? [{ kind: 'expense', roomId: '', roomName: '', amount: input.expense.amount, description: input.expense.description.trim() }] : []
+  return { notices: [...unpaid, ...interrupted, ...half, ...corrected, ...payments, ...unsaved, ...expense, ...fromList, ...drafts, ...newEntry], complete, sheetsDone, correctionsDone }
 }

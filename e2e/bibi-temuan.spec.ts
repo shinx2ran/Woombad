@@ -46,7 +46,7 @@ test('a double tap on "Tetap mengisi", and a tab tapped by mistake, keep the wai
   await expect(page).toHaveURL(/\/daftar-tunggu$/)
   await expect(form.getByLabel('Nama')).toHaveValue('Tamu Contoh')
 
-  const tab = page.locator('.app-tabbar').getByRole('link', { name: /Sewa/ })
+  const tab = page.locator('.app-tabbar').getByRole('link', { name: 'Catat', exact: true })
   await page.waitForTimeout(600)
   await tab.click()
   await expect(page.getByRole('heading', { name: 'Buang isian?' })).toBeVisible()
@@ -59,7 +59,7 @@ test('a double tap on "Tetap mengisi", and a tab tapped by mistake, keep the wai
   await tab.click()
   await page.waitForTimeout(600)
   await page.getByRole('button', { name: 'Buang isian', exact: true }).click()
-  await page.waitForURL(/\/sewa$/)
+  await page.waitForURL(/\/catat$/)
 })
 
 test('a double tap on "Simpan" of a waitlist check-in stays on "Tersimpan"', async ({ page }) => {
@@ -110,16 +110,21 @@ test('check-out with a deduction: the refund follows, and a missing reason is sa
   await expect(why).toBeInViewport()
 })
 
-test('"Lihat rincian" at the default text size: amounts at 22px or more, one card per line', async ({ page }) => {
+test('the short view at the default text size: amounts at 22px or more, one under the other, and nothing leads to the detailed page', async ({ page }) => {
   await startAsBibi(page)
-  await page.goto('/sewa')
-  await page.getByTestId('lease-row').first().getByRole('link').click()
-  await page.getByTestId('lease-simple').getByRole('button', { name: 'Lihat rincian' }).click()
-  const values = page.getByTestId('stat-value')
-  await expect(values.first()).toBeVisible()
-  const measured = await values.evaluateAll((nodes) => nodes.map((n) => ({ size: parseFloat(getComputedStyle(n).fontSize), x: Math.round(n.getBoundingClientRect().x) })))
-  for (const v of measured) expect(v.size).toBeGreaterThanOrEqual(22)
-  expect(new Set(measured.map((v) => v.x)).size).toBe(1)
+  await page.getByTestId('simple-home').getByRole('button', { name: 'Pembayaran & biaya' }).click()
+  await page.getByTestId('simple-list-bayar').getByRole('listitem').first().getByRole('button').click()
+  const view = page.getByTestId('lease-simple')
+  await expect(view.getByRole('button', { name: 'Tambah biaya' })).toBeVisible()
+  await expect(page.getByText('Lihat rincian')).toHaveCount(0)
+  await expect(page.getByTestId('stat-value')).toHaveCount(0)
+  await expect(view.getByRole('link')).toHaveCount(0)
+  const amounts = await view.locator('dd').evaluateAll((nodes) =>
+    nodes.filter((n) => /^Rp/.test(n.textContent ?? '')).map((n) => ({ size: parseFloat(getComputedStyle(n).fontSize), x: Math.round(n.getBoundingClientRect().x) })),
+  )
+  expect(amounts.length).toBeGreaterThan(0)
+  for (const v of amounts) expect(v.size).toBeGreaterThanOrEqual(22)
+  expect(new Set(amounts.map((v) => v.x)).size).toBe(1)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 
@@ -133,34 +138,21 @@ test('the day shortcuts stand clear of the date field above them', async ({ page
   expect(shortcut.y - (field.y + field.height)).toBeGreaterThanOrEqual(11.5)
 })
 
-test('"Pindah kamar" keeps the agreed price and says the move in one sentence; no "Tambah add-on"', async ({ page }) => {
+// SPEC 7.38: moving a tenant is the owner's for now; the sheet she once had comes back with its own bug hunt
+test('"Pindah kamar" is closed: no button, no menu, and its old address shows only the short view', async ({ page }) => {
   await startAsBibi(page)
-  // a monthly stay at an agreed price below the room's rate
-  const id = await page.evaluate(() => {
+  const lease = await page.evaluate(() => {
     const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
-    const lease = db.leases.find((l: { status: string; period_type: string }) => l.status === 'active' && l.period_type === 'monthly')
-    lease.price_per_period = 900_000
-    localStorage.setItem('woombad.local.db.v1', JSON.stringify(db))
-    return lease.id as string
+    return db.leases.find((l: { status: string; period_type: string }) => l.status === 'active' && l.period_type === 'monthly') as { id: string; room_id: string }
   })
-  await page.goto(`/sewa/${id}`)
-  await page.getByRole('button', { name: 'Lihat rincian' }).click()
-  await expect(page.getByText('Add-on', { exact: false }).first()).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Tambah', exact: true })).toHaveCount(0)
-  await page.getByRole('button', { name: /Lainnya|Aksi sewa/ }).first().click()
-  await expect(page.getByText('sambil ganti harian')).toHaveCount(0)
-  await page.getByText('Pindah kamar', { exact: true }).click()
-  const sheet = page.getByRole('dialog')
-  const rooms = sheet.getByLabel(/Kamar tujuan/)
-  const free = await rooms.locator('option:not([disabled])').evaluateAll((options) => options.map((o) => (o as HTMLOptionElement).value).filter(Boolean))
-  await rooms.selectOption(free[0]!)
-  await expect(sheet.getByLabel(/Harga baru/)).toHaveCount(0)
-  await sheet.getByRole('button', { name: 'Pindahkan penyewa' }).click()
-  await expect(sheet.getByTestId('confirm-sentence')).toContainText('Harga sewa tetap Rp 900.000')
-  const save = sheet.getByRole('button', { name: 'Simpan', exact: true })
-  await expect(save).not.toHaveAttribute('aria-disabled', 'true')
-  await save.click()
-  await expect(page.getByText(/sudah tersimpan\. Harga sewa tetap Rp\s900\.000/)).toBeVisible()
-  const after = await page.evaluate((lease) => JSON.parse(localStorage.getItem('woombad.local.db.v1')!).leases.find((l: { id: string }) => l.id === lease), id)
-  expect(after).toMatchObject({ price_per_period: 900_000, room_id: free[0] })
+  for (const address of [`/sewa/${lease.id}`, `/sewa/${lease.id}?action=pindah`]) {
+    await page.goto(address)
+    await expect(page.getByTestId('lease-simple').getByRole('button', { name: 'Tambah biaya' })).toBeVisible()
+    await expect(page).toHaveURL(new RegExp(`/sewa/${lease.id}$`))
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await expect(page.getByText(/Pindah/)).toHaveCount(0)
+    await expect(page.getByRole('button', { name: /Lainnya|Aksi sewa/ })).toHaveCount(0)
+  }
+  const after = await page.evaluate((id) => JSON.parse(localStorage.getItem('woombad.local.db.v1')!).leases.find((l: { id: string }) => l.id === id), lease.id)
+  expect(after.room_id).toBe(lease.room_id)
 })

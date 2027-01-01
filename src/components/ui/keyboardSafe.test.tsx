@@ -116,7 +116,7 @@ describe('fitToVisibleArea', () => {
   it('pins the overlay to the visible part of the page and lets go when stopped', () => {
     const vv = new FakeViewport()
     const overlay = document.createElement('div')
-    const stop = fitToVisibleArea(overlay, vv as unknown as VisualViewport)
+    const { stop } = fitToVisibleArea(overlay, vv as unknown as VisualViewport)
     expect(overlay.style.top).toBe('0px')
     expect(overlay.style.height).toBe('800px')
     expect(overlay.style.bottom).toBe('auto')
@@ -143,7 +143,7 @@ describe('fitToVisibleArea', () => {
   it('is compact only while the visible area is short', () => {
     const vv = new FakeViewport()
     const overlay = document.createElement('div')
-    const stop = fitToVisibleArea(overlay, vv as unknown as VisualViewport)
+    const { stop } = fitToVisibleArea(overlay, vv as unknown as VisualViewport)
     expect(overlay.hasAttribute('data-compact')).toBe(false)
     vv.resize(COMPACT_HEIGHT - 1)
     expect(overlay.hasAttribute('data-compact')).toBe(true)
@@ -154,7 +154,7 @@ describe('fitToVisibleArea', () => {
 
   it('is a no-op without visualViewport', () => {
     const overlay = document.createElement('div')
-    fitToVisibleArea(overlay, null)()
+    fitToVisibleArea(overlay, null).stop()
     expect(overlay.getAttribute('style')).toBeNull()
   })
 
@@ -166,7 +166,7 @@ describe('fitToVisibleArea', () => {
     let scrollerBottom = 700
     scroller.getBoundingClientRect = () => rect(50, scrollerBottom)
     input.getBoundingClientRect = () => rect(600 - scroller.scrollTop, 640 - scroller.scrollTop)
-    const stop = fitToVisibleArea(document.getElementById('o')!, vv as unknown as VisualViewport)
+    const { stop } = fitToVisibleArea(document.getElementById('o')!, vv as unknown as VisualViewport)
     input.focus()
     scrollerBottom = 350 // keyboard opens; the sheet shrinks with the overlay
     vv.resize(400)

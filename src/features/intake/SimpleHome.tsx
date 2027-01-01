@@ -1,11 +1,13 @@
 /**
- * The first screen of a "Hanya input" member (SPEC 7.38): at most five large buttons, and the two lists behind
- * "Check-out" and "Ubah check-in". One screen, one task; "Kembali" top-left.
+ * The first screen of a "Hanya input" member (SPEC 7.38): at most six large buttons, and the three lists
+ * behind "Check-out", "Ubah check-in" and "Pembayaran & biaya". One screen, one task; "Kembali" top-left.
  */
-import { useEffect, useState } from 'react'
-import { ArrowLeft, Clock, DoorClosed, DoorOpen, Pencil, Wallet } from 'lucide-react'
+import { useEffect, useState, type ReactNode } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { ArrowLeft, Banknote, Clock, DoorClosed, DoorOpen, Pencil, Wallet } from 'lucide-react'
 import { Input } from '../../components/ui'
-import { formatCheckout, formatRupiah, formatStay } from '../../lib/format'
+import { isLeaseReservedOn } from '../../domain/occupancy'
+import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import type { Invoice, Lease, Room, Tenant } from '../../types/db'
 import { correctionBase } from '../leases/correctionModel'
 import { filterStays, type StayListKind, type StayRow } from './simpleStays'
@@ -40,6 +42,36 @@ function LoadNote({ failed, onRetry }: { failed: boolean; onRetry: () => void })
   )
 }
 
+/**
+ * SPEC 7.38: the kos picker keeps its choice, also after a restart. A screen that shows one kos only says which, with the
+ * way to all of them: "no empty room" must not turn a guest away.
+ */
+export function OneKos({ text, onShowAll }: { text: string; onShowAll: () => void }) {
+  return (
+    <div className="space-y-3 rounded-xl border-2 border-amber-700 bg-amber-50 p-4 text-lg font-semibold text-slate-900" data-testid="one-kos">
+      <p>{text}</p>
+      <button type="button" onClick={onShowAll} className="min-h-14 w-full rounded-lg bg-brand-800 px-4 text-xl font-semibold text-white">
+        Lihat semua kos
+      </button>
+    </div>
+  )
+}
+
+/** a screen under the first one whose data cannot be read: the same words, never the raw error (SPEC 7.38) */
+export function LoadFailed({ onBack }: { onBack?: () => void }) {
+  const queryClient = useQueryClient()
+  return (
+    <div className="space-y-4">
+      {onBack && (
+        <button type="button" onClick={onBack} className="flex min-h-14 items-center gap-2 rounded-lg border-2 border-slate-500 bg-white px-4 text-lg font-semibold text-slate-900">
+          <ArrowLeft className="h-6 w-6" aria-hidden /> Kembali
+        </button>
+      )}
+      <LoadNote failed onRetry={() => void queryClient.refetchQueries({ type: 'active' })} />
+    </div>
+  )
+}
+
 export function SimpleHome({
   ready,
   failed = false,
@@ -49,6 +81,7 @@ export function SimpleHome({
   onCheckIn,
   onCheckOut,
   onCorrect,
+  onMoney,
   onWaitlist,
   onExpense,
 }: {
@@ -63,6 +96,8 @@ export function SimpleHome({
   onCheckIn: () => void
   onCheckOut: () => void
   onCorrect: () => void
+  /** a payment, an extension or an extra charge of somebody who lives here */
+  onMoney: () => void
   onWaitlist: () => void
   onExpense: () => void
 }) {
@@ -80,6 +115,9 @@ export function SimpleHome({
           <Pencil className="h-7 w-7 shrink-0" aria-hidden /> Ubah check-in
         </button>
       )}
+      <button type="button" className={SECOND} disabled={!ready} onClick={onMoney}>
+        <Banknote className="h-7 w-7 shrink-0" aria-hidden /> Pembayaran &amp; biaya
+      </button>
       <button type="button" className={SECOND} onClick={onWaitlist}>
         <Clock className="h-7 w-7 shrink-0" aria-hidden />
         <span>Daftar tunggu</span>
@@ -96,9 +134,10 @@ export function SimpleHome({
   )
 }
 
-const TITLE: Record<StayListKind, string> = { keluar: 'Siapa yang check-out?', ubah: 'Check-in mana yang diubah?' }
+const TITLE: Record<StayListKind, string> = { keluar: 'Siapa yang check-out?', ubah: 'Check-in mana yang diubah?', bayar: 'Pembayaran & biaya kamar mana?' }
 const EMPTY: Record<StayListKind, string> = {
   keluar: 'Tidak ada kamar yang sedang terisi.',
+  bayar: 'Tidak ada sewa yang sedang berjalan, dan tidak ada yang belum lunas.',
   ubah: 'Tidak ada check-in yang bisa diubah: tidak ada sewa berjalan, dan tidak ada yang selesai dalam 14 hari terakhir.',
 }
 /** a search box only when the list no longer fits a glance */
@@ -110,16 +149,21 @@ export function SimpleStayList({
   invoices,
   onBack,
   onPick,
+  note,
 }: {
   kind: StayListKind
   rows: StayRow<Lease, Room, Tenant>[]
   invoices: Invoice[]
   onBack: () => void
   onPick: (leaseId: string) => void
+  /** said under the title: the list shows one kos only */
+  note?: ReactNode
 }) {
   const [search, setSearch] = useState('')
   // SPEC 7.38: the cards stand where the first screen's buttons were: the second tap of a double tap opens nothing
   const settled = useSettled(kind)
+  // SPEC 7.38: the stay's page is fetched on first use: on a weak signal the list stays for seconds, so it says so
+  const [opening, setOpening] = useState<string | null>(null)
   const shown = filterStays(rows, search)
   const totalOf = (lease: Lease) => correctionBase(lease, invoices, []).invoice?.total_amount ?? null
   return (
@@ -128,25 +172,43 @@ export function SimpleStayList({
         <ArrowLeft className="h-6 w-6" aria-hidden /> Kembali
       </button>
       <h1 className="text-2xl font-bold text-slate-900">{TITLE[kind]}</h1>
+      {note}
+      {opening !== null && (
+        <p role="status" className="sticky top-2 z-10 rounded-lg bg-brand-800 p-4 text-xl font-semibold text-white">
+          Membuka kamar {opening}…
+        </p>
+      )}
       {rows.length > SEARCH_ABOVE && <Input label="Cari kamar atau nama" type="search" value={search} onChange={(e) => setSearch(e.target.value)} autoComplete="off" />}
       {rows.length === 0 ? (
         <p className="rounded-lg bg-white p-4 text-lg text-slate-900">{EMPTY[kind]}</p>
       ) : shown.length === 0 ? (
         <p className="rounded-lg bg-white p-4 text-lg text-slate-900">Tidak ada yang cocok. Periksa ejaannya.</p>
       ) : (
-        <ul className="space-y-3" inert={!settled}>
-          {shown.map(({ lease, room, tenant, lastNight }) => {
+        <ul className="space-y-3" inert={!settled || opening !== null}>
+          {shown.map(({ lease, room, tenant, lastNight, owed = 0 }) => {
             const total = kind === 'ubah' ? totalOf(lease) : null
             return (
               <li key={lease.id}>
                 <button
                   type="button"
-                  onClick={() => onPick(lease.id)}
+                  onClick={() => {
+                    setOpening(room.name)
+                    onPick(lease.id)
+                  }}
                   className="flex min-h-16 w-full flex-col items-start rounded-xl border-2 border-slate-500 bg-white px-4 py-3 text-left text-slate-900 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-400"
                 >
                   <span className="text-2xl font-bold">Kamar {room.name}</span>
                   <span className="text-lg break-words">{tenant?.full_name ?? 'Penyewa tidak ditemukan'}</span>
-                  {kind === 'keluar' ? (
+                  {/* SPEC 7.38: a booking and a stay that is over must not read like the guest who lives there now */}
+                  {kind !== 'ubah' && lease.status === 'active' && isLeaseReservedOn(lease, todayISO()) && (
+                    <span className="text-lg font-semibold text-violet-900">Dipesan, masuk {formatDate(lease.start_date)}</span>
+                  )}
+                  {kind !== 'ubah' && lease.status === 'ended' ? (
+                    <>
+                      <span className="text-lg">sudah keluar {formatCheckout(lastNight)}</span>
+                      <span className="text-lg font-semibold text-red-800">Belum dibayar {formatRupiah(owed)}</span>
+                    </>
+                  ) : kind !== 'ubah' ? (
                     <span className="text-lg">keluar {formatCheckout(lastNight)}</span>
                   ) : (
                     <>

@@ -43,10 +43,12 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/pengaturan', label: 'Pengaturan', shortLabel: 'Atur', icon: Settings },
 ]
 
-/** The whole navigation of a "Hanya input" member (the routes are guarded too: InputOnlyGuard). */
+/**
+ * The whole navigation of a "Hanya input" member (the routes are guarded too: InputOnlyGuard). No Sewa: a stay is opened
+ * from a button of the first screen (SPEC 7.38).
+ */
 const INPUT_ONLY_NAV_ITEMS: NavItem[] = [
   CATAT_ITEM,
-  ...NAV_ITEMS.filter((i) => i.to === '/sewa'),
   { to: WAITLIST_PATH, label: 'Daftar tunggu', icon: Clock },
   ...NAV_ITEMS.filter((i) => i.to === '/pengaturan'),
 ]
@@ -70,8 +72,8 @@ export function AppShell() {
     appUpdater.applyIfIdle()
   }, [pathname])
   const items = inputOnly ? INPUT_ONLY_NAV_ITEMS : NAV_ITEMS.filter((i) => !i.adminOnly || role !== 'staff')
-  // "Hanya input" has room for Catat and Daftar tunggu in the tabs
-  const mobileItems = items.filter((i) => MOBILE_NAV.includes(i.to) || (inputOnly && (i.to === INPUT_ONLY_HOME || i.to === WAITLIST_PATH)))
+  // "Hanya input": Catat and Daftar tunggu (Pengaturan is the gear in the top bar)
+  const mobileItems = items.filter((i) => (inputOnly ? i.to === INPUT_ONLY_HOME || i.to === WAITLIST_PATH : MOBILE_NAV.includes(i.to)))
 
   // Both log-out buttons only ask first: a tap next to the Pengaturan gear must not end the session by accident.
   const unsent = useUnsentCount(!isLocalMode)
@@ -159,7 +161,13 @@ export function AppShell() {
             {/* min-w-0: a long kos name is cut short instead of pushing the logout button off the screen */}
             <div className="app-header-actions flex min-w-0 flex-1 items-center justify-end gap-2">
               <PropertySwitcher />
-              {unsent > 0 && (
+              {/* SPEC 7.38: it appears exactly when something was not sent: in words, on a button a thumb hits */}
+              {unsent > 0 && inputOnly && (
+                <NavLink to={OUTBOX_PATH} className="flex min-h-14 items-center whitespace-nowrap rounded-lg border-2 border-amber-800 bg-amber-50 px-3 text-base font-semibold text-slate-900 md:hidden">
+                  Belum terkirim ({unsent})
+                </NavLink>
+              )}
+              {unsent > 0 && !inputOnly && (
                 <NavLink
                   to={OUTBOX_PATH}
                   aria-label={`Belum terkirim (${unsent})`}

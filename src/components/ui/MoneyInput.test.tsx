@@ -58,4 +58,73 @@ describe('MoneyInput', () => {
     type('9.999.999.999')
     expect(shown()).toEqual(['9.999.999.999', '9999999999'])
   })
+
+  /** what a phone keyboard does: the caret placed, then one key */
+  const key = (what: string) => {
+    const input = screen.getByLabelText('Jumlah') as HTMLInputElement
+    const [from, to] = [input.selectionStart!, input.selectionEnd!]
+    const start = what === 'Backspace' && from === to ? from - 1 : from
+    const typed = what === 'Backspace' ? '' : what
+    const raw = input.value.slice(0, start) + typed + input.value.slice(to)
+    const caret = start + typed.length
+    // the browser changes the value and moves the caret before React hears of it
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, raw)
+    input.setSelectionRange(caret, caret)
+    fireEvent.input(input)
+  }
+  const at = (position: number) => {
+    const input = screen.getByLabelText('Jumlah') as HTMLInputElement
+    input.focus()
+    input.setSelectionRange(position, position)
+  }
+  const caret = () => (screen.getByLabelText('Jumlah') as HTMLInputElement).selectionStart
+
+  it('one digit corrected in the middle stays the middle: the first of 1.040.000 becomes 2', () => {
+    render(<Field start={1_040_000} />)
+    at(1)
+    key('Backspace')
+    // the zero left in front is still there while she types, or the next digit would make 240.000
+    expect(shown()).toEqual(['040.000', '40000'])
+    expect(caret()).toBe(0)
+    key('2')
+    expect(shown()).toEqual(['2.040.000', '2040000'])
+    expect(caret()).toBe(1)
+  })
+
+  it('digits typed and deleted in the middle keep the caret beside them', () => {
+    render(<Field start={150_000} />)
+    at(1)
+    key('2')
+    expect(shown()).toEqual(['1.250.000', '1250000'])
+    expect(caret()).toBe(3)
+    key('Backspace')
+    expect(shown()).toEqual(['150.000', '150000'])
+    expect(caret()).toBe(1)
+  })
+
+  it('Backspace over a separator dot moves past it, so the next one takes the digit', () => {
+    render(<Field start={1_500_000} />)
+    at(2)
+    key('Backspace')
+    expect(shown()).toEqual(['1.500.000', '1500000'])
+    expect(caret()).toBe(1)
+  })
+
+  it('typed at the end: leading zeros go, and the caret stays at the end', () => {
+    render(<Field />)
+    at(0)
+    key('0')
+    key('5')
+    key('0')
+    expect(shown()).toEqual(['50', '50'])
+    expect(caret()).toBe(2)
+  })
+
+  it('leaving the field writes the amount without the zero in front', () => {
+    render(<Field start={1_040_000} />)
+    at(1)
+    key('Backspace')
+    fireEvent.blur(screen.getByLabelText('Jumlah'))
+    expect(shown()).toEqual(['40.000', '40000'])
+  })
 })

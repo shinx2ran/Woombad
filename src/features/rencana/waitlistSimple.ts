@@ -5,9 +5,10 @@
  */
 import { LONG_STAY_MAX } from '../../domain/stayCheck'
 import { daysBetween } from '../../domain/period'
-import { formatDate, normalizePhone, toDateISO } from '../../lib/format'
+import { formatDate, formatRupiah, normalizePhone, toDateISO } from '../../lib/format'
 import { GENDERS, ID_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL, type Gender, type IdType, type PeriodType, type WaitlistEntry } from '../../types/db'
-import type { QuickCheckInWaitlist } from '../quick/QuickCheckInModal'
+import type { QuickCheckInSaved, QuickCheckInWaitlist } from '../quick/QuickCheckInModal'
+import { nameWords } from '../quick/quickCheckIn'
 import { SCAN_PREFILL_ORDER, type ScanPrefill } from '../scanner/types'
 import { plannedStay } from './availability'
 import { compactNik, waitlistStart, type WaitlistForm } from './waitlist'
@@ -17,6 +18,16 @@ export const STEPPER_MAX: Readonly<Record<PeriodType, number>> = { daily: 60, we
 /** a wanted day further ahead than this is questioned */
 export const WANTED_AHEAD_DAYS = 180
 export const ALREADY_WAITING_MESSAGE = 'Orang ini sudah ada di daftar tunggu.'
+
+/** On "Tersimpan" after a check-in from the list (SPEC 7.38): what was received, as the normal check-in says it. */
+export function checkInMoneyLine({ total, paidAmount, deposit, problem }: Pick<QuickCheckInSaved, 'total' | 'paidAmount' | 'deposit' | 'problem'>): string {
+  // `paidAmount` is what was meant to be recorded: after a failed step it may not be there
+  if (problem) return 'Uangnya belum tentu tercatat: periksa sewanya.'
+  const rent = Math.max(0, paidAmount)
+  const received = rent + (deposit?.paidNow ? deposit.amount : 0)
+  const head = `Total ${formatRupiah(total ?? 0)}${received > 0 ? `, diterima ${formatRupiah(received)}` : ''}.`
+  return rent > 0 ? head : `${head} Uang sewa belum diterima.`
+}
 
 /** 'Sabtu, 10 Jan'; with the year when it is not this one. */
 export function dayText(iso: string, today: string): string {
@@ -70,6 +81,17 @@ export function findWaitingDuplicate(entries: readonly WaitlistEntry[], form: Pi
   )
 }
 
+const personName = (name: string) => nameWords(name).join(' ')
+
+/**
+ * The waiting entry a check-in that did not start from the list may be for (SPEC 7.38): the same phone number or NIK,
+ * else the very same name. Only ever asked: names coincide.
+ */
+export function findWaitingPerson(entries: readonly WaitlistEntry[], guest: { name: string; phone: string; nik: string }): WaitlistEntry | null {
+  const name = personName(guest.name)
+  return findWaitingDuplicate(entries, guest) ?? (name.length >= 3 ? (entries.find((e) => e.status === 'waiting' && personName(e.name) === name) ?? null) : null)
+}
+
 /** What the simple form asks to be checked before saving; nothing here refuses. */
 export function waitlistWarnings(form: WaitlistForm, entries: readonly WaitlistEntry[], today: string, selfId?: string | null): string[] {
   const warnings: string[] = []
@@ -108,6 +130,7 @@ export function checkInFromEntry(entry: WaitlistEntry, today: string): QuickChec
     phone: entry.phone ? localPhone(entry.phone).replace(/ /g, '') : '',
     nik: entry.nik ?? '',
     prefill: toScanPrefill(entry.tenant_prefill),
+    source: JSON.stringify([entry.name, entry.phone, entry.nik, entry.tenant_prefill, entry.wanted_from, entry.period_type, entry.quantity]),
     kind: entry.period_type,
     startDate: waitlistStart(entry, today),
     quantity: entry.quantity,

@@ -1,6 +1,6 @@
 import { type ReactNode } from 'react'
 import { AlertTriangle, X } from 'lucide-react'
-import { Button, Card, Select } from '../../components/ui'
+import { Button, Card, Select, useSimpleUi } from '../../components/ui'
 import type { IntakeCheckIn, IntakeCheckOut, IntakeExpense, IntakeMethod } from '../../domain/intake'
 import { formatDate, formatRupiah } from '../../lib/format'
 import { PERIOD_UNIT_LABEL, type Lease, type Room } from '../../types/db'
@@ -88,6 +88,7 @@ export function CheckInCard({
   onContinue: () => void
   onDismiss: () => void
 }) {
+  const { simple } = useSimpleUi()
   const unit = entry.period_type ? PERIOD_UNIT_LABEL[entry.period_type] : null
   const duration = unit ? (entry.quantity !== null ? `${entry.quantity} ${unit}` : `per ${unit}, jumlah tidak disebut`) : NOT_SAID
   const reason = !pick.room ? 'Pilih kamar dulu.' : blocked
@@ -110,7 +111,7 @@ export function CheckInCard({
       <RoomSelect pick={pick} written={entry.room} />
       {occupiedText && pick.room && <Warning>Kamar {pick.room.name}: {occupiedText}.</Warning>}
       {entry.extras.map((x, i) => (
-        <Warning key={i}>{extraReminder(x)}</Warning>
+        <Warning key={i}>{extraReminder(x, simple)}</Warning>
       ))}
       {photo &&
         (photo.mine ? (
@@ -141,7 +142,8 @@ export function CheckOutCard({
   /** the active lease of the chosen room, or null */
   lease: Lease | null
   tenantName: string | undefined
-  onOpenLease: (leaseId: string) => void
+  /** `date`: the check-out day the message named, for the sheet to start on */
+  onOpenLease: (leaseId: string, date: string | null) => void
   onDismiss: () => void
 }) {
   return (
@@ -168,7 +170,7 @@ export function CheckOutCard({
               Nama di pesan ({entry.tenant_name}) berbeda dengan penyewa di kamar itu ({tenantName}).
             </Warning>
           )}
-          <Button onClick={() => onOpenLease(lease.id)}>Buka sewa untuk check-out</Button>
+          <Button onClick={() => onOpenLease(lease.id, entry.date)}>Buka sewa untuk check-out</Button>
         </>
       ) : (
         <p className="text-sm text-slate-700">Tidak ada sewa aktif di kamar itu.</p>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { filterStays, stayRows } from './simpleStays'
+import { filterStays, stayRows, type StayListKind } from './simpleStays'
 
-// SPEC 7.38, the two lists of the "Hanya input" first screen. Today is 28 Nov 2026.
+// SPEC 7.38, the three lists of the "Hanya input" first screen. Today is 28 Nov 2026.
 const rooms = [
   { id: 'R1', name: 'A1' },
   { id: 'R2', name: 'A2' },
@@ -28,7 +28,7 @@ const leases = [
   lease('cancelled', { status: 'cancelled' }),
   lease('other-kos', { room_id: 'RX' }),
 ]
-const ids = (kind: 'keluar' | 'ubah') => stayRows(kind, leases, rooms, tenants, '2026-11-28').map((r) => r.lease.id)
+const ids = (kind: StayListKind) => stayRows(kind, leases, rooms, tenants, '2026-11-28').map((r) => r.lease.id)
 
 describe('stayRows', () => {
   it('"Check-out": the rooms lived in today, in room order', () => {
@@ -37,6 +37,28 @@ describe('stayRows', () => {
 
   it('"Ubah check-in": active ones and those checked out within 14 days, newest check-in first', () => {
     expect(ids('ubah')).toEqual(['booked', 'now-a2', 'now-a1', 'left-14'])
+  })
+
+  it('"Pembayaran & biaya": every stay that runs, a booking too, in room order; nobody who left', () => {
+    expect(ids('bayar')).toEqual(['now-a1', 'booked', 'now-a2'])
+  })
+
+  // SPEC 7.38: cash paid on the way out, after the check-out was saved, must still have a way in
+  it('"Pembayaran & biaya": a stay that ended and still owes, after the running ones, however long ago; nothing of a paid or cancelled one', () => {
+    const owed = new Map([
+      ['left-15', 150_000],
+      ['cancelled', 150_000],
+    ])
+    const rows = stayRows('bayar', leases, rooms, tenants, '2026-11-28', owed)
+    expect(rows.map((r) => [r.lease.id, r.owed])).toEqual([
+      ['now-a1', 0],
+      ['booked', 0],
+      ['now-a2', 0],
+      ['left-15', 150_000],
+    ])
+    expect(rows.at(-1)?.lastNight).toBe('2026-11-12')
+    // the other two lists do not change with what is owed
+    expect(stayRows('keluar', leases, rooms, tenants, '2026-11-28', owed).map((r) => r.lease.id)).toEqual(['now-a1', 'now-a2'])
   })
 
   it('shows the last night of a finished stay', () => {

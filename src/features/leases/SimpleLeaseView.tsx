@@ -1,11 +1,13 @@
 /**
- * A stay as a "Hanya input" member sees it first (SPEC 7.38): who, which days, what is still owed, and at most four
- * large buttons. Everything else of the lease page stays one tap away under "Lihat rincian".
+ * A stay as a "Hanya input" member sees it (SPEC 7.38): who, which days, what is still owed, and the large buttons for
+ * what they do with it (simpleActions.ts). It is all they see of a stay: the detailed lease page is closed to them.
  */
 import { useNavigate, useLocation } from 'react-router'
 import { ArrowLeft } from 'lucide-react'
 import { INPUT_ONLY_HOME } from '../../app/inputOnly'
+import { isFirstPage } from '../../app/pageTransitions'
 import { Button, LeaseStatusBadge } from '../../components/ui'
+import { useSettled } from '../../components/ui/useSettled'
 import { isLeaseReservedOn } from '../../domain/occupancy'
 import { formatDate, formatRupiah, todayISO } from '../../lib/format'
 import type { Lease, LeaseAddon } from '../../types/db'
@@ -20,9 +22,11 @@ export function SimpleLeaseView({
   addons,
   onPay,
   onPayNext,
+  deposit,
+  onCharge,
   onCheckout,
   onCorrect,
-  onDetails,
+  onEditPayments,
 }: {
   lease: Lease
   roomName: string
@@ -33,24 +37,27 @@ export function SimpleLeaseView({
   /** null = no button */
   onPay: (() => void) | null
   onPayNext: (() => void) | null
+  /** uang jaminan agreed and not yet received, and the button that takes it */
+  deposit?: { due: number; onReceive: () => void } | null
+  onCharge: (() => void) | null
   onCheckout: (() => void) | null
   onCorrect: (() => void) | null
-  onDetails: () => void
+  onEditPayments: (() => void) | null
 }) {
   const navigate = useNavigate()
   const location = useLocation()
-  // no page of the app behind this one: opened directly, or only the entry the back button added (BackStepGuard)
-  const direct = location.key === 'default' || (location.state as { backStep?: boolean } | null)?.backStep === true
   const end = leaseEndDisplay(lease)
   // booked for later: nobody to check out, and the sheet would refuse every day up to the start
   const reserved = isLeaseReservedOn(lease, todayISO())
   const big = '!h-auto min-h-16 w-full py-2 !text-xl'
+  // SPEC 7.38: the buttons stand where a room card was tapped: the second tap of a double tap opens nothing
+  const settled = useSettled(lease.id)
   return (
     <div className="mx-auto max-w-md space-y-4" data-testid="lease-simple">
       <button
         type="button"
         // back to where they came from; a page opened directly goes to the first screen
-        onClick={() => (direct ? navigate(INPUT_ONLY_HOME) : navigate(-1))}
+        onClick={() => (isFirstPage(location) ? navigate(INPUT_ONLY_HOME) : navigate(-1))}
         className="flex min-h-14 items-center gap-2 rounded-lg border-2 border-slate-500 bg-white px-4 text-lg font-semibold text-slate-900"
       >
         <ArrowLeft className="h-6 w-6" aria-hidden /> Kembali
@@ -88,6 +95,12 @@ export function SimpleLeaseView({
             <dd className="inline font-semibold">{formatRupiah(depositHeld)}</dd>
           </div>
         )}
+        {deposit && (
+          <div className="font-semibold text-amber-900" data-testid="lease-deposit-due">
+            <dt className="inline">Uang jaminan belum diterima: </dt>
+            <dd className="inline">{formatRupiah(deposit.due)}</dd>
+          </div>
+        )}
         {addons.length > 0 && (
           <div>
             <dt className="inline">Tambahan: </dt>
@@ -95,7 +108,7 @@ export function SimpleLeaseView({
           </div>
         )}
       </dl>
-      <div className="space-y-3">
+      <div className="space-y-3" inert={!settled}>
         {onPay && (
           <Button className={big} onClick={onPay}>
             Terima pembayaran
@@ -104,6 +117,16 @@ export function SimpleLeaseView({
         {onPayNext && (
           <Button className={big} onClick={onPayNext}>
             Bayar &amp; perpanjang
+          </Button>
+        )}
+        {deposit && (
+          <Button variant="secondary" className={`${big} border-2 border-brand-800`} onClick={deposit.onReceive}>
+            Terima uang jaminan
+          </Button>
+        )}
+        {onCharge && (
+          <Button variant="secondary" className={`${big} border-2 border-brand-800`} onClick={onCharge}>
+            Tambah biaya
           </Button>
         )}
         {onCheckout && !reserved && (
@@ -116,9 +139,11 @@ export function SimpleLeaseView({
             Ubah check-in
           </Button>
         )}
-        <Button variant="outline" className={`${big} mt-6`} onClick={onDetails}>
-          Lihat rincian
-        </Button>
+        {onEditPayments && (
+          <Button variant="secondary" className={`${big} border-2 border-brand-800`} onClick={onEditPayments}>
+            Ubah pembayaran
+          </Button>
+        )}
       </div>
     </div>
   )

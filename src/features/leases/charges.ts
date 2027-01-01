@@ -105,12 +105,13 @@ export function chargePayWithLabel(payWith: ChargePayWith): string {
   return payWith === 'deposit' ? 'Potong jaminan' : PAYMENT_METHOD_LABEL[payWith]
 }
 
-/** The dialog's one-line summary of what saving does with the money; null until there is an amount. */
-export function chargeSummaryText(amount: number, payWith: ChargePayWith, depositHeld: number): string | null {
+/** The dialog's one-line summary of what saving does with the money; null until there is an amount (`simple`: SPEC 7.38). */
+export function chargeSummaryText(amount: number, payWith: ChargePayWith, depositHeld: number, simple = false): string | null {
   if (!Number.isInteger(amount) || amount <= 0) return null
   const money = formatRupiah(amount)
   if (payWith === 'deposit') return `${money} dipotong dari jaminan; jaminan dipegang menjadi ${formatRupiah(Math.max(0, depositHeld - amount))}.`
   if (payWith) return `${money} dibayar ${chargePayWithLabel(payWith)} hari ini; biaya langsung lunas.`
+  if (simple) return `${money} belum dibayar. Kalau uangnya sudah diterima nanti, tekan “Terima pembayaran”.`
   return `${money} belum dibayar: masuk Sisa tagihan, bayar nanti dari daftar tagihan.`
 }
 

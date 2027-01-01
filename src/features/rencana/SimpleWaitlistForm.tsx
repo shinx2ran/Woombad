@@ -11,6 +11,7 @@ import { PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL, type PeriodType, ty
 import { StayConfirm } from '../leases/StayConfirm'
 import { useStayConfirm } from '../leases/useStayConfirm'
 import { useFormDraft, useKeepDraft } from '../../lib/formDraft'
+import { newEntryDraftKey } from '../quick/checkinRecovery'
 import { useOrg } from '../../hooks/useOrg'
 import { KtpScanButton } from '../scanner/KtpScanButton'
 import type { KtpScanValues } from '../scanner/ktpScanValues'
@@ -55,7 +56,7 @@ export function SimpleWaitlistForm({
   const today = todayISO()
   useDirtyWhile(true)
   // SPEC 7.38: a new entry not saved yet is kept on the phone, and comes back after the app was closed
-  const draft = useFormDraft<{ form: WaitlistForm; when: When }>(entry ? null : `waitlist.${org?.id ?? ''}`)
+  const draft = useFormDraft<{ form: WaitlistForm; when: When }>(entry ? null : newEntryDraftKey(org?.id ?? ''))
   const blank = (): { form: WaitlistForm; when: When } => {
     const stored = entry ? entryToForm(entry, today) : emptyWaitlistForm(today, propertyId)
     return { form: stored, when: entry ? whenOf(stored, today) : null }

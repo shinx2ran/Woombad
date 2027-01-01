@@ -556,6 +556,18 @@ describe('saveStayBooking: a year with a bonus month and a deposit, as the owner
 
 // SPEC 7.30: the No. KTP (NIK) field of check-in cepat, optional, typed or filled by a scan
 describe('stayIdentity', () => {
+  // two relatives: same region and birth date, numbers two digits apart
+  it('another tenant’s number typed over a scanned card is not a corrected misread: nothing of the card goes with it', () => {
+    const card: ScanPrefill = { id_type: 'ktp', full_name: 'Tamu Satu', nik: '3273012505900001', address: 'Jl. Contoh A' }
+    const other = { nik: '3273012505900002' } as Tenant
+    expect(stayIdentity(card, other.nik!, [other])).toMatchObject({ otherCard: true, prefill: { id_type: 'ktp', nik: other.nik } })
+    expect(stayIdentity(card, other.nik!, [other]).prefill).toEqual({ id_type: 'ktp', nik: other.nik })
+    // a number nobody has is still the card's own, corrected
+    expect(stayIdentity(card, '3273012505900003', [other]).otherCard).toBeUndefined()
+    // and the card of a returning tenant, read right, stays theirs
+    expect(stayIdentity(card, card.nik!, [{ nik: card.nik } as Tenant]).prefill).toEqual(card)
+  })
+
   const card: ScanPrefill = { id_type: 'ktp', full_name: 'Budi Santoso', nik: '3273012505900002', birth_place: 'Bandung' }
   const passport: ScanPrefill = { id_type: 'passport', full_name: 'John Smith', id_number: 'N1234567', nationality: 'AUS' }
 

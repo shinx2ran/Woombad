@@ -53,6 +53,14 @@ export function seedHistoryKey(win: Window = window): void {
   win.history.replaceState({ ...(state ?? {}), key: Math.random().toString(36).slice(2, 10) }, '')
 }
 
+/**
+ * SPEC 7.38: no page of the app behind this one (opened by its address, or only the entry that BackStepGuard added), so a
+ * "Kembali" goes to a page of its own choice instead of out of the app. The key says it only without seedHistoryKey().
+ */
+export function isFirstPage(location: { key: string; state: unknown }, win: Window = window): boolean {
+  return location.key === 'default' || historyIndex(win) === 0 || (location.state as { backStep?: boolean } | null)?.backStep === true
+}
+
 /** the location key the app shell has drawn (null outside it), for the check after each transition */
 let renderedKey: string | null = null
 

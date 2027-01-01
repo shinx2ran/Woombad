@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
 import { SheetStep, SlowNote, CancelButton, Button, CONFIRM_ARM_MS, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, useSimpleUi, useToast } from '../../components/ui'
-import { correctionSentence } from '../../domain/saveSentence'
+import { correctionSentence, forSimple } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
-import type { Expense, Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
+import type { Expense, Invoice, Lease, LeaseAddon, Payment, Room, Tenant } from '../../types/db'
 import { PAYMENT_METHOD_LABEL } from '../../types/db'
 import { formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
-import { cancelledText, checkinTooOldToCancel, correctionBase, checkoutEditable, editableDeposit, editablePayment, initialCorrection, planCorrection, skippedWarnings, REENTRY_MONEY_MESSAGE, type CorrectionForm } from './correctionModel'
+import { cancelledText, checkinTooOldToCancel, correctionBase, checkoutEditable, editableDeposit, editablePayment, correctionNoteLine, initialCorrection, planCorrection, skippedWarnings, PAYMENTS_LOCKED_MESSAGE, REENTRY_MONEY_MESSAGE, type CorrectionForm } from './correctionModel'
 import { roomPriceFor } from './leaseUtils'
 import { StayConfirm } from './StayConfirm'
 import { useStayConfirm } from './useStayConfirm'
 import { CancelUnsureError, CorrectionPartialError, type LeaseActions } from './useLeaseActions'
 import { CANCEL_CHECKIN_TOO_OLD_MESSAGE } from '../../lib/repo/types'
 import { saveFailureText } from '../../lib/networkError'
+import { readDraft, removeDraft, saveDraft } from '../../lib/formDraft'
+import { correctionNoteKey, lineCount, SAVING_MAX_AGE_MS, type CorrectionNote } from '../quick/checkinRecovery'
 
 export interface CorrectionModalProps {
   onClose: () => void
@@ -22,6 +24,8 @@ export interface CorrectionModalProps {
   payments: Payment[]
   /** the lease's: what of the deposit was given back */
   expenses?: Expense[]
+  /** the lease's: what is paid per night, week or month */
+  addons?: LeaseAddon[]
   /** every lease of the org: the room double-booking check */
   leases: Lease[]
   tenants: Pick<Tenant, 'id' | 'full_name'>[]
@@ -31,8 +35,9 @@ export interface CorrectionModalProps {
 
 const FIELD = 'h-12 text-base'
 
-/** The rent still owed or paid too much, and a deposit that is not received as agreed: 'Kurang bayar …. Deposit: ….' */
-const moneyLines = (plan: { moneyText: string | null; depositText?: string | null }): string => [plan.moneyText && `${plan.moneyText}.`, plan.depositText].filter(Boolean).join(' ')
+/** An agreed price that stays, the rent still owed or paid too much, and a deposit that is not received as agreed: 'Kurang bayar …. Deposit: ….' */
+const moneyLines = (plan: { moneyText: string | null; priceNote?: string | null; depositText?: string | null }): string =>
+  [plan.priceNote && `${plan.priceNote}.`, plan.moneyText && `${plan.moneyText}.`, plan.depositText].filter(Boolean).join(' ')
 
 /** The red "Ya" waits a moment: a double tap on "Batalkan check-in ini" must not confirm. */
 function CancelCheckinFooter({ onNo, onYes, saving }: { onNo: () => void; onYes: () => void; saving: boolean }) {
@@ -60,9 +65,9 @@ function CancelCheckinFooter({ onNo, onYes, saving }: { onNo: () => void; onYes:
  * what changes (Sebelum → Sesudah), what it means for the money and one Save. Mount it only while open: it keeps the
  * records it was opened on, and saving refuses when they changed elsewhere meanwhile.
  */
-export function CorrectionModal({ onClose, lease, invoices, payments, expenses, leases, tenants, room, actions }: CorrectionModalProps) {
+export function CorrectionModal({ onClose, lease, invoices, payments, expenses, addons, leases, tenants, room, actions }: CorrectionModalProps) {
   const toast = useToast()
-  const [base] = useState(() => correctionBase(lease, invoices, payments, expenses))
+  const [base] = useState(() => ({ ...correctionBase(lease, invoices, payments, expenses, addons), paymentsLocked: !actions.isAdmin && lease.status !== 'active' }))
   const [form, setForm] = useState<CorrectionForm>(() => initialCorrection(base))
   const [saving, setSaving] = useState(false)
   const [tried, setTried] = useState(false)
@@ -100,8 +105,18 @@ export function CorrectionModal({ onClose, lease, invoices, payments, expenses, 
     if (!lock.take()) return
     setSaving(true)
     setFailure(null)
+    const skipped = confirm.confirmed ? skippedWarnings(plan) : []
+    // SPEC 7.38: each step is saved by itself and the phone may close the app in between: the first screen reads this note
+    const noteKey = correctionNoteKey(base.lease.org_id, base.lease.id)
+    const earlier = simple ? readDraft<CorrectionNote>(noteKey, SAVING_MAX_AGE_MS) : null
+    if (simple) {
+      const line = correctionNoteLine(plan.changes, skipped, form.reason, today)
+      const note: CorrectionNote = { line, before: lineCount(base.lease.notes, line), wanted: plan.changes.map(({ label, to }) => ({ label, to })) }
+      saveDraft(noteKey, note)
+    }
     try {
-      const result = await actions.correctLease({ base, form, standardRate, skipped: confirm.confirmed ? skippedWarnings(plan) : [], tenants })
+      const result = await actions.correctLease({ base, form, standardRate, skipped, tenants })
+      if (simple) removeDraft(noteKey)
       const money = moneyLines(result.plan)
       const saved = `Koreksi tersimpan.${money ? ` ${money}` : ''}`
       if (simple) showSaved(`Koreksi kamar ${roomName}${tenantName ? `, atas nama ${tenantName},` : ''} sudah tersimpan.${money ? ` ${money}` : ''}`)
@@ -109,8 +124,13 @@ export function CorrectionModal({ onClose, lease, invoices, payments, expenses, 
       if (result.noteWarning) toast.error(result.noteWarning)
       onClose()
     } catch (err) {
+      // refused with nothing saved: nothing to finish, unless an earlier try left something
+      if (simple && !(err instanceof CorrectionPartialError)) {
+        if (earlier) saveDraft(noteKey, earlier)
+        else removeDraft(noteKey)
+      }
       const message = err instanceof Error ? err.message : 'Gagal menyimpan koreksi.'
-      setFailure({ message, partial: err instanceof CorrectionPartialError })
+      setFailure({ message: simple ? forSimple(message, 'lewat tombol “Ubah check-in”') : message, partial: err instanceof CorrectionPartialError })
       toast.error(message)
       setScreen('form')
     } finally {
@@ -279,6 +299,12 @@ export function CorrectionModal({ onClose, lease, invoices, payments, expenses, 
           />
         )}
 
+        {base.paymentsLocked && base.depositReceived > 0 && (
+          <p className="text-sm text-slate-600" data-testid="koreksi-deposit-terkunci">
+            Deposit diterima: {formatRupiah(base.depositReceived)}. {PAYMENTS_LOCKED_MESSAGE}
+          </p>
+        )}
+
         {payment ? (
           <MoneyInput
             label="Uang sewa diterima"
@@ -306,8 +332,10 @@ export function CorrectionModal({ onClose, lease, invoices, payments, expenses, 
                     ))}
                   </ul>
                   <p className="text-sm text-slate-600">
-                    {base.payments.length > 1
-                      ? 'Ada beberapa pembayaran: perbaiki satu per satu di bagian “Pembayaran”.'
+                    {base.paymentsLocked
+                      ? PAYMENTS_LOCKED_MESSAGE
+                      : base.payments.length > 1
+                      ? `Ada beberapa pembayaran: perbaiki satu per satu ${simple ? 'lewat tombol “Ubah pembayaran”' : 'di bagian “Pembayaran”'}.`
                       : 'Uang ini dipotong dari jaminan, jadi jumlahnya tidak bisa diubah di sini.'}
                   </p>
                 </>
@@ -333,6 +361,11 @@ export function CorrectionModal({ onClose, lease, invoices, payments, expenses, 
                 </li>
               ))}
             </ul>
+            {plan.priceNote && (
+              <p className="text-base text-slate-900" data-testid="koreksi-harga-tetap">
+                {plan.priceNote}.
+              </p>
+            )}
             {plan.moneyText && (
               <p className="border-t border-slate-200 pt-2 text-base font-semibold text-slate-900" data-testid="koreksi-money">
                 {plan.moneyText}

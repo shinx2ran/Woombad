@@ -10,8 +10,8 @@ import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from '../../types/db'
 import { chargeNote, depositBalance, isChargeInvoice, outstandingFor, validateRentPayment } from '../../domain/billing'
 import { chargeLineLabel } from '../../domain/invoiceDocument'
 import { receiptText } from '../../domain/messages'
-import { formatDate, formatRupiah, formatStay, todayISO, whatsappLink } from '../../lib/format'
-import { openInvoicesSorted } from './leaseUtils'
+import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO, whatsappLink } from '../../lib/format'
+import { cashMethodOptions, openInvoicesSorted } from './leaseUtils'
 import { Row } from './components'
 import { chargeTitle } from './charges'
 import type { LeaseActions } from './useLeaseActions'
@@ -22,7 +22,7 @@ import { StayConfirm } from './StayConfirm'
 import { useEntryDateConfirm } from './useEntryDateConfirm'
 import { useStayConfirm } from './useStayConfirm'
 import { depositReceivedWarning, paymentLowWarning } from '../../domain/stayCheck'
-import { PAYMENT_DATE_FUTURE_MESSAGE } from '../../lib/repo/types'
+import { NEW_PAYMENT_DATE_TOO_OLD_MESSAGE, PAYMENT_DATE_FUTURE_MESSAGE, newPaymentDateTooOld } from '../../lib/repo/types'
 
 /** What an invoice is for in the picker: its stay, or a charge with its keterangan and day (SPEC 7.31). */
 function invoiceWhat(invoice: Invoice): string {
@@ -48,6 +48,8 @@ export interface PaymentModalProps {
   tenant: Tenant | undefined
   actions: LeaseActions
   defaultInvoiceId?: string
+  /** how the room is named to who records it (SPEC 7.38: with its kos); the receipt names the kos on its own */
+  roomLabel?: string
 }
 
 interface Receipt {
@@ -55,19 +57,29 @@ interface Receipt {
   remaining: number
 }
 
-const METHOD_OPTIONS = (held: number, amount: number) =>
-  PAYMENT_METHODS.map((m) => ({
+const METHOD_OPTIONS = (held: number, amount: number, simple: boolean) =>
+  // a "Hanya input" member is not offered 'Lainnya' (cashMethodOptions)
+  PAYMENT_METHODS.filter((m) => !(simple && m === 'other')).map((m) => ({
     value: m,
     label: m === 'deposit' ? `${PAYMENT_METHOD_LABEL[m]} (dipegang ${formatRupiah(held)})` : PAYMENT_METHOD_LABEL[m],
     disabled: m === 'deposit' && (held <= 0 || held < amount),
   }))
 
-/** Money received is never dated ahead by who is no owner/admin (payments_proof_insert): it would leave today's count. */
-const futurePaymentDate = (actions: Pick<LeaseActions, 'isAdmin'>, paidAt: string): string | undefined => (!actions.isAdmin && paidAt > todayISO() ? PAYMENT_DATE_FUTURE_MESSAGE : undefined)
+/**
+ * Money received is never dated ahead by who is no owner/admin, nor in a year typed wrong by a "Hanya input" member
+ * (payments_proof_insert): it would leave today's count.
+ */
+function paymentDateError(actions: Pick<LeaseActions, 'isAdmin'>, simple: boolean, paidAt: string): string | undefined {
+  if (!actions.isAdmin && paidAt > todayISO()) return PAYMENT_DATE_FUTURE_MESSAGE
+  return simple && newPaymentDateTooOld(paidAt, todayISO()) ? NEW_PAYMENT_DATE_TOO_OLD_MESSAGE : undefined
+}
+
+/** said under an amount left empty or 0 (SPEC 7.38) */
+const NO_AMOUNT_MESSAGE = 'Isi jumlah yang diterima.'
 
 /** Record a rent payment against one invoice (SPEC 2b.6/2b.7), then offer a WhatsApp receipt. */
 export function PaymentModal(props: PaymentModalProps) {
-  const { open, onClose, lease, invoices, payments, expenses, property, room, tenant, actions, defaultInvoiceId } = props
+  const { open, onClose, lease, invoices, payments, expenses, property, room, tenant, actions, defaultInvoiceId, roomLabel = room?.name } = props
   const toast = useToast()
   const selectable = useMemo(
     () => invoices.filter((i) => i.status !== 'void').sort((a, b) => a.due_date.localeCompare(b.due_date)),
@@ -107,8 +119,8 @@ export function PaymentModal(props: PaymentModalProps) {
   const invoice = selectable.find((i) => i.id === invoiceId)
   const outstanding = invoice ? outstandingFor(invoice, payments) : 0
   // SPEC 7.38: one tick for a day far back and for an amount with a zero too few
-  const dateCheck = useEntryDateConfirm('bayar', paidAt, [paymentLowWarning(amount, outstanding)])
-  const dateError = futurePaymentDate(actions, paidAt)
+  const dateError = paymentDateError(actions, simple, paidAt)
+  const dateCheck = useEntryDateConfirm('bayar', dateError ? '' : paidAt, [paymentLowWarning(amount, outstanding)])
 
   /** the fields as a sheet opened fresh shows them: the requested invoice, else the oldest open one */
   const freshValues = () => {
@@ -237,7 +249,7 @@ export function PaymentModal(props: PaymentModalProps) {
       showSaved(
         <>
           <p>
-            Pembayaran {formatRupiah(amount)} kamar {room?.name ?? '-'} sudah tersimpan. {saved.remaining > 0 ? `Sisa tagihan ${formatRupiah(saved.remaining)}.` : 'Tagihan lunas.'}
+            Pembayaran {formatRupiah(amount)} kamar {roomLabel ?? '-'} sudah tersimpan. {saved.remaining > 0 ? `Sisa tagihan ${formatRupiah(saved.remaining)}.` : 'Tagihan lunas.'}
           </p>
           {link && (
             <a href={link} target="_blank" rel="noreferrer" className="mt-4 flex min-h-14 items-center justify-center gap-2 rounded-lg border-2 border-emerald-800 px-4 font-semibold text-emerald-800">
@@ -288,7 +300,7 @@ export function PaymentModal(props: PaymentModalProps) {
         <ConfirmBody
           sentence={moneySentence({
             action: 'Terima pembayaran',
-            room: room?.name,
+            room: roomLabel,
             tenant: tenant?.full_name,
             amount,
             method,
@@ -348,7 +360,10 @@ export function PaymentModal(props: PaymentModalProps) {
             onChange={(e) => onPickInvoice(e.target.value)}
             options={selectable.map((i) => ({
               value: i.id,
-              label: `${i.invoice_number} · ${invoiceWhat(i)} · sisa ${formatRupiah(outstandingFor(i, payments))}`,
+              // SPEC 7.38: large type on a narrow phone cuts the end off: what is owed comes first, no bill number
+              label: simple
+                ? `sisa ${formatRupiah(outstandingFor(i, payments))} · ${isChargeInvoice(i) ? chargeTitle(i) : `${formatDate(i.period_start, 'd MMM')} – ${formatCheckout(i.period_end, 'd MMM')}`}`
+                : `${i.invoice_number} · ${invoiceWhat(i)} · sisa ${formatRupiah(outstandingFor(i, payments))}`,
             }))}
           />
           {invoice && (
@@ -364,7 +379,14 @@ export function PaymentModal(props: PaymentModalProps) {
               <Row label="Sisa tagihan" value={formatRupiah(outstanding)} strong />
             </div>
           )}
-          <MoneyInput label="Jumlah dibayar" value={amount} onChange={setAmount} required error={amount > 0 && error && (simple || !isExcess) ? error : undefined} />
+          <MoneyInput
+            label="Jumlah dibayar"
+            value={amount}
+            onChange={setAmount}
+            required
+            // SPEC 7.38: "Simpan" grey without a word is a dead button to a "Hanya input" member
+            error={amount > 0 ? (error && (simple || !isExcess) ? error : undefined) : simple ? (outstanding > 0 ? NO_AMOUNT_MESSAGE : (error ?? undefined)) : undefined}
+          />
           {isExcess && !simple && (
             <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <input type="checkbox" className="mt-0.5" checked={excessAsOther} onChange={(e) => setExcessAsOther(e.target.checked)} />
@@ -385,7 +407,7 @@ export function PaymentModal(props: PaymentModalProps) {
             label="Metode"
             value={method}
             onChange={(e) => setMethod(e.target.value as PaymentMethod)}
-            options={METHOD_OPTIONS(deposit.held, amount)}
+            options={METHOD_OPTIONS(deposit.held, amount, simple)}
             hint={method === 'deposit' ? 'Memotong uang jaminan yang dipegang; dihitung sebagai pendapatan.' : undefined}
           />
           <Input label="Tanggal bayar" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required error={dateError} />
@@ -427,8 +449,8 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
   const [amount, setAmount] = useState(0)
   const [method, setMethod] = useState<PaymentMethod>('cash')
   const [paidAt, setPaidAt] = useState(todayISO())
-  const dateCheck = useEntryDateConfirm('bayar', paidAt)
-  const dateError = futurePaymentDate(actions, paidAt)
+  const dateError = paymentDateError(actions, simple, paidAt)
+  const dateCheck = useEntryDateConfirm('bayar', dateError ? '' : paidAt)
   /** SPEC 7.38: an amount that looks like a slip of a zero waits for its tick */
   const amountWarning = simple
     ? depositReceivedWarning({ amount, agreed: balance.agreed, received: balance.received, pricePerPeriod: lease.price_per_period, periodType: lease.period_type })
@@ -544,6 +566,7 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
           value={amount}
           onChange={setAmount}
           required
+          error={simple && amount <= 0 ? NO_AMOUNT_MESSAGE : undefined}
           hint={actions.canEditLeaseTerms && amount > 0 && balance.agreed === 0 ? `Deposit disepakati menjadi ${formatRupiah(balance.received + amount)}.` : undefined}
         />
         <StayConfirm state={amountCheck} showError={amountTried} />
@@ -551,7 +574,7 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
           label="Metode"
           value={method}
           onChange={(e) => setMethod(e.target.value as PaymentMethod)}
-          options={PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))}
+          options={cashMethodOptions(simple)}
         />
         <Input label="Tanggal" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required error={dateError} />
         <DateShortcuts value={paidAt} onPick={setPaidAt} />

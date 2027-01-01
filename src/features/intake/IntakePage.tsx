@@ -10,21 +10,24 @@ import { BedDouble, DoorOpen, Wallet } from 'lucide-react'
 import { useDirtyWhile } from '../../app/dirtyState'
 import { Button, ErrorState, LoadingState, Modal, PageHeader, useSimpleUi, useToast } from '../../components/ui'
 import { WAITLIST_PATH } from '../../app/inputOnly'
+import { isFirstPage } from '../../app/pageTransitions'
+import { forSimple } from '../../domain/saveSentence'
 import { composeReply, continuesEntry, MAX_INTAKE_TEXT_CHARS, type IntakeEntry } from '../../domain/intake'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate, useTable } from '../../hooks/useTable'
+import { outstandingFor } from '../../domain/billing'
 import { todayISO } from '../../lib/format'
 import type { IntakeMessage, Room } from '../../types/db'
 import { ExpenseFormModal } from '../expenses/ExpenseFormModal'
 import type { ExpenseDraft } from '../expenses/expenseUtils'
-import { roomDisplayState, sortRoomsNatural } from '../properties/roomUtils'
+import { roomDisplayState, roomWithKos, sortRoomsNatural } from '../properties/roomUtils'
 import { prepareProofPhoto } from '../proof/proofUpload'
 import { CheckInNoticeCard } from '../quick/CheckInNoticeCard'
 import { QuickCheckInModal, type QuickCheckInInitial, type QuickCheckInSaved } from '../quick/QuickCheckInModal'
 import { useBoardData } from '../quick/useBoardData'
 import { inKosFilter } from '../rencana/waitlist'
-import { SimpleHome, SimpleStayList } from './SimpleHome'
-import { stayRows } from './simpleStays'
+import { LoadFailed, OneKos, SimpleHome, SimpleStayList } from './SimpleHome'
+import { stayRows, type StayListKind } from './simpleStays'
 import { ChatComposer } from './ChatComposer'
 import { ChatMessages } from './ChatMessages'
 import {
@@ -66,11 +69,13 @@ const PROOF_DROPPED_NOTE = 'Foto bukti dilepas karena isiannya berganti. Kirim u
 const isMoneyDoubt = (line: string) => /sewa|bayar|deposit|\bDP\b|lunas|harga|total|uang|Rp/i.test(line) && !/tidak disebut$/.test(line)
 
 export function IntakePage() {
-  const { org, properties, propertyFilterIds, inputOnly, canCorrect } = useOrg()
+  const { org, properties, propertyFilterIds, selectedPropertyId, setSelectedPropertyId, inputOnly, canCorrect } = useOrg()
   // SPEC 7.38: a "Hanya input" member gets large buttons first and the chat under them
   const { simple } = useSimpleUi()
   const waitlist = useTable('waitlist')
   const data = useBoardData()
+  // only her first screen asks: was the expense she left typed saved after all?
+  const expenses = useTable('expenses', undefined, { enabled: simple })
   const toast = useToast()
   const invalidate = useInvalidate()
   const queryClient = useQueryClient()
@@ -136,14 +141,20 @@ export function IntakePage() {
     if (draft && entry) post('assistant', `Tersimpan: check-out kamar ${opened.room}.`, { entries: withoutEntry(draft.entries, entry) })
   }, [loaded, data.leases, draft, owner, post, update])
 
-  const propertyName = useMemo(() => new Map(properties.map((p) => [p.id, p.name])), [properties])
   const rooms = useMemo(() => {
     const shown = sortRoomsNatural(data.rooms.filter((r) => propertyFilterIds.includes(r.property_id)))
     const order = new Map(properties.map((p, i) => [p.id, i]))
     return shown.sort((a, b) => (order.get(a.property_id) ?? 0) - (order.get(b.property_id) ?? 0))
   }, [data.rooms, propertyFilterIds, properties])
-  const manyKos = propertyFilterIds.length > 1
-  const roomLabel = (room: Room) => (manyKos ? `${room.name} · ${propertyName.get(room.property_id) ?? ''}` : room.name)
+  const roomLabel = (room: Room) => roomWithKos(room, properties, propertyFilterIds)
+  // SPEC 7.38: one kos picked: her screens say which one, with the way to all of them
+  const oneKos = simple && properties.length > 1 ? properties.find((p) => p.id === selectedPropertyId) : undefined
+  const oneKosNote = (text: string) => <OneKos text={text} onShowAll={() => setSelectedPropertyId('all')} />
+  // a notice about something left unsaved is said whatever kos is picked (its note would be thrown away otherwise)
+  const allKos = properties.map((p) => p.id)
+  const noticeRooms = data.rooms.map((r) => ({ ...r, name: roomWithKos(r, properties, allKos) }))
+  // SPEC 7.38: her lists and cards name the room with its kos too
+  const namedRooms = simple ? rooms.map((r) => ({ ...r, name: roomLabel(r) })) : rooms
   const stateOf = (room: Room) => roomDisplayState(room, data.leases, data.tenantById, data.invoices, data.payments, today)
   const notReady = data.isPending || Boolean(data.error) || loading
 
@@ -222,11 +233,12 @@ export function IntakePage() {
     const done = from ?? draft?.entries.find((e) => e.kind === 'checkin' && e.room === saved.roomName) ?? null
     const proof = getChatState(owner).proof
     const itsOwn = proof !== null && done !== null && proof.entry !== null && sameEntry(proof.entry, done)
-    if (itsOwn && !saved.proofPath) toast.error('Foto bukti tidak ikut tersimpan: tambahkan di halaman sewa bila perlu.')
+    if (itsOwn && !saved.proofPath) toast.error(simple ? 'Foto bukti tidak ikut tersimpan. Beri tahu pemilik.' : 'Foto bukti tidak ikut tersimpan: tambahkan di halaman sewa bila perlu.')
     // the chat's photo is used up with its own check-in, or when the form it was put into saved a photo
     const used = itsOwn || (saved.proofPath !== null && photoForForm(proof, from, saved.roomName) !== null)
     update(() => ({ picked: {}, ...(used ? { proof: null } : {}) }))
-    post('assistant', savedCheckInText(saved, isOffline()), {
+    const text = savedCheckInText(saved, isOffline())
+    post('assistant', simple ? forSimple(text) : text, {
       ...(draft && done ? { entries: withoutEntry(draft.entries, done) } : {}),
       ...(saved.proofPath ? { saved: { proofPath: saved.proofPath } } : {}),
     })
@@ -252,7 +264,8 @@ export function IntakePage() {
   const cards = (message: IntakeMessage) => {
     if (!draft || message.id !== draft.messageId) return null
     if (data.isPending) return <LoadingState />
-    if (data.error) return <ErrorState error={data.error} />
+    // the first screen of a "Hanya input" member says it above, with "Coba lagi"
+    if (data.error) return simple ? null : <ErrorState error={data.error} />
     const unclear = draft.payload.unclear ?? []
     return (
       // while a message is being read the entries are about to change
@@ -260,7 +273,8 @@ export function IntakePage() {
         {unclear.length > 0 && (
           <ul className="list-disc space-y-0.5 rounded-lg bg-amber-50 py-2 pr-3 pl-7 text-xs text-amber-900" aria-label="Yang belum jelas">
             {unclear.map((line, i) => (
-              <li key={i}>{line}</li>
+              // SPEC 7.38: no "halaman sewa" for a "Hanya input" member
+              <li key={i}>{simple ? forSimple(line) : line}</li>
             ))}
           </ul>
         )}
@@ -296,9 +310,9 @@ export function IntakePage() {
               pick={pick}
               lease={lease}
               tenantName={lease ? data.tenantById.get(lease.tenant_id)?.full_name : undefined}
-              onOpenLease={(id) => {
+              onOpenLease={(id, date) => {
                 update(() => ({ checkout: pick.room ? { leaseId: id, room: pick.room.name, entry } : null }))
-                navigate(`/sewa/${id}?action=checkout`)
+                navigate(`/sewa/${id}?action=checkout${date ? `&tanggal=${date}` : ''}${entry.deposit_returned === false ? '&deposit=belum' : ''}`)
               }}
               onDismiss={() => dismiss(entry)}
             />
@@ -313,11 +327,31 @@ export function IntakePage() {
   const quickClass = '!h-9 !px-3'
 
   const layar = simple ? searchParams.get('layar') : null
-  const listKind = layar === 'keluar' || (layar === 'ubah' && canCorrect) ? layar : null
+  const listKind: StayListKind | null = layar === 'keluar' || layar === 'bayar' || (layar === 'ubah' && canCorrect) ? layar : null
   /** opens a list of the first screen as its own page in history: the phone's back button returns */
-  const openList = (kind: 'keluar' | 'ubah') => navigate(`/catat?layar=${kind}`)
-  const closeList = () => (location.key === 'default' || (location.state as { backStep?: boolean } | null)?.backStep ? navigate('/catat', { replace: true }) : navigate(-1))
-  const openStay = (leaseId: string) => navigate(`/sewa/${leaseId}?action=${listKind === 'keluar' ? 'checkout' : 'koreksi'}`, { state: { from: 'awal' } })
+  const openList = (kind: StayListKind) => navigate(`/catat?layar=${kind}`)
+  const closeList = () => (isFirstPage(location) ? navigate('/catat', { replace: true }) : navigate(-1))
+  /** "Pembayaran & biaya" opens the stay itself: its buttons are the choice. The other two lists open their sheet. */
+  const openStay = (leaseId: string) => navigate(`/sewa/${leaseId}${listKind === 'keluar' ? '?action=checkout' : listKind === 'ubah' ? '?action=koreksi' : ''}`, { state: { from: 'awal' } })
+
+  /** what each ended stay still owes, for "Pembayaran & biaya" */
+  const owedByEnded = () => {
+    const ended = new Set(data.leases.filter((l) => l.status === 'ended').map((l) => l.id))
+    const byInvoice = new Map<string, typeof data.payments>()
+    for (const p of data.payments) {
+      if (p.invoice_id === null) continue
+      const list = byInvoice.get(p.invoice_id)
+      if (list) list.push(p)
+      else byInvoice.set(p.invoice_id, [p])
+    }
+    const owed = new Map<string, number>()
+    for (const inv of data.invoices) {
+      if (!ended.has(inv.lease_id)) continue
+      const rest = outstandingFor(inv, byInvoice.get(inv.id) ?? [])
+      if (rest > 0) owed.set(inv.lease_id, (owed.get(inv.lease_id) ?? 0) + rest)
+    }
+    return owed
+  }
 
   const chat = (
     <div className="flex-1">
@@ -338,7 +372,7 @@ export function IntakePage() {
             Membaca pesan…
           </p>
         )}
-        {Boolean(data.error) && !draft && <ErrorState error={data.error} />}
+        {Boolean(data.error) && !draft && !simple && <ErrorState error={data.error} />}
     </div>
   )
 
@@ -382,15 +416,16 @@ export function IntakePage() {
         data.isPending ? (
           <LoadingState />
         ) : data.error ? (
-          <ErrorState error={data.error} />
+          <LoadFailed onBack={closeList} />
         ) : (
           <SimpleStayList
             key={listKind}
             kind={listKind}
-            rows={stayRows(listKind, data.leases, rooms, data.tenantById, today)}
+            rows={stayRows(listKind, data.leases, namedRooms, data.tenantById, today, listKind === 'bayar' ? owedByEnded() : undefined)}
             invoices={data.invoices}
             onBack={closeList}
             onPick={openStay}
+            note={oneKos ? oneKosNote(`Hanya ${oneKos.name} yang ditampilkan.`) : undefined}
           />
         )
       ) : (
@@ -400,17 +435,23 @@ export function IntakePage() {
           {!sheet && !data.isPending && !data.error && (
             <CheckInNoticeCard
               orgId={org.id}
-              rooms={rooms}
+              rooms={noticeRooms}
               leases={data.leases}
               invoices={data.invoices}
               payments={data.payments}
               taken={(room) => room.status === 'maintenance' || stateOf(room).occupancy === 'occupied'}
-              onResume={(room) => openCheckIn(room, undefined, null)}
+              // the room itself, not the card's copy with the kos in its name
+              onResume={(named) => openCheckIn(data.rooms.find((r) => r.id === named.id) ?? named, undefined, null)}
               onOpenStay={(id) => navigate(`/sewa/${id}`, { state: { from: 'awal' } })}
               entries={waitlist.data ?? []}
               tenants={data.tenants}
               onResumeEntry={(entryId) => navigate(WAITLIST_PATH, { state: { resume: entryId } })}
               onResumePayment={(leaseId) => navigate(`/sewa/${leaseId}?action=bayar`)}
+              onResumeSheet={(leaseId, kind) => navigate(`/sewa/${leaseId}?action=${kind === 'perpanjang' ? 'bayar-perpanjang' : kind}`, { state: { from: 'awal' } })}
+              onResumeCorrection={(leaseId) => navigate(`/sewa/${leaseId}?action=koreksi`, { state: { from: 'awal' } })}
+              onResumeNewEntry={() => navigate(WAITLIST_PATH, { state: { newEntry: true } })}
+              expenses={expenses.data ?? (expenses.isError ? [] : undefined)}
+              onResumeExpense={() => openExpense(emptyExpense(), null)}
             />
           )}
           <SimpleHome
@@ -422,6 +463,7 @@ export function IntakePage() {
             onCheckIn={() => setSheet({ kind: 'pickRoom' })}
             onCheckOut={() => openList('keluar')}
             onCorrect={() => openList('ubah')}
+            onMoney={() => openList('bayar')}
             onWaitlist={() => navigate(WAITLIST_PATH)}
             onExpense={() => openExpense(emptyExpense(), null)}
           />
@@ -445,8 +487,9 @@ export function IntakePage() {
       )}
       {sheet?.kind === 'pickRoom' && (
         <Modal open onClose={() => setSheet(null)} title={simple ? 'Pilih kamar' : 'Check-in cepat: pilih kamar'} size="sm">
+          {oneKos && <div className="mb-3">{oneKosNote(freeRooms.length === 0 ? `Tidak ada kamar kosong di ${oneKos.name}.` : `Hanya ${oneKos.name} yang ditampilkan.`)}</div>}
           {freeRooms.length === 0 ? (
-            <p className="text-sm text-slate-600">Tidak ada kamar kosong.</p>
+            !oneKos && <p className="text-sm text-slate-600">Tidak ada kamar kosong.</p>
           ) : (
             <div className="grid grid-cols-2 gap-2">
               {freeRooms.map((room) => (
@@ -477,6 +520,8 @@ export function IntakePage() {
           initial={sheet.draft}
           // an amount read from the message is attested by the person; the empty form's own is typed by them
           confirmAmount={sheet.entry !== null && sheet.draft.amount > 0}
+          // typed by hand: kept on the phone; a chat message keeps its own
+          keepDraft={sheet.entry === null}
           onClose={() => setSheet(null)}
           onSaved={(_date, saved) => expenseSaved(saved, sheet.entry)}
         />

@@ -300,18 +300,18 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
 
   test('a "Hanya input" member has no "Hapus add-on" button on a lease', async ({ page }) => {
     const remove = page.getByRole('button', { name: 'Hapus add-on Parkir motor' })
-    const openLease = async () => {
-      await send(page, 'a1 checkout hari ini')
-      await cards(page).first().getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
-      await page.waitForURL(/\/sewa\/[^/]+$/)
-      // SPEC 7.38: a "Hanya input" sheet has "Kembali" at the top, no "Batal" in its footer
-      await page.getByRole('dialog').getByRole('button', { name: 'Kembali' }).click()
-      await expect(page.getByText('Parkir motor')).toBeVisible()
-    }
     await asInputOnly(page, true)
     await page.goto('/dashboard')
     await page.waitForURL(/\/catat$/)
-    await openLease()
+    await send(page, 'a1 checkout hari ini')
+    await cards(page).first().getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
+    await page.waitForURL(/\/sewa\/[^/]+$/)
+    const lease = new URL(page.url()).pathname
+    // SPEC 7.38: a "Hanya input" sheet has "Kembali" at the top, no "Batal" in its footer
+    await page.getByRole('dialog').getByRole('button', { name: 'Kembali' }).click()
+    await page.goto(lease)
+    await expect(page.getByTestId('lease-simple').getByRole('button', { name: 'Tambah biaya' })).toBeVisible()
+    await expect(page.getByText('Parkir motor')).toBeVisible()
     await expect(remove).toHaveCount(0)
 
     await asInputOnly(page, false)

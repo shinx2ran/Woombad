@@ -4,7 +4,7 @@ import { clsx } from 'clsx'
 import { useDirtyWhile } from '../../app/dirtyState'
 import { SheetStepContext, useBackStep } from './backSteps'
 import { shieldTaps } from './tapShield'
-import { COMPACT_HEIGHT, SIMPLE_COMPACT_HEIGHT, fitToVisibleArea, isTextEntry, revealFocusedField } from './keyboardSafe'
+import { COMPACT_HEIGHT, SIMPLE_COMPACT_HEIGHT, crampedByAlert, fitToVisibleArea, isTextEntry, revealFocusedField } from './keyboardSafe'
 import { EASE_IOS, EASE_OUT_QUICK, EXIT_MS, copyForExit, prepareExitStyles, type ExitCopy } from './motion'
 import { useSimpleUi } from './simpleUi'
 import { useSettled } from './useSettled'
@@ -19,6 +19,8 @@ export interface ModalProps {
   alert?: ReactNode
   /** SPEC 7.38: the person answered "Buang isian" (before `onClose`): a kept draft goes too */
   onDiscard?: () => void
+  /** closed only while another sheet is on top, and comes back with its values: what was typed is still asked about */
+  detoured?: boolean
   size?: 'sm' | 'md' | 'lg'
 }
 
@@ -28,7 +30,7 @@ export interface ModalProps {
  * It slides up (sheet) or fades in (dialog) when it opens (index.css) and slides down / fades out when it closes,
  * however it closes (ExitAnimation, SPEC 7.9).
  */
-export function Modal({ open, onClose, title, children, footer, alert, onDiscard, size = 'md' }: ModalProps) {
+export function Modal({ open, onClose, title, children, footer, alert, onDiscard, detoured, size = 'md' }: ModalProps) {
   useDirtyWhile(open)
   const { simple } = useSimpleUi()
   const overlayRef = useRef<HTMLDivElement>(null)
@@ -49,8 +51,8 @@ export function Modal({ open, onClose, title, children, footer, alert, onDiscard
   // a sheet that closed forgets the question and what was typed
   if (!open && asking) setAsking(false)
   useEffect(() => {
-    if (!open) typed.current = false
-  }, [open])
+    if (!open && !detoured) typed.current = false
+  }, [open, detoured])
   const requestClose = () => {
     if (simple && typed.current && stepScreens.current === 0) setAsking(true)
     else onClose()
@@ -80,16 +82,21 @@ export function Modal({ open, onClose, title, children, footer, alert, onDiscard
   }, [open, simple])
 
   const alertRef = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    // not while she types: a warning that changes with every key would pull the field away under the keyboard
-    if (!isTextEntry(document.activeElement)) alertRef.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [alert])
-
+  /** asks again whether the whole sheet has to scroll: a message beside the buttons came, went or grew */
+  const refit = useRef<() => void>(() => {})
   useEffect(() => {
     if (!open || !overlayRef.current) return
     prepareExitStyles()
-    return fitToVisibleArea(overlayRef.current, window.visualViewport, simple ? SIMPLE_COMPACT_HEIGHT : COMPACT_HEIGHT)
+    const fit = fitToVisibleArea(overlayRef.current, window.visualViewport, simple ? SIMPLE_COMPACT_HEIGHT : COMPACT_HEIGHT, simple ? crampedByAlert : undefined)
+    refit.current = fit.refit
+    return fit.stop
   }, [open, simple])
+
+  useEffect(() => {
+    refit.current()
+    // not while she types: a warning that changes with every key would pull the field away under the keyboard
+    if (!isTextEntry(document.activeElement)) alertRef.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [alert])
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && requestCloseRef.current()

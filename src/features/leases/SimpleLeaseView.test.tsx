@@ -13,7 +13,7 @@ function show(start: string, today: string) {
   vi.setSystemTime(new Date(`${today}T10:00:00+07:00`))
   render(
     <MemoryRouter>
-      <SimpleLeaseView lease={lease(start)} roomName="A1" tenantName="Tamu Contoh" owed={0} depositHeld={0} addons={[]} onPay={null} onPayNext={null} onCheckout={() => {}} onCorrect={() => {}} onDetails={() => {}} />
+      <SimpleLeaseView lease={lease(start)} roomName="A1" tenantName="Tamu Contoh" owed={0} depositHeld={0} addons={[]} onPay={null} onPayNext={null} onCharge={null} onCheckout={() => {}} onCorrect={() => {}} onEditPayments={null} />
     </MemoryRouter>,
   )
 }

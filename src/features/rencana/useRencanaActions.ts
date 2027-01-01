@@ -204,8 +204,11 @@ export function useRencanaActions() {
     async function setEntryStatusSteps(entry: WaitlistEntry, status: 'waiting' | 'cancelled'): Promise<void> {
       try {
         const fresh = await repo.get('waitlist', entry.id)
-        if (!fresh || fresh.status === 'booked') throw new Error(WAITLIST_CHANGED_MESSAGE)
-        await repo.update('waitlist', entry.id, { status })
+        if (!fresh) throw new Error(WAITLIST_CHANGED_MESSAGE)
+        // booked, and its stay was cancelled since: back to waiting, without the link to that stay
+        const freed = fresh.status === 'booked' && status === 'waiting' && fresh.lease_id !== null && (await repo.get('leases', fresh.lease_id))?.status === 'cancelled'
+        if (fresh.status === 'booked' && !freed) throw new Error(WAITLIST_CHANGED_MESSAGE)
+        await repo.update('waitlist', entry.id, freed ? { status, lease_id: null } : { status })
       } finally {
         await invalidate('waitlist')
       }

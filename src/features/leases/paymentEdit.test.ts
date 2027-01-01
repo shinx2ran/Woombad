@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Expense, Invoice, Lease, Payment } from '../../types/db'
-import { PAYMENT_DATE_TOO_OLD_MESSAGE } from '../../lib/repo/types'
+import { PAYMENT_DATE_TOO_OLD_MESSAGE, PAYMENT_STAY_OVER_MESSAGE } from '../../lib/repo/types'
 import { PAYMENT_DATE_FUTURE_MESSAGE, PAYMENT_METHOD_OTHER_MESSAGE, isSamePayment, paymentEditLocks, paymentEditQuestions, validatePaymentEdit, type PaymentEditPatch } from './paymentEdit'
 
 const ts = { org_id: 'org', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
@@ -77,6 +77,14 @@ describe('validatePaymentEdit (SPEC 7.5)', () => {
     const old = pay({ paid_at: '2016-10-20', created_at: '2026-10-20T03:00:00Z' })
     expect(validatePaymentEdit(old, patch(old, { paid_at: '2020-10-20' }), { ...staff, payments: [old] })).toBeNull()
     expect(validatePaymentEdit(entered, patch(entered, { paid_at: '2025-10-20' }), { ...ctx, payments: [entered] })).toBeNull()
+  })
+
+  it('a stay that is over: only owner/admin change its payments', () => {
+    for (const status of ['ended', 'cancelled'] as const) {
+      const over = { ...ctx, lease: { ...lease, status } }
+      expect(validatePaymentEdit(dp, patch(dp, { notes: 'x' }), { ...over, staffToday: '2026-10-20' })).toBe(PAYMENT_STAY_OVER_MESSAGE)
+      expect(validatePaymentEdit(dp, patch(dp, { notes: 'x' }), over)).toBeNull()
+    }
   })
 
   it('asks about an amount or a day that moved far', () => {

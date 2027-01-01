@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MemberRole } from '../../../types/db'
-import { ROLE_OPTION, canChangeRole, canRemoveMember, canSetCanCorrect, canSetInputOnly, isInvitationExpired } from './permissions'
+import { CAN_CORRECT_HELP, INPUT_ONLY_HELP, ROLE_OPTION, canChangeRole, canRemoveMember, canSetCanCorrect, canSetInputOnly, isInvitationExpired } from './permissions'
 
 const m = (user_id: string, role: MemberRole) => ({ user_id, role })
 
@@ -70,5 +70,19 @@ describe('isInvitationExpired', () => {
     expect(isInvitationExpired({ expires_at: '2026-10-19T10:00:00Z' }, now)).toBe(false)
     expect(isInvitationExpired({ expires_at: '2026-10-12T10:00:00Z' }, now)).toBe(true)
     expect(isInvitationExpired({ expires_at: '2026-10-05T10:00:00+00:00' }, now)).toBe(true)
+  })
+})
+
+// the owner grants the two switches by these words (SPEC 7.37, 7.38)
+describe('the help of the two switches', () => {
+  it('"Boleh koreksi" names money received and cancelling a check-in too', () => {
+    expect(CAN_CORRECT_HELP).toMatch(/uang yang sudah tercatat diterima \(hanya selama sewanya masih berjalan\)/)
+    expect(CAN_CORRECT_HELP).toMatch(/membatalkan check-in yang salah \(paling lama 7 hari\)/)
+  })
+
+  it('"Hanya input" names everything such a member records', () => {
+    for (const word of ['tempel pesan', 'check-in', 'check-out', 'pembayaran', 'perpanjang', 'biaya tambahan', 'daftar tunggu', 'pengeluaran']) {
+      expect(INPUT_ONLY_HELP).toContain(word)
+    }
   })
 })

@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react'
 import { clsx } from 'clsx'
 import { CancelButton, Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, useSimpleUi, useToast } from '../../components/ui'
-import { moneySentence } from '../../domain/saveSentence'
+import { dayWords, moneySentence } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
 import { depositBalance } from '../../domain/billing'
 import { formatRupiah, todayISO } from '../../lib/format'
@@ -20,7 +20,7 @@ import {
   type ChargePayWith,
   type ChargePreset,
 } from './charges'
-import { chargeAmountWarning } from '../../domain/stayCheck'
+import { chargeAmountWarning, entryDateWarning } from '../../domain/stayCheck'
 import { saveFailureText } from '../../lib/networkError'
 import { StayConfirm } from './StayConfirm'
 import { useStayConfirm } from './useStayConfirm'
@@ -53,7 +53,8 @@ const choiceClass = (selected: boolean) =>
 /**
  * Biaya tambahan (SPEC 7.31): a one-off charge on the lease (late check-out, damage, ...), not rent for a period, so the
  * paid-through date and the due date stay as they are. Paid now, from the deposit held, or later from the invoice list.
- * Every member may add one. Opened from Lainnya on the lease page and from the Checkout dialog.
+ * Every member may add one. Opened from Lainnya on the lease page ("Tambah biaya" in the short view, SPEC 7.38) and from
+ * the Checkout dialog.
  */
 export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments, expenses, actions, onClose, partOfCheckout }: ChargeModalProps) {
   const toast = useToast()
@@ -74,14 +75,17 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
 
   /** SPEC 7.38: the last save's failure, kept beside the button */
   const [failure, setFailure] = useState<string | null>(null)
-  /** SPEC 7.38: a zero too many waits for its tick */
+  /** SPEC 7.38: the charge is stored but something after it failed: read beside the button, and nothing to save again */
+  const [stored, setStored] = useState(false)
+  /** SPEC 7.38: a zero too many (or a date far off, below) waits for its tick */
   const amountWarning = simple ? chargeAmountWarning(amount) : null
-  const amountCheck = useStayConfirm(amountWarning ? [amountWarning] : [])
-
   const errors = validateCharge({ description, amount, date, leaseStart: lease.start_date, depositHeld: held, payWith })
   // the money of a charge paid now is received today: a later day is a slip (a booking that has not started is charged on its first day)
   if (simple && !errors.date && payWith !== null && date > today && date > lease.start_date) errors.date = CHARGE_DATE_FUTURE_MESSAGE
-  const summary = chargeSummaryText(amount, payWith, held)
+  // one to be paid later may be dated ahead, but a year typed wrong is a debt nobody asks for; the first day of a booking is no slip
+  const dateWarning = simple && !errors.date && payWith === null && !(today < lease.start_date && date === lease.start_date) ? entryDateWarning('biaya', date, today) : null
+  const slipCheck = useStayConfirm([amountWarning, dateWarning].filter((w) => w !== null))
+  const summary = chargeSummaryText(amount, payWith, held, simple)
   const depositShort = held <= 0 || (amount > 0 && held < amount)
 
   const pickPreset = (preset: ChargePreset) => {
@@ -93,9 +97,9 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
   const save = async (confirmed = false) => {
     setTouched(true)
     if (hasChargeErrors(errors)) return setConfirming(false)
-    if (!amountCheck.ok) {
+    if (!slipCheck.ok) {
       setConfirming(false)
-      amountCheck.focus()
+      slipCheck.focus()
       return
     }
     // only a charge paid now records a payment (SPEC 7.36)
@@ -113,10 +117,15 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
       onClose()
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Gagal menyimpan biaya tambahan.'
-      toast.error(message)
-      setFailure(saveFailureText(message))
-      // the charge itself is saved: closing keeps it from being saved a second time
-      if (err instanceof ChargeSavedError) onClose()
+      if (simple && err instanceof ChargeSavedError) {
+        setStored(true)
+        setFailure(message.replace('Bayar dari daftar tagihan.', partOfCheckout ? 'Biaya ini sekarang masuk tagihan yang belum dibayar.' : 'Tutup, lalu tekan “Terima pembayaran”.'))
+      } else {
+        toast.error(message)
+        setFailure(saveFailureText(message))
+        // the charge itself is saved: closing keeps it from being saved a second time
+        if (err instanceof ChargeSavedError) onClose()
+      }
       setConfirming(false)
     } finally {
       lock.free()
@@ -143,12 +152,16 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
     <Modal
       open
       onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
-      title={confirming ? 'Sudah benar?' : `Biaya tambahan · Kamar ${roomName}`}
+      title={confirming ? 'Sudah benar?' : simple ? `Tambah biaya · Kamar ${roomName} · ${tenantName}` : `Biaya tambahan · Kamar ${roomName}`}
       size="sm"
       alert={simple && !confirming ? (failure ?? undefined) : undefined}
       footer={
         confirming ? (
           <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void save(true)} saving={saving} />
+        ) : stored ? (
+          <Button size="lg" onClick={onClose}>
+            Tutup
+          </Button>
         ) : (
           <>
             <CancelButton size="lg" onClick={onClose}>
@@ -169,12 +182,14 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
             tenant: tenantName,
             amount,
             method: payWith,
-            date,
-            extra: `Untuk: ${description.trim()}.`,
+            // the money of a charge paid now is recorded today, whatever day the charge itself is for (addCharge)
+            date: payWith === null ? date : today,
+            extra: `Untuk: ${description.trim()}${payWith !== null && date !== today ? `, biaya tanggal ${dayWords(date)}` : ''}.`,
           })}
         />
       ) : (
-      <div className="space-y-4" data-testid="charge-sheet">
+      // stored: what was typed can still be read, not changed
+      <div className="space-y-4" data-testid="charge-sheet" inert={stored}>
         <p className="text-sm text-slate-600">
           Biaya sekali untuk <strong className="text-slate-900">{tenantName}</strong>, bukan sewa: masa sewa dan jatuh tempo tidak berubah.
         </p>
@@ -207,7 +222,7 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
           />
         </div>
         <MoneyInput label="Jumlah" value={amount} onChange={setAmount} required error={touched ? errors.amount : undefined} />
-        <StayConfirm state={amountCheck} showError={touched} />
+        <StayConfirm state={slipCheck} showError={touched} />
         <Input label="Tanggal" type="date" value={date} min={lease.start_date} onChange={(e) => setDate(e.target.value)} required error={errors.date} />
         <DateShortcuts value={date} onPick={setDate} min={lease.start_date} />
         <div className="flex flex-col gap-1">

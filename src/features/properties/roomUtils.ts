@@ -230,3 +230,13 @@ export function blankToNull(value: string): string | null {
 export function zeroToNull(value: number): number | null {
   return value > 0 ? Math.round(value) : null
 }
+
+/** SPEC 7.38: with more than one kos shown a room is named with its kos, for both may have a room "1". */
+export function roomWithKos(
+  room: { name: string; property_id: string },
+  properties: readonly { id: string; name: string }[] | undefined,
+  shownPropertyIds: readonly string[] | undefined,
+): string {
+  const kos = (shownPropertyIds?.length ?? 0) > 1 ? properties?.find((p) => p.id === room.property_id)?.name : undefined
+  return kos ? `${room.name} · ${kos}` : room.name
+}

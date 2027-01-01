@@ -3,17 +3,19 @@ import { useNavigate } from 'react-router'
 import { clsx } from 'clsx'
 import { AlertTriangle, ScanLine, X } from 'lucide-react'
 import { focusFirstInvalid, CancelButton, Button, ConfirmBody, ConfirmFooter, CountInput, DateShortcuts, Input, LoadingState, Modal, MoneyInput, Select, useSimpleUi, useToast } from '../../components/ui'
-import { checkInSentence } from '../../domain/saveSentence'
+import { checkInSentence, forSimple } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
 import { nextReservation } from '../../domain/occupancy'
 import { daysBetween } from '../../domain/period'
 import { implausiblePrice } from '../../domain/priceCheck'
-import { stayWarnings } from '../../domain/stayCheck'
+import { paymentLowWarning, stayWarnings } from '../../domain/stayCheck'
 import { normalizePlate } from '../../domain/plate'
 import { useOrg } from '../../hooks/useOrg'
-import { useInvalidate } from '../../hooks/useTable'
+import { roomWithKos } from '../properties/roomUtils'
+import { useInvalidate, useTable } from '../../hooks/useTable'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
-import { ID_TYPE_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_UNIT_LABEL, type PaymentMethod, type PeriodType, type Room, type Tenant } from '../../types/db'
+import { ID_TYPE_LABEL, PAYMENT_METHOD_LABEL, PERIOD_UNIT_LABEL, type PaymentMethod, type PeriodType, type Room, type Tenant } from '../../types/db'
+import { cashMethodOptions } from '../leases/leaseUtils'
 import { PlateInput } from '../leases/PlateInput'
 import { StayConfirm } from '../leases/StayConfirm'
 import { useStayConfirm } from '../leases/useStayConfirm'
@@ -50,9 +52,9 @@ import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, withProof, type Proof } from '../proof/proofUpload'
 import { saveFailureText } from '../../lib/networkError'
 import { removeDraft, saveDraft, useFormDraft, useKeepDraft } from '../../lib/formDraft'
+import { findWaitingPerson, localPhone, wantedText } from '../rencana/waitlistSimple'
 import { checkInDraftKey, checkInSavingKey, waitlistDraftKey, type SavingCheckIn } from './checkinRecovery'
 
-const CASH_METHODS = PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))
 const NEW_TENANT = 'baru'
 
 /** What the owner picks: the lease's period type, with a year as 12 months (SPEC 7.4). */
@@ -99,6 +101,8 @@ export interface QuickCheckInWaitlist {
   nik: string
   /** what a KTP scan read when the entry was made */
   prefill: ScanPrefill | null
+  /** the entry's own data: a check-in kept from it before it was changed is not brought back */
+  source?: string
   kind: PeriodType
   startDate: string
   quantity: number
@@ -121,6 +125,8 @@ export interface QuickCheckInSaved {
   startDate: string
   /** last night (SPEC 7.3) */
   endDate: string
+  /** the first bill's total; absent when a step after the stay failed */
+  total?: number
   paidAmount: number
   method: PaymentMethod
   /** null without a deposit */
@@ -169,6 +175,8 @@ export function QuickCheckInModal(props: QuickCheckInModalProps) {
 interface CheckInDraft {
   /** the room picked for a daftar tunggu entry (its draft is kept under the entry) */
   roomId?: string
+  /** that entry's data when the draft was made (QuickCheckInWaitlist.source) */
+  source?: string
   name: string
   phone: string
   scanned: ScanPrefill | null
@@ -203,16 +211,22 @@ function QuickCheckInForm({
   const waitlistNumber = waitlist ? ((waitlist.prefill && waitlist.prefill.id_type !== 'ktp' ? waitlist.prefill.id_number : waitlist.nik) ?? '') : ''
   const data = useBoardData()
   const actions = useRencanaActions()
-  const { repo, isLocalMode, inputOnly } = useOrg()
+  const { repo, isLocalMode, inputOnly, properties, propertyFilterIds } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
   const navigate = useNavigate()
   const today = todayISO()
+  const { simple, showSaved } = useSimpleUi()
+  // SPEC 7.38: "Check-in baru" for somebody on the daftar tunggu would leave them waiting, to be checked in twice
+  const waitingList = useTable('waitlist', undefined, { enabled: simple && !waitlist })
+  /** "Ya" or "Bukan" for the waiting entry this guest looks like; another entry is asked anew */
+  const [waitingAnswer, setWaitingAnswer] = useState<{ id: string; same: boolean } | null>(null)
   // a chat message keeps its own data. A daftar tunggu check-in is kept under its entry, from the moment it opens: the
   // camera can close the app before anything is typed
   const draft = useFormDraft<CheckInDraft>(!inputOnly || initial ? null : waitlist ? waitlistDraftKey(room.org_id, waitlist.entryId) : checkInDraftKey(room.org_id, room.id))
-  // what was typed for another room picked for the same entry does not come back: its price is another
-  const kept = draft.restored && (!waitlist || draft.restored.roomId === room.id) ? draft.restored : null
+  // what was typed for another room picked for the same entry does not come back: its price is another. Nor what was
+  // made from the entry before it was changed: it would put the old dates and total back
+  const kept = draft.restored && (!waitlist || (draft.restored.roomId === room.id && draft.restored.source === waitlist.source)) ? draft.restored : null
 
   const [name, setName] = useState(kept?.name ?? initial?.name ?? waitlist?.name ?? '')
   const [phone, setPhone] = useState(kept?.phone ?? waitlist?.phone ?? '')
@@ -250,7 +264,8 @@ function QuickCheckInForm({
   const [photo, setPhoto] = useState<File | null>(initialPhoto ?? null)
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
-  const { simple, showSaved } = useSimpleUi()
+  // SPEC 7.38: with two kos shown she reads which kos the room is in
+  const roomWords = simple ? roomWithKos(room, properties, propertyFilterIds) : room.name
   /** SPEC 7.38: the whole check-in in one sentence, shown for "Ubah" or "Simpan" before it is saved */
   const [confirming, setConfirming] = useState(false)
   const lock = useSaveLock()
@@ -273,7 +288,7 @@ function QuickCheckInForm({
   const [attested, setAttested] = useState<string | null>(null)
   const receiptRef = useRef<HTMLInputElement>(null)
 
-  const draftValues: CheckInDraft = { ...(waitlist ? { roomId: room.id } : {}), name, phone, scanned, idNumber, idFromScan, plate, tenantChoice, kind, startDate, quantity, bonus, typedTotal, paidFull, dp, method, depositAmount, depositNow }
+  const draftValues: CheckInDraft = { ...(waitlist ? { roomId: room.id, source: waitlist.source } : {}), name, phone, scanned, idNumber, idFromScan, plate, tenantChoice, kind, startDate, quantity, bonus, typedTotal, paidFull, dp, method, depositAmount, depositNow }
   useKeepDraft(draft.keep, waitlist || name.trim() || phone || idNumber || plate || scanned || typedTotal !== null ? draftValues : null)
   const [openedWith] = useState(() => JSON.stringify(draftValues))
   /** closed on purpose: a daftar tunggu check-in nothing was changed in leaves no note behind */
@@ -316,7 +331,7 @@ function QuickCheckInForm({
     }
   }
   // SPEC 7.30: what the stay carries for the tenant: the scan's values with the number in the NIK field (a valid one)
-  const identity = useMemo(() => stayIdentity(scanned, idNumber), [scanned, idNumber])
+  const identity = useMemo(() => stayIdentity(scanned, idNumber, data.tenants), [scanned, idNumber, data.tenants])
   const card = identity.prefill
   // a same-name tenant whose known NIK / passport number differs from this one is another person (SPEC 7.19)
   const sameName = useMemo(() => sameNameCandidates(data.tenants, name, card), [data.tenants, name, card])
@@ -352,7 +367,7 @@ function QuickCheckInForm({
     setOtherScan(null)
     if (prefill.full_name) setName(prefill.full_name)
     const nextFromScan = read ? idFromScan || !sameType || compactIdNumber(prefill.id_type, read) !== compactIdNumber(identity.idType, idNumber) : sameType && idFromScan
-    const next = stayIdentity(merged, nextNumber).prefill
+    const next = stayIdentity(merged, nextNumber, data.tenants).prefill
     // a rescan of the same document keeps the tenant picked by hand, another document starts the choice over; "Bukan
     // dia?" / "Orang lain" holds unless the scan brings another number an existing tenant carries
     const after = scannedDocument(next)
@@ -386,7 +401,7 @@ function QuickCheckInForm({
     setIdFromScan(false)
     // "Orang lain" chosen for one number does not hold for another that an existing tenant carries (the same number
     // typed again, after a digit was deleted, is not another one)
-    const next = stayIdentity(scanned, value).prefill
+    const next = stayIdentity(scanned, value, data.tenants).prefill
     if (tenantChoice === NEW_TENANT && !sameDocument(refusedFor, scannedDocument(next)) && tenantByDocument(data.tenants, next)) setTenantChoice('')
   }
 
@@ -421,6 +436,12 @@ function QuickCheckInForm({
     // bookStay refreshed the tenants before these were written
     await invalidate('tenants').catch(() => undefined)
   }
+
+  const match = simple && !waitlist ? findWaitingPerson(waitingList.data ?? [], { name, phone, nik: idNumber }) : null
+  const sameAsWaiting = match && waitingAnswer?.id === match.id ? waitingAnswer.same : null
+  const unanswered = match !== null && sameAsWaiting === null
+  /** the daftar tunggu entry this check-in is for */
+  const entryId = waitlist?.entryId ?? (match && sameAsWaiting ? match.id : null)
 
   const input: StayBookingInput = {
     room,
@@ -461,7 +482,9 @@ function QuickCheckInForm({
   const slips = plan
     ? stayWarnings({ mode: 'checkin', periodType, startDate, endDate: plan.end, quantity, pricePerPeriod: plan.pricePerPeriod, total, deposit: depositAmount, standardRate: rate, today })
     : []
-  const stayConfirm = useStayConfirm([...(priceWarning ? [priceWarning.message] : []), ...slips.map((w) => w.message)])
+  // SPEC 7.38: a part payment with a zero too few, as "Terima pembayaran" asks: the day's cash would be short by the rest
+  const lowPayment = simple && !paidFull ? paymentLowWarning(dp, total, 'Total sewa') : null
+  const stayConfirm = useStayConfirm([...(priceWarning ? [priceWarning.message] : []), ...slips.map((w) => w.message), ...(lowPayment ? [lowPayment] : [])])
 
   const changePhoto = (file: File | null) => {
     if (initialPhoto && photo === initialPhoto && file !== initialPhoto) onPhotoRemoved?.()
@@ -488,6 +511,7 @@ function QuickCheckInForm({
     errors.name ??
     idError ??
     errors.phone ??
+    (unanswered ? 'Jawab dulu: apakah ini orang yang ada di daftar tunggu?' : null) ??
     errors.startDate ??
     errors.quantity ??
     errors.total ??
@@ -500,7 +524,7 @@ function QuickCheckInForm({
   const submit = async (confirmed = false) => {
     setTouched(true)
     setFailure(null)
-    if (hasErrors || !plan) {
+    if (hasErrors || !plan || unanswered) {
       setConfirming(false)
       // the field that is wrong can be far above the button: bring it into view
       setRefused((n) => n + 1)
@@ -536,15 +560,15 @@ function QuickCheckInForm({
       saveDraft(savingKey, { tenantName: existing?.full_name ?? name.trim(), startDate, expected: received, before } satisfies SavingCheckIn)
     }
     let proofPath: string | null = null
-    const report = (tenantName: string, start: string, end: string, problem: string | null, waitlistError: string | null = null) =>
-      onSaved?.({ roomName: room.name, tenantName, startDate: start, endDate: end, paidAmount, method, deposit, proofPath, problem, ...(waitlist ? { waitlistError } : {}) })
+    const report = (tenantName: string, start: string, end: string, problem: string | null, waitlistError: string | null = null, billed?: number) =>
+      onSaved?.({ roomName: room.name, tenantName, startDate: start, endDate: end, paidAmount, method, deposit, proofPath, problem, ...(billed === undefined ? {} : { total: billed }), ...(entryId ? { waitlistError } : {}) })
     try {
       const book = (proof?: Proof) =>
         actions.bookStay({
           ...input,
           orgInvoices: data.invoices,
           today,
-          ...(waitlist ? { waitlistId: waitlist.entryId, actionLabel: 'Check-in dari daftar tunggu' } : {}),
+          ...(entryId ? { waitlistId: entryId, actionLabel: 'Check-in dari daftar tunggu' } : {}),
           ...(proof ? { proof: { path: async () => (proofPath = await proof.path()) } } : {}),
         })
       const { lease, invoice, createdTenant, waitlistError } = await (collects && photo ? withProof(repo, `Check-in ${room.name}`, photo, book, () => invalidate('payments')) : book())
@@ -561,10 +585,10 @@ function QuickCheckInForm({
       // a check-in from Daftar tunggu has its own "Tersimpan" screen there
       if (!waitlist) {
         const tenantName = createdTenant?.full_name ?? existing?.full_name ?? name.trim()
-        showSaved(`Check-in kamar ${room.name}, atas nama ${tenantName}, sudah tersimpan. Total ${formatRupiah(invoice.total_amount)}, diterima ${formatRupiah(received)}.`)
+        showSaved(`Check-in kamar ${roomWords}, atas nama ${tenantName}, sudah tersimpan. Total ${formatRupiah(invoice.total_amount)}, diterima ${formatRupiah(received)}.`)
       }
       if (waitlistError) toast.error(`Check-in tersimpan, tetapi daftar tunggu belum ditandai: ${waitlistError}`)
-      report(createdTenant?.full_name ?? existing?.full_name ?? name.trim(), lease.start_date, lease.end_date, null, waitlistError)
+      report(createdTenant?.full_name ?? existing?.full_name ?? name.trim(), lease.start_date, lease.end_date, null, waitlistError, invoice.total_amount)
       onClose()
       if (!onSaved) navigate(`/sewa/${lease.id}`)
     } catch (err) {
@@ -573,7 +597,9 @@ function QuickCheckInForm({
       if (savingKey && !(err instanceof QuickCheckInError && err.lease)) removeDraft(savingKey)
       const friendly = /violates foreign key constraint/i.test(msg) ? 'Data yang dirujuk tidak ditemukan. Muat ulang lalu coba lagi.' : msg
       if (err instanceof QuickCheckInError && err.lease) {
-        toast.error(`Sewa tersimpan, tetapi langkah berikutnya gagal: ${friendly} Periksa tagihan & pembayaran di halaman sewa.`)
+        toast.error(
+          `Sewa tersimpan, tetapi langkah berikutnya gagal: ${friendly} ${simple ? 'Periksa “Belum dibayar” di layar ini. Kalau uangnya sudah diterima, tekan “Terima pembayaran”.' : 'Periksa tagihan & pembayaran di halaman sewa.'}`,
+        )
         // the stay exists: the scan's data and photo go with its tenant all the same
         draft.finish()
         await saveScanExtras(err.createdTenant)
@@ -601,7 +627,7 @@ function QuickCheckInForm({
   const sentence =
     confirming && plan
       ? checkInSentence({
-          room: room.name,
+          room: roomWords,
           tenant: existing?.full_name ?? name,
           duration: quantityText(quantity, input.bonusQuantity ?? 0, periodType),
           startDate,
@@ -649,7 +675,7 @@ function QuickCheckInForm({
         <div className="max-h-24 space-y-1 overflow-y-auto rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900" data-testid="quick-checkin-warnings">
           {initial.warnings.map((w) => (
             <p key={w} className="flex items-start gap-1.5 font-medium">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {w}
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden /> {simple ? forSimple(w) : w}
             </p>
           ))}
         </div>
@@ -682,7 +708,7 @@ function QuickCheckInForm({
     <Modal
       open
       onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : close}
-      title={confirming ? 'Sudah benar?' : simple ? `Check-in baru · Kamar ${room.name}` : `Check-in cepat · Kamar ${room.name}`}
+      title={confirming ? 'Sudah benar?' : simple ? `Check-in baru · Kamar ${roomWords}` : `Check-in cepat · Kamar ${room.name}`}
       size="sm"
       alert={alert}
       onDiscard={draft.finish}
@@ -860,6 +886,19 @@ function QuickCheckInForm({
               hint="Boleh dikosongkan; lengkapi nanti di halaman penyewa."
             />
           )}
+          {match && (
+            <div className="space-y-3 rounded-lg border-2 border-amber-700 bg-amber-50 p-3 text-slate-900" data-testid="quick-checkin-waiting-match" data-invalid={touched && unanswered ? '' : undefined}>
+              <p className="font-semibold">
+                {match.name} ada di daftar tunggu (mau masuk {wantedText(match.wanted_from, today)}
+                {match.phone ? `, HP ${localPhone(match.phone)}` : ''}). Ini orang yang sama?
+              </p>
+              {[true, false].map((same) => (
+                <Button key={String(same)} type="button" fullWidth variant={sameAsWaiting === same ? 'primary' : 'outline'} aria-pressed={sameAsWaiting === same} onClick={() => setWaitingAnswer({ id: match.id, same })}>
+                  {same ? 'Ya, orang yang sama' : 'Bukan, orang lain'}
+                </Button>
+              ))}
+            </div>
+          )}
           <PlateInput value={plate} onChange={setPlate} />
           <div className="flex flex-col gap-1">
             <span className="text-sm font-medium text-slate-700">Jenis sewa</span>
@@ -915,7 +954,7 @@ function QuickCheckInForm({
               Deposit sudah diterima
             </label>
           )}
-          {collects && <Select label="Metode" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)} options={CASH_METHODS} />}
+          {collects && <Select label="Metode" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)} options={cashMethodOptions(simple)} />}
           {collects && <ProofPhotoField value={photo} onChange={changePhoto} required={inputOnly} error={touched && inputOnly ? PROOF_REQUIRED_MESSAGE : undefined} />}
           {plan && (
             <div className="space-y-0.5 rounded-lg bg-slate-50 p-3 text-sm text-slate-700" data-testid="quick-checkin-summary">

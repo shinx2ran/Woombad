@@ -368,9 +368,17 @@ describe('deposit', () => {
     expect(got(5_000_000, 0)).toContain('besar sekali dibanding harga sewa Rp 1.700.000 / bulan')
     expect(got(0)).toBeNull()
   })
-  it('an expense above Rp 5.000.000 is asked about', () => {
-    expect(expenseAmountWarning(5_000_000)).toBeNull()
-    expect(expenseAmountWarning(7_500_000)).toBe('Pengeluaran Rp 7.500.000 besar sekali. Kelebihan angka nol?')
+  // everyday amounts with a zero too many (200.000, 450.000) or too few (20.000)
+  it('an expense above Rp 1.000.000 or below Rp 5.000 is asked about; wages and refunds only above Rp 5.000.000', () => {
+    for (const amount of [5_000, 150_000, 1_000_000, 0]) expect(expenseAmountWarning(amount)).toBeNull()
+    expect(expenseAmountWarning(2_000_000)).toBe('Pengeluaran Rp 2.000.000 besar sekali. Kelebihan angka nol?')
+    expect(expenseAmountWarning(4_500_000, 'maintenance')).toContain('Kelebihan angka nol?')
+    for (const amount of [200, 2_000, 4_999]) expect(expenseAmountWarning(amount)).toContain('sangat kecil. Kurang angka nol?')
+    for (const category of ['wages', 'deposit_refund', 'rent_refund'] as const) {
+      expect(expenseAmountWarning(5_000_000, category)).toBeNull()
+      expect(expenseAmountWarning(5_000_001, category)).toContain('Kelebihan angka nol?')
+      expect(expenseAmountWarning(3_000, category)).toContain('Kurang angka nol?')
+    }
   })
   it('is part of the questions of a check-in', () => {
     expect(codes(checkin({ deposit: 200_000 }))).toEqual([])
@@ -398,7 +406,18 @@ describe('order', () => {
 
 describe('entryDateWarning: a check-out, payment or expense date that looks mistyped (SPEC 7.38)', () => {
   it('nothing for today, a few days ahead or a couple of months back', () => {
-    for (const date of ['2026-10-22', '2026-10-25', '2026-08-23']) expect(entryDateWarning('check-out', date, '2026-10-22'), date).toBeNull()
+    for (const date of ['2026-10-22', '2026-10-25', '2026-08-23']) expect(entryDateWarning('pengeluaran', date, '2026-10-22'), date).toBeNull()
+    for (const date of ['2026-10-22', '2026-10-25', '2026-10-15']) expect(entryDateWarning('check-out', date, '2026-10-22'), date).toBeNull()
+  })
+
+  it('a check-out one month too early is asked about: the paid nights after it would be given up', () => {
+    expect(entryDateWarning('check-out', '2026-12-01', '2027-01-01')).toBe('Tanggal check-out 1 Des 2026 sudah 31 hari yang lalu. Sudah benar?')
+    expect(entryDateWarning('check-out', '2026-10-14', '2026-10-22')).toContain('8 hari yang lalu')
+  })
+
+  it('a charge to be paid later', () => {
+    expect(entryDateWarning('biaya', '2036-10-18', '2026-10-18')).toBe('Tanggal biaya 18 Okt 2036 masih 3653 hari lagi. Sudah benar?')
+    expect(entryDateWarning('biaya', '2026-10-21', '2026-10-18')).toBeNull()
   })
 
   it('a year typed one off is asked about, named with its year', () => {
@@ -422,6 +441,10 @@ describe('entryDateWarning: a check-out, payment or expense date that looks mist
 describe('a slip of a zero in a charge or a payment (SPEC 7.38)', () => {
   it('a charge of Rp 50.000 typed with one zero too many is asked about', () => {
     expect(chargeAmountWarning(50_000)).toBeNull()
+    expect(chargeAmountWarning(5_000)).toBe('Biaya tambahan Rp 5.000 sangat kecil. Kurang angka nol?')
+    expect(chargeAmountWarning(9_999)).not.toBeNull()
+    expect(chargeAmountWarning(10_000)).toBeNull()
+    expect(chargeAmountWarning(0)).toBeNull()
     expect(chargeAmountWarning(499_000)).toBeNull()
     expect(chargeAmountWarning(500_000)).toBe('Biaya tambahan Rp 500.000 besar sekali. Kelebihan angka nol?')
   })

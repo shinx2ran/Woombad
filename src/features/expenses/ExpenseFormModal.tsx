@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react'
 import { clsx } from 'clsx'
 import { Camera, ScanLine, Trash2 } from 'lucide-react'
 import { focusFirstInvalid, CancelButton, Button, ConfirmBody, ConfirmFooter, DateShortcuts, Field, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
@@ -6,7 +6,7 @@ import { expenseSentence } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate, useTable } from '../../hooks/useTable'
-import { formatRupiah } from '../../lib/format'
+import { formatRupiah, todayISO } from '../../lib/format'
 import type { ExpenseCategory } from '../../types/db'
 import {
   EXPENSE_TEMPLATES,
@@ -18,8 +18,10 @@ import {
   depositRefundGuard,
   depositRefundSummary,
   earlierRentRefunds,
+  expenseDateLimit,
   isRefundCategory,
   leaseLabel,
+  rentRefundError,
   rentRefundNote,
   saveErrorMessage,
   splitEvenly,
@@ -30,6 +32,8 @@ import {
 import { saveExpense } from './saveExpense'
 import { shrinkReceiptImage } from './receiptImage'
 import { saveFailureText } from '../../lib/networkError'
+import { readDraft, removeDraft, saveDraft } from '../../lib/formDraft'
+import { expenseDraftKey, expenseDraftSaved, type ExpenseKept } from '../quick/checkinRecovery'
 import { StayConfirm } from '../leases/StayConfirm'
 import { useEntryDateConfirm } from '../leases/useEntryDateConfirm'
 import { useStayConfirm } from '../leases/useStayConfirm'
@@ -45,6 +49,8 @@ export interface ExpenseFormModalProps {
   /** row id when mode = 'edit' */
   editingId?: string
   onClose: () => void
+  /** SPEC 7.38: keep what a "Hanya input" member typed on the phone, for when it closes the app */
+  keepDraft?: boolean
   /** Called after a successful save with the expense_date of the saved row(s) and what was saved, before onClose. */
   onSaved?: (expenseDate: string, saved: ExpenseDraft) => void
   /** "Scan nota" instead (SPEC 7.16): the page closes this form and opens the scan sheet */
@@ -70,8 +76,8 @@ function initialPropertyValue(initial: ExpenseDraft, mode: ExpenseFormMode, sele
  * Create / edit / duplicate form. Mounted fresh for every open (the page gives it a new `key`),
  * so state can be initialised from props without sync effects.
  */
-export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onSaved, onScan, confirmAmount = false }: ExpenseFormModalProps) {
-  const { repo, role, properties, selectedPropertyId, isLocalMode } = useOrg()
+export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onSaved, onScan, confirmAmount = false, keepDraft = false }: ExpenseFormModalProps) {
+  const { repo, org, role, properties, selectedPropertyId, isLocalMode } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
   const leasesQuery = useTable('leases')
@@ -79,25 +85,32 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const roomsQuery = useTable('rooms')
   const paymentsQuery = useTable('payments')
   const expensesQuery = useTable('expenses')
+  const { simple, showSaved } = useSimpleUi()
 
-  const [expenseDate, setExpenseDate] = useState(initial.expense_date)
-  const [property, setProperty] = useState(() => initialPropertyValue(initial, mode, selectedPropertyId))
-  const [category, setCategory] = useState<ExpenseCategory>(initial.category)
-  const [leaseId, setLeaseId] = useState(initial.lease_id ?? '')
-  const [amount, setAmount] = useState(initial.amount)
+  // SPEC 7.38: what a "Hanya input" member types stays on the phone until it is saved or thrown away
+  const draftKey = keepDraft && simple && mode === 'create' ? expenseDraftKey(org.id) : null
+  const [kept, setKept] = useState(() => {
+    const stored = draftKey ? readDraft<ExpenseKept>(draftKey) : null
+    return stored && !(expensesQuery.data && expenseDraftSaved(stored, expensesQuery.data)) ? stored : null
+  })
+
+  const [expenseDate, setExpenseDate] = useState(kept?.expenseDate ?? initial.expense_date)
+  const [property, setProperty] = useState(() => kept?.property ?? initialPropertyValue(initial, mode, selectedPropertyId))
+  const [category, setCategory] = useState<ExpenseCategory>(kept?.category ?? initial.category)
+  const [leaseId, setLeaseId] = useState(kept?.leaseId ?? initial.lease_id ?? '')
+  const [amount, setAmount] = useState(kept?.amount ?? initial.amount)
   /** the amount the person ticked, null while unticked */
   const [confirmedAmount, setConfirmedAmount] = useState<number | null>(null)
   if (confirmedAmount !== null && confirmedAmount !== amount) setConfirmedAmount(null)
   const amountUnconfirmed = confirmAmount && amount > 0 && confirmedAmount !== amount
-  const [description, setDescription] = useState(initial.description)
-  const [vendor, setVendor] = useState(initial.vendor ?? '')
-  const [split, setSplit] = useState(false)
+  const [description, setDescription] = useState(kept?.description ?? initial.description)
+  const [vendor, setVendor] = useState(kept?.vendor ?? initial.vendor ?? '')
+  const [split, setSplit] = useState(kept?.split ?? false)
   const [file, setFile] = useState<File | null>(null)
   const [removeReceipt, setRemoveReceipt] = useState(false)
   const [errors, setErrors] = useState<ExpenseFormErrors>({})
   const [saving, setSaving] = useState(false)
   const [preparingPhoto, setPreparingPhoto] = useState(false)
-  const { simple, showSaved } = useSimpleUi()
   /** SPEC 7.38: the expense in one sentence, for "Ubah" or "Simpan" */
   const [confirming, setConfirming] = useState(false)
   const lock = useSaveLock()
@@ -110,12 +123,49 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
 
   /** a save was tried with a date that waits for its tick */
   const [dateTried, setDateTried] = useState(false)
-  const dateCheck = useEntryDateConfirm('pengeluaran', expenseDate)
+  const dateLimit = simple ? expenseDateLimit(expenseDate, todayISO()) : null
+  const dateCheck = useEntryDateConfirm('pengeluaran', dateLimit ? '' : expenseDate)
 
   /** SPEC 7.38: a zero too many; the draft of a chat message says it above its own tick (confirmAmount) */
-  const amountWarning = simple ? expenseAmountWarning(amount) : null
+  const amountWarning = simple ? expenseAmountWarning(amount, category) : null
   const amountCheck = useStayConfirm(amountWarning && !confirmAmount ? [amountWarning] : [])
   const [amountTried, setAmountTried] = useState(false)
+
+  /** the expenses as they were when this was typed (ExpenseKept.before) */
+  const before = useRef(kept?.before ?? null)
+  /** saved or thrown away: nothing more is kept of this form */
+  const done = useRef(false)
+  useEffect(() => {
+    if (!draftKey || done.current) return
+    before.current ??= expensesQuery.data?.map((e) => e.id) ?? null
+    if (amount > 0 || description.trim() || vendor.trim()) {
+      saveDraft(draftKey, { expenseDate, property, category, leaseId, amount, description, vendor, split, before: before.current } satisfies ExpenseKept)
+    } else removeDraft(draftKey)
+  }, [draftKey, expenseDate, property, category, leaseId, amount, description, vendor, split, expensesQuery.data])
+  const forget = () => {
+    done.current = true
+    if (draftKey) removeDraft(draftKey)
+  }
+  /** closed on purpose: a restored expense is still unsaved, so its note stays; anything else leaves none */
+  const close = () => {
+    if (!kept) forget()
+    onClose()
+  }
+  const startOver = () => {
+    if (draftKey) removeDraft(draftKey)
+    setKept(null)
+    before.current = null
+    setExpenseDate(initial.expense_date)
+    setProperty(initialPropertyValue(initial, mode, selectedPropertyId))
+    setCategory(initial.category)
+    setLeaseId(initial.lease_id ?? '')
+    setAmount(initial.amount)
+    setDescription(initial.description)
+    setVendor(initial.vendor ?? '')
+    setSplit(false)
+    setErrors({})
+    setFailure(null)
+  }
 
   const clearError = (field: keyof ExpenseFormErrors) =>
     setErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev))
@@ -206,6 +256,13 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const save = async (confirmed: boolean) => {
     const values = { expense_date: expenseDate, property, category, lease_id: isRefund ? leaseId : '', amount, description }
     const nextErrors = validateExpenseForm(values)
+    if (dateLimit) nextErrors.expense_date = dateLimit
+    // the same is asked of fresh rows below
+    const limitRefund = simple && category === 'rent_refund'
+    if (limitRefund && leaseId && !nextErrors.amount && paymentsQuery.data && expensesQuery.data) {
+      const tooMuch = rentRefundError(leaseId, amount, paymentsQuery.data, expensesQuery.data)
+      if (tooMuch) nextErrors.amount = tooMuch
+    }
     setErrors(nextErrors)
     setFailure(null)
     if (Object.keys(nextErrors).length > 0 || amountUnconfirmed) {
@@ -243,6 +300,15 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
           return
         }
       }
+      if (limitRefund) {
+        const where = { lease_id: leaseId }
+        const tooMuch = rentRefundError(leaseId, amount, await repo.list('payments', { where }), await repo.list('expenses', { where }))
+        if (tooMuch) {
+          setErrors({ amount: tooMuch })
+          setConfirming(false)
+          return
+        }
+      }
       // A refund always belongs to the kos of the lease it goes back to.
       const lease = isRefund ? (leasesQuery.data ?? []).find((l) => l.id === leaseId) : undefined
       const draft: ExpenseDraft = {
@@ -271,6 +337,8 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
           ? `${count} pengeluaran dicatat (dibagi rata ke semua kos).`
           : 'Pengeluaran dicatat.'
 
+      // before the lists are read again: the note of this form must not outlive its save
+      forget()
       await invalidate('expenses')
       if (receiptWarning) toast.error(receiptWarning)
       else if (!simple) toast.success(successMessage)
@@ -293,7 +361,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const splitParts = canSplit && split ? splitEvenly(amount, properties.length) : null
   const buttons = (
     <>
-      <CancelButton onClick={onClose} disabled={saving}>
+      <CancelButton onClick={close} disabled={saving}>
         Batal
       </CancelButton>
       <Button type="submit" form="expense-form" loading={saving || preparingPhoto}>
@@ -306,7 +374,8 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   return (
     <Modal
       open
-      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : close}
+      onDiscard={forget}
       title={confirming ? 'Sudah benar?' : title}
       alert={simple && !confirming ? (failure ?? (missing ? `Belum bisa disimpan: ${missing}` : undefined)) : undefined}
       footer={
@@ -343,12 +412,24 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
             amount,
             description,
             category: categoryOptionLabel(category),
+            stay: pickedLease && {
+              room: (roomsQuery.data ?? []).find((r) => r.id === pickedLease.room_id)?.name ?? '?',
+              tenant: (tenantsQuery.data ?? []).find((t) => t.id === pickedLease.tenant_id)?.full_name,
+            },
             property: canSplit && split ? 'semua kos, dibagi rata' : (propertyOptions.find((o) => o.value === property)?.label ?? 'kos belum dipilih'),
             date: expenseDate,
           })}
         />
       ) : (
       <form id="expense-form" onSubmit={submit} className="space-y-4" noValidate>
+        {kept && (
+          <div className="space-y-3 rounded-lg bg-amber-50 px-3 py-2 text-amber-900" data-testid="expense-draft-restored">
+            <p>Isian yang tadi belum disimpan dimunculkan lagi. Periksa dulu; foto nota harus diambil lagi.</p>
+            <Button type="button" variant="outline" onClick={startOver}>
+              Buang isian
+            </Button>
+          </div>
+        )}
         {onScan && (
           <button
             type="button"
@@ -396,7 +477,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
                 setExpenseDate(e.target.value)
                 clearError('expense_date')
               }}
-              error={errors.expense_date}
+              error={errors.expense_date ?? dateLimit ?? undefined}
             />
             <DateShortcuts
               value={expenseDate}

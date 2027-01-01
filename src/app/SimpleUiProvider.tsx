@@ -3,7 +3,7 @@
  * saved, with one button back to the start (/catat).
  */
 import { useMemo, useState, type ReactNode } from 'react'
-import { useNavigate } from 'react-router'
+import { useLocation, useNavigate } from 'react-router'
 import { CheckCircle2 } from 'lucide-react'
 import { SimpleUiContext } from '../components/ui/simpleUi'
 import { useBackStep } from '../components/ui/backSteps'
@@ -22,6 +22,7 @@ export function SimpleUiProvider({
   children: ReactNode
 }) {
   const navigate = useNavigate()
+  const { key } = useLocation()
   const [saved, setSaved] = useState<ReactNode>(null)
   // the button stands where "Simpan" stood: the second tap of a double tap must not skip past what was saved
   const settled = useSettled(saved)
@@ -32,7 +33,13 @@ export function SimpleUiProvider({
     navigate(INPUT_ONLY_HOME, { replace: true })
   }
   // the phone's back button is "Kembali ke awal" here, not a way back into the form that was just saved
-  useBackStep(saved !== null, goHome)
+  useBackStep(saved !== null, () => {
+    // BackStepGuard's router is still undoing that Back: an address replaced now lands on the page behind, and this
+    // page's comes back with it. So the undoing is waited for (the browser's entry is this page's again).
+    const entry = (window.history.state as { key?: string } | null)?.key ?? 'default'
+    if (entry === key) goHome()
+    else window.addEventListener('popstate', goHome, { once: true })
+  })
   const value = useMemo(() => ({ simple, showSaved: (message: ReactNode) => simple && setSaved(message) }), [simple])
   return (
     <SimpleUiContext.Provider value={value}>

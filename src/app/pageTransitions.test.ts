@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createMemoryRouter, type DataRouter } from 'react-router'
-import { REDRAW_CHECK_MS, UPDATE_LIMIT_MS, installPageTransitions, previousPathname, reportRenderedLocation, seedHistoryKey, targetPathname, withoutBasename } from './pageTransitions'
+import { REDRAW_CHECK_MS, UPDATE_LIMIT_MS, installPageTransitions, isFirstPage, previousPathname, reportRenderedLocation, seedHistoryKey, targetPathname, withoutBasename } from './pageTransitions'
 
 /** updates held back by a transition that has not run its callback yet (see deferUpdates) */
 let heldUpdates: Array<() => unknown> = []
@@ -66,6 +66,17 @@ beforeEach(() => {
 afterEach(() => {
   uninstall()
   router.dispose()
+})
+
+describe('isFirstPage', () => {
+  it('knows a page that was opened by its address, also after seedHistoryKey gave its entry a key', () => {
+    const at = (state: object | null) => ({ history: { state } }) as unknown as Window
+    expect(isFirstPage({ key: 'k1', state: null }, at({ key: 'k1', idx: 0 }))).toBe(true)
+    expect(isFirstPage({ key: 'default', state: null }, at(null))).toBe(true)
+    // the entry BackStepGuard put on top of it
+    expect(isFirstPage({ key: 'k2', state: { backStep: true } }, at({ key: 'k2', idx: 1 }))).toBe(true)
+    expect(isFirstPage({ key: 'k3', state: { from: 'awal' } }, at({ key: 'k3', idx: 1 }))).toBe(false)
+  })
 })
 
 describe('installPageTransitions', () => {

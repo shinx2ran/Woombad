@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { LogOut, Info, KeyRound } from 'lucide-react'
-import { Button, Card, CardBody, CardHeader } from '../../components/ui'
+import { Button, Card, CardBody, CardHeader, useSimpleUi } from '../../components/ui'
 import { useConfirmSignOut } from '../../hooks/useConfirmSignOut'
 
 export const APP_VERSION = 'v0.3'
@@ -10,6 +10,8 @@ export const APP_VERSION = 'v0.3'
 
 export function AboutCard({ onSignOut, email, repoMode }: { onSignOut: () => Promise<void>; email: string | null; repoMode: 'supabase' | 'local' }) {
   const navigate = useNavigate()
+  // SPEC 7.38: /reset-sandi is not one of the pages of a "Hanya input" member
+  const { simple } = useSimpleUi()
   const [signingOut, setSigningOut] = useState(false)
   const signOut = async () => {
     setSigningOut(true)
@@ -28,7 +30,7 @@ export function AboutCard({ onSignOut, email, repoMode }: { onSignOut: () => Pro
         </p>
         <p className="text-slate-500">Masuk sebagai {email ?? '-'}</p>
         <div className="flex flex-wrap gap-2">
-          {repoMode === 'supabase' && (
+          {repoMode === 'supabase' && !simple && (
             <Link
               to="/reset-sandi"
               className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 focus-visible:ring-offset-2"

@@ -9,6 +9,28 @@ export const SLOW_SERVER_RE = /Server tidak menjawab/
 // or a message SupabaseRepo already translated.
 const NETWORK_RE = /Failed to fetch|Load failed|NetworkError|Tidak dapat terhubung ke server|Server tidak menjawab/i
 
+/** The answer to a write got lost: it may be stored, so never "Belum tersimpan". */
+export const UNSURE_SAVE_MESSAGE = 'Sinyal putus. Mungkin sudah tersimpan: periksa dulu sebelum menyimpan lagi.'
+
+/**
+ * Marks a lost connection that happened after a write was sent: the server may have stored it. The error and its words
+ * stay as they are; the screen reads `isMaybeSaved`. Anything else (a refusal, an action refused before it was sent) is
+ * left alone.
+ */
+export function markMaybeSaved<E>(err: E): E {
+  if (isFetchFailure(err)) Object.assign(err as object, { maybeSaved: true })
+  return err
+}
+
+export const isMaybeSaved = (err: unknown): boolean => (err as { maybeSaved?: boolean } | null)?.maybeSaved === true
+
+/**
+ * The words after a failed try that followed an unsure one: refused before anything was sent (no signal), it says
+ * nothing about what the earlier try stored, so those words stay.
+ */
+export const keepUnsure = (previous: string | null, next: string, err: unknown): string =>
+  previous && /mungkin sudah tersimpan/i.test(previous) && (err as { code?: unknown } | null)?.code === 'OFFLINE_REFUSED' ? previous : next
+
 /** The box beside "Simpan" after a failed save. A write given up on may have arrived: that one is not "not saved". */
 export function saveFailureText(message: string): string {
   return SLOW_SERVER_RE.test(message) ? message : `Belum tersimpan: ${message}`

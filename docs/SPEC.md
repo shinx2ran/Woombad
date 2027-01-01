@@ -283,7 +283,7 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   mengubah tanggal mulai sewa.' (7.6)
 - **Pengecualian "Boleh koreksi harga & tanggal"** (7.37): staf dengan `organization_members.can_correct` boleh mengubah
   `price_per_period`, `deposit_amount`, `period_type` dan `start_date` sewa, dan meng-update `payments` serta `invoices`
-  sebatas kolom angka, tanggal, metode, dan catatan. Untuk staf tanpa izin itu semua batasan di bagian ini tetap.
+  sebatas kolom angka, tanggal, metode, dan catatan; pembayaran hanya selama sewanya berjalan. Untuk staf tanpa izin itu semua batasan di bagian ini tetap.
 - `payments` & `expenses`: update **admin saja** (`payments` juga staf berizin koreksi, 7.37) (hapus kebijakan "pemilik baris"); trigger BEFORE INSERT memaksa
   `created_by = auth.uid()` bila `auth.uid()` tidak null; `created_by` dan `org_id` tidak dapat diubah lewat update.
   Karena itu foto struk pengeluaran baru diunggah **sebelum** insert dan `receipt_path` ikut di insert (staf tidak bisa
@@ -446,7 +446,7 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   - Jumlah > 0 dan, untuk pembayaran sewa, paling banyak sisa tagihan **tanpa** pembayaran ini (tidak boleh lebih bayar).
   - Jaminan yang diterima tidak boleh turun di bawah yang sudah dipakai/dikembalikan (`depositBalance`).
   - Pembayaran "Potong jaminan" (metode `deposit`) terkunci jumlah & metodenya; metode lain tidak bisa diubah menjadi `deposit`.
-  - Staf berizin koreksi: tanggal bayar tidak boleh sesudah hari ini, metode tidak bisa menjadi "Lainnya", dan total tagihan tidak
+  - Staf berizin koreksi: hanya selama penyewanya masih menyewa (sewa `active`; 7.37.2), tanggal bayar tidak boleh sesudah hari ini, metode tidak bisa menjadi "Lainnya", dan total tagihan tidak
     bisa menjadi Rp 0 (7.37.2); perubahan besar ditanya dulu (7.37.4).
   - Setelah simpan, status tagihan dihitung ulang (trigger `payments_recalc` online; `syncInvoiceStatus` di Mode Demo).
 - **Ubah tagihan** sekarang juga mengubah **Harga sewa (tagihan ini)** (`base_amount`) bila salah ketik; total = harga sewa + add-on +
@@ -1334,7 +1334,7 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
 - **Permintaan pemilik** (11 Nov 2026, sewa mingguan Rp 1.000.000 + deposit Rp 200.000): deposit tidak bisa dicatat dari **Ubah
   pembayaran**, dan check-in cepat tidak punya kolom deposit (kolomnya hanya muncul untuk bulanan/tahunan).
 - **Check-in cepat**: "Uang jaminan (deposit)" + "Deposit sudah diterima" tampil untuk harian, mingguan, bulanan dan tahunan.
-- **Ubah pembayaran** (pembayaran sewa, sewa aktif, bukan potong jaminan): kolom "Deposit diterima (uang jaminan)" (awal 0).
+- **Ubah pembayaran** (pembayaran sewa, sewa aktif, bukan potong jaminan; bukan untuk anggota "Hanya input", 7.38.2): kolom "Deposit diterima (uang jaminan)" (awal 0).
   Saat disimpan, deposit dicatat sebagai pembayaran **terpisah** (`kind='deposit'`, catatan "Uang jaminan") dengan tanggal dan
   metode pembayaran itu; pembayaran sewanya tidak berubah kecuali kolom lain juga diubah. Simpan aktif bila deposit > 0 walau
   kolom lain tidak berubah. Ringkasan: "Sewa Rp X + deposit Rp Y = diterima Rp Z".
@@ -2088,14 +2088,14 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 #### 7.36.4 Anggota "Hanya input"
 - Saklar **Hanya input** per anggota **staf** di Pengaturan (`organization_members.input_only`, diubah pemilik/admin
   lewat `set_member_input_only`, bukan untuk diri sendiri; mengubah peran dari staf mematikannya). Perlu internet.
-- **Dijaga di layar**: menu hanya Catat, Sewa, Daftar tunggu (7.38), Pengaturan; halaman yang boleh dibuka hanya
-  `/catat`, `/daftar-tunggu`, `/sewa` dan turunannya, `/belum-terkirim`, dan `/pengaturan` (hanya kartu Belum terkirim
-  dan akun); halaman lain dialihkan ke Catat; tautan Cek kamar, Daftar tunggu, dan profil penyewa di layar Sewa
-  disembunyikan.
+- **Dijaga di layar**: menu hanya Catat, Daftar tunggu (7.38), Pengaturan; halaman yang boleh dibuka hanya `/catat`,
+  `/daftar-tunggu`, satu sewa `/sewa/<id>` dalam tampilan singkatnya (7.38.1), `/belum-terkirim`, dan `/pengaturan` (hanya
+  kartu Belum terkirim dan akun). Daftar Sewa (`/sewa`), Sewa baru (`/sewa/baru`), dan halaman lain dialihkan ke Catat, apa
+  pun ejaannya (garis miring di akhir, huruf besar, `%62aru`; `app/inputOnly.ts`).
 - **Dijaga di database** (kebijakan restriktif, hanya mengurangi): tidak bisa membaca data historis; pengeluaran hanya
   yang ia catat sendiri ditambah semua pengembalian deposit dan pengembalian sewa (supaya check-out tidak menghitung
   deposit dua kali); tidak bisa menghapus penghuni atau add-on sewa; tidak bisa mengubah kamar atau organisasi.
-  Batasan staf yang lama tetap berlaku. Di halaman sewa, tombol **Hapus add-on** tidak ditampilkan untuk mereka.
+  Batasan staf yang lama tetap berlaku. Halaman sewa yang lengkap (tagihan, add-on, **Hapus add-on**) tidak ditampilkan untuk mereka.
   Pembayaran yang dicatatnya wajib berfoto (7.36.6), dan ia hanya bisa menambah berkas di Storage: tidak bisa mengganti
   atau menghapus berkas di bucket mana pun. Karena itu foto KTP yang diunggahnya bernama `baru-<tenant>-<acak>.jpg`
   (bukan `<tenant>.jpg`): selalu berkas baru.
@@ -2187,32 +2187,66 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 #### 7.37.2 Aturan database (`supabase/schema.sql`, uji `supabase/tests/37-koreksi.sql`)
 - `organization_members.can_correct boolean not null default false`, `check (not can_correct or role = 'staff')`.
 - `can_correct_terms(org)`: pemanggil pemilik/admin, atau staf dengan `can_correct`. Dipakai oleh `leases_terms_guard`
-  (harga, deposit, jenis, tanggal mulai; pada sewa `ended` juga tanggal check-out, tanggal akhir, dan status: staf tanpa
-  izin ditolak; sewa `cancelled`: status, tanggal check-out, dan tanggal akhir hanya oleh pemilik/admin, supaya HP yang
+  (harga, deposit, jenis, tanggal mulai; pada sewa `ended` juga tanggal check-out dan tanggal akhir: staf tanpa izin
+  ditolak; **status** sewa `ended` hanya oleh pemilik/admin, juga bagi yang berizin koreksi: dibuka lagi, pembayarannya bisa diubah
+  atau sewanya dibatalkan; sewa `cancelled`: status, tanggal check-out, dan tanggal akhir hanya oleh pemilik/admin, supaya HP yang
   masih menampilkan sewanya berjalan tidak menjadikannya selesai atau aktif lagi; `created_at` hanya oleh pemilik/admin,
-  karena batas 7 hari di 7.38.5 memakainya), kebijakan update `invoices` dan `payments`, `redate_lease`, dan `revise_checkout`.
+  karena batas 7 hari di 7.38.5 memakainya; pada sewa baru `leases_entry_time` mengisinya dengan jam server; harga, deposit,
+  jenis, dan tanggal mulai sewa `cancelled` juga hanya oleh pemilik/admin), kebijakan update `invoices` dan `payments`, `redate_lease`, dan `revise_checkout`.
 - `payments_correction_guard` (bukan pemilik/admin): hanya `amount`, `paid_at`, `method`, `notes` (kolom bukti bayar
   dijaga `payments_proof_guard`; jumlah baru membuat foto 'pending' lagi, tanggal atau metode baru hanya bila hasilnya
   'match': 'mismatch' dan 'unreadable' beserta alasannya tetap sampai pemilik memeriksa) → 'Hanya jumlah, tanggal,
   metode, dan catatan pembayaran yang dapat dikoreksi.' Uang tidak boleh lepas dari hitungan pemilik, jadi juga ditolak:
   tanggal bayar sesudah hari ini (WIB) atau dimundurkan ke lebih dari **180** hari sebelum pembayarannya dicatat (tahun salah
   ketik; `PAYMENT_DATE_MAX_DAYS_BEFORE_ENTRY`, `v_max_days`), metode menjadi "Lainnya", metode dari/ke potong jaminan, dan jumlah potong jaminan.
+  **Sesudah penyewa keluar** (sewa pembayaran itu, langsung atau lewat tagihannya, `ended` atau `cancelled`) pembayarannya
+  tidak bisa diubah sama sekali oleh yang bukan pemilik/admin → 'Penyewa ini sudah check-out atau sewanya dibatalkan. Hanya
+  pemilik/admin yang dapat mengubah pembayarannya.' (keputusan pemilik; semua staf, bukan hanya "Hanya input").
+  **Menambah** pembayaran tetap boleh (pelunasan, pengembalian jaminan). Di aplikasi `PAYMENT_STAY_OVER_MESSAGE`:
+  `validatePaymentEdit`, lalu sewanya dibaca ulang tepat sebelum menulis (bisa saja baru di-check-out di HP lain).
 - `invoices_correction_guard` (bukan pemilik/admin): hanya kolom jumlah (`base`, `addons`, `extra`, `discount`, `total`),
   `period_start`, `period_end`, `due_date`, `notes`, dan status turunan; membatalkan/menghidupkan lagi tagihan void
   ditolak. `quantity` termasuk (7.38.5): jumlah malam/minggu/bulan mengikuti tanggal yang dikoreksi.
-  Total menjadi **Rp 0** ditolak: terbaca lunas, jadi utangnya hilang tanpa pembayaran dan tanpa pembatalan.
+  Total menjadi **Rp 0** ditolak, juga tagihan **baru** Rp 0 oleh anggota "Hanya input" (`invoices_insert_guard`): terbaca lunas, jadi utangnya hilang tanpa pembayaran dan tanpa pembatalan.
+  Tagihan sewa yang `cancelled`: hanya status dan catatannya yang masih bisa berubah.
 - **Penulisan langsung** yang tidak ditawarkan layar ditolak database untuk yang bukan pemilik/admin (Mode Demo: `LocalRepo` sama):
   - status sewa menjadi `cancelled` (`leases_terms_guard`, 'Hanya pemilik/admin yang dapat membatalkan sewa.'): utangnya hilang
     dari hitungan. Satu-satunya jalan: `cancel_mistaken_checkin` (7.38.5).
-  - bentrok kamar (`leases_overlap_guard`): sewa selesai yang dijadikan aktif lagi diperiksa seperti sewa baru; tanggal mulai
-    yang dipindah (juga bersama tanggal akhir) diperiksa seperti `redate_lease`.
+  - bentrok kamar (`leases_overlap_guard`): tanggal mulai yang dipindah (juga bersama tanggal akhir) diperiksa seperti
+    `redate_lease`; tanggal check-out sewa selesai yang diundur, seperti `revise_checkout` (sewa selesai tanpa tanggal check-out
+    menahan kamarnya sampai akhir sewanya, jadi malam sesudah itu yang diperiksa). **Check-out** dengan tanggal yang melewati
+    sewa berikutnya di kamar itu juga ditolak; layarnya menolak lebih dulu, sebelum ada yang ditulis, dan menyebut pemesannya.
+  - **check-out** oleh anggota "Hanya input" bertanggal lebih dari **7** hari ke depan (`leases_terms_guard`, `v_max_ahead`;
+    `CHECKOUT_MAX_DAYS_AHEAD`): sewanya langsung selesai dan pembayarannya terkunci, jadi bulan atau tahun yang salah ketik
+    tidak bisa ia betulkan. Galatnya ada di samping isian tanggalnya. Check-out oleh staf mana pun wajib bertanggal, dan
+    tidak sebelum tanggal mulai sewa.
+  - tagihan **baru** untuk sewa yang `cancelled` (`invoices_insert_guard`). Biaya yang dicatat offline sebelum sewanya dibatalkan
+    di HP lain ditahan di Belum terkirim dengan alasannya. Sewa yang selesai tetap bisa ditagih (kerusakan).
+  - pembayaran baru oleh anggota "Hanya input" (`payments_proof_insert`): cara **Lainnya**, dan potong jaminan di atas uang
+    jaminan yang masih dipegang: keduanya melunasi tagihan tanpa uang yang terhitung.
+  - pembayaran baru oleh staf mana pun yang menyebut sewa lain dari sewa tagihannya: potongannya akan diambil dari jaminan
+    penyewa lain.
+  - pembayaran deposit yang diturunkan sampai di bawah yang sudah dipotong atau dikembalikan (`payments_correction_guard`).
+  - pengembalian oleh anggota "Hanya input" (`expenses_entry_time`; `LocalRepo.guardRefund`): jaminan di atas yang masih
+    dipegang, sewa di atas uang sewa yang diterima dikurangi yang sudah dikembalikan, atau bertanggal lebih dari **7** hari ke depan.
+  - **Dua HP sekaligus**: penjaga yang menghitung jaminan atau memeriksa status sewa mengunci baris sewanya dulu, lalu membaca.
+    Dua potongan bersamaan tidak bisa melebihi jaminannya, dan pembayaran tidak bisa diubah selagi check-out-nya sedang disimpan.
+  - tanggal sewa selesai (`leases_terms_guard`), dengan pesan `redate_lease` dan `revise_checkout`: tanggal mulai tetap; tanggal
+    check-out tidak dikosongkan, tidak sebelum tanggal mulai, dan tidak diundur ke sesudah hari ini; tanggal akhir tidak sesudah
+    tanggal check-out.
   - pembayaran **baru** bertanggal sesudah hari ini (`payments_proof_insert`): 'Tanggal bayar tidak boleh setelah hari ini.' Satu
     hari longgar untuk WIT dan jam HP yang sedikit maju, supaya antrean offline tidak tertahan. Potong jaminan tidak dibatasi:
-    tidak ada uang yang berpindah, dan tanggalnya mengikuti check-out yang direncanakan.
+    tidak ada uang yang berpindah, dan tanggalnya mengikuti check-out yang direncanakan. Anggota "Hanya input" juga tidak bisa
+    mencatat uang bertanggal lebih dari **180** hari lalu (tahun salah ketik), di samping isiannya dan di database; staf lain
+    tetap bisa.
   - `expenses.created_at` selalu jam server (`expenses_entry_time`), supaya "dicatat belakangan" (7.37.5) tidak bisa dihindari.
+    Pengeluaran anggota "Hanya input" bertanggal sesudah hari ini (satu hari longgar) atau lebih dari **180** hari lalu ditolak,
+    kecuali pengembalian jaminan dan sewa, yang mengikuti tanggal check-out. Di formulirnya galatnya ada di samping isian tanggal.
 - Total tagihan di bawah yang sudah dibayar tetap ditolak `invoices_recalc_trigger` untuk siapa pun. Total yang dikoreksi di
   satu HP sementara pembayarannya disimpan di HP lain: `recalc_invoice_status` menunggu (baris tagihannya dikunci), jadi
-  statusnya selalu dari total dan pembayaran terakhir.
+  statusnya selalu dari total dan pembayaran terakhir. Bila dua HP saling menunggu (mis. membatalkan check-in tepat saat
+  pembayarannya disimpan), database menghentikan salah satunya: "Ada perangkat lain yang sedang menyimpan data yang sama. Belum
+  tersimpan, coba sekali lagi." (`DEADLOCK_MESSAGE`).
 - `revise_checkout(p_lease_id, p_expected_checkout, p_new_checkout)` (security invoker): hanya sewa `ended`; tanggal
   tersimpan berubah di perangkat lain → SQLSTATE WB002; tidak boleh sama atau sebelum tanggal mulai; tidak boleh diundur ke
   hari sesudah hari ini (penyewanya sudah keluar; kamarnya akan tertahan tanpa penghuni; berlaku untuk semua); tanggal lebih lambat
@@ -2226,6 +2260,8 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 - **Isian** (terisi data tersimpan):
   - **Tanggal masuk**: sewa aktif boleh diubah (`redateLease`, 7.6: periode semua tagihan ikut bergeser, dan tanggal keluar
     ikut bergeser selama belum diketik); sewa selesai hanya dibaca.
+    Bila pergeseran itu sendiri akan bentrok dengan sewa berikutnya, tetapi **tanggal keluar yang diketik** membuatnya muat,
+    yang diketik itu yang diperiksa dan disimpan (pratinjau dan simpan sama); tanpa tanggal keluar yang diketik tetap ditolak.
   - **Tanggal keluar** (hari check-out, konvensi 7.3): sewa selesai → `revise_checkout`; sewa aktif → akhir sewa, dan akhir
     periode tagihan sewa terakhir ikut. Pada sewa selesai periode tagihan terakhir ikut hanya bila tagihannya memang sampai
     hari ia keluar; tamu yang pulang lebih awal tetap memakai malam yang sudah ditagih. Bila tanggal keluarnya dikoreksi
@@ -2239,15 +2275,33 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
     satu bulan penuh). Bila tidak pas sekian periode penuh (mis. satu bulan lebih tiga hari), hanya
     tagihannya yang berubah: **harga sewa tetap**, karena total itu bukan harga satu bulan. Periode bonus (diskon = harga × n,
     dengan harga dari tagihan itu sendiri) tidak dihitung dan diskonnya mengikuti harga baru; bila sewanya dipendekkan sampai semua periode yang tersisa dibayar, bonus dan diskonnya hilang. Diskon lain tetap jumlahnya. Tagihan berjenis lain dari sewa tidak mengubah harga sewa.
+    Begitu pula tagihan yang harganya sendiri "khusus untuk tagihan ini" (5.4): bila harga per periodenya sebelum dikoreksi bukan
+    harga sewa, hanya tagihannya yang berubah, dan layar serta kalimat sebelum menyimpan mengatakannya ("Hanya tagihan ini yang
+    berubah: harga per malam yang disepakati tetap Rp X"). Ini hanya untuk sewa dengan **lebih dari satu** tagihan. Satu-satunya
+    tagihan selalu menentukan harga sewa: di sana harga yang berbeda berasal dari koreksi dua langkah (tanggal keluar dulu,
+    totalnya kemudian) atau yang tersimpan sebagian.
+    **Totalnya dulu, tanggal keluar kemudian** (satu-satunya tagihan, total tidak ikut berubah): 2 malam × 180.000 dikoreksi
+    menjadi 540.000 (270.000 per malam), lalu menjadi 3 malam: harganya dihitung lagi dari tagihan (180.000) dan ditulis sebagai
+    "Harga per malam" di Sebelum → Sesudah. Hanya bila hasilnya mendekati harga sebelum koreksi pertama (dibaca dari baris "Koreksi
+    …" di catatan sewa; tanpa baris itu: persis tarif kamar). Totalnya dibandingkan dengan harga sebelum koreksi itu. Selain itu
+    harga yang disepakati tetap dan totalnya ditanya: semalam lebih lama yang totalnya lupa diubah, atau pulang lebih awal.
+    **Add-on per malam/minggu/bulan** mengikuti jumlah periode yang baru (`addons_amount`), dan disebut di Sebelum → Sesudah:
+    3 malam × (150.000 + kasur 50.000) = 600.000 menjadi 4 malam 800.000 → kasur 200.000, harga tetap 150.000. Hanya bila
+    tagihannya memang dibuat dengan add-on yang ada sekarang; bila tidak, biayanya tetap. Add-on yang berubah di perangkat
+    lain sejak layarnya dibuka → ditolak.
     **Tagihan sebelumnya tidak pernah dihitung ulang** (ditulis di layar bila ada lebih dari satu).
   - **Deposit disepakati**: `deposit_amount`, tidak boleh negatif. Bila berbeda dari deposit yang tercatat diterima, layar menyebutkannya.
   - **Deposit diterima**: jumlah pembayaran deposit, bisa diubah bila hanya ada satu; tidak boleh di bawah yang sudah dipotong
-    atau dikembalikan. Beberapa pembayaran deposit diperbaiki satu per satu di **Pembayaran**.
+    atau dikembalikan. Beberapa pembayaran deposit diperbaiki satu per satu di **Pembayaran**
+    (anggota "Hanya input": tombol **Ubah pembayaran**, 7.38.1).
   - **Uang sewa diterima**: bisa diubah bila tagihan terakhir punya tepat satu pembayaran (bukan potong jaminan). Bila
     beberapa, hanya ditampilkan; perbaiki satu per satu di **Pembayaran**.
+  - **Sewa yang sudah selesai**, untuk yang bukan pemilik/admin: kedua jumlah yang diterima hanya dibaca ("Penyewa sudah
+    check-out: uang yang sudah diterima hanya bisa diubah pemilik."). Tanggal keluar, total, dan deposit disepakati tetap bisa
+    dikoreksi, tetapi total tidak bisa turun di bawah uang yang tercatat diterima: itu perlu pemilik.
   - **Alasan** (opsional).
 - **Sebelum → Sesudah**: hanya nilai yang berubah, lalu satu baris akibat uangnya untuk tagihan terakhir: "Kurang bayar
-  Rp X: tagih ke penyewa", "Lebih bayar Rp X: kembalikan atau catat sebagai titipan", atau "Tidak ada selisih uang". Bila
+  Rp X: tagih ke penyewa" (tidak disebut bila tagihan itu sudah termasuk "untuk malam sesudah tanggal keluar": satu utang, satu perintah), "Lebih bayar Rp X: kembalikan atau catat sebagai titipan", atau "Tidak ada selisih uang". Bila
   deposit yang disepakati dan yang tercatat diterima berbeda, barisnya menjadi "Tidak ada selisih uang sewa" dan diikuti
   "Deposit: disepakati Rp X, yang tercatat diterima Rp Y."; keduanya juga ada di kalimat sebelum menyimpan dan di Tersimpan.
 - **Ditolak**: total di bawah uang yang tercatat diterima (pesan menyebut kedua angka); tanggal keluar sebelum tanggal
@@ -2264,7 +2318,11 @@ INV-…") dan di baris salinannya ikut diganti. Update membawa
 - **Catatan** di `leases.notes`: "Koreksi <tanggal>: <perubahan>" + "; peringatan dilewati: …" bila dicentang + "; alasan:
   …" bila diisi. Tanpa e-mail: pelakunya ada di Riwayat perubahan.
 - **Jumlah malam/minggu/bulan** (`quantity`) tagihan ikut dikirim bila tanggalnya bergeser dan masa barunya pas sekian
-  periode penuh; kalau tidak pas (mis. satu bulan lebih beberapa hari), angka lama tetap.
+  periode penuh; kalau tidak pas (mis. satu bulan lebih beberapa hari), angka lama tetap. Bila koreksi sebelumnya berhenti
+  sesudah tanggalnya tersimpan, `quantity` masih angka lama: koreksi berikutnya di sewa itu ikut membetulkannya (dan add-on
+  serta harganya), dan menyebutnya sebagai "Jumlah malam di tagihan". Tanpa perubahan lain ia tidak disimpan sendiri.
+  Tagihan **Periode khusus** selalu ber-`quantity` 1 berapa pun lamanya: itu bukan koreksi yang terhenti, jadi jumlahnya dan
+  add-on-nya tidak pernah mengikuti jumlah malam.
 
 #### 7.37.4 Pengaman: peringatan dan satu centang
 Peringatan tidak pernah menolak; satu centang **"Saya sudah periksa, tetap simpan"** menutup semuanya dan hilang bila isi
@@ -2284,7 +2342,8 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
   total di bawah **setengah** atau di atas **dua kali** total sebelumnya (juga tagihan yang berjenis lain dari sewanya),
   begitu juga uang sewa diterima dan deposit (kecuali
   uang yang diterima pas dengan total, atau deposit yang diterima pas dengan yang disepakati); tanggal yang digeser menjadi
-  periode tidak penuh sementara totalnya tetap; malam sesudah tagihan terakhir yang belum ditagih, atau tagihan
+  periode tidak penuh sementara totalnya tetap, atau diberi total baru yang tidak cocok: di bawah harga periode penuhnya, di bawah
+  **75%** atau di atas **125%** (`PARTIAL_HIGH_MULTIPLE`) dari harga untuk lama itu (sisa harinya sebanding: ÷ 7 atau ÷ 30); malam sesudah tagihan terakhir yang belum ditagih, atau tagihan
   untuk malam sesudah tanggal keluar (7.37.3).
 - **Ubah pembayaran** dan **Ubah tagihan** oleh yang bukan pemilik/admin: jumlah di bawah setengah atau di atas dua kali, dan
   tanggal bayar yang bergeser lebih dari **7** hari.
@@ -2292,17 +2351,26 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
   dibuka → ditolak dan lembarnya tertutup. Jumlah baru diperiksa terhadap tagihan, pembayaran lain, dan jaminan yang
   tersimpan saat itu. Hanya kolom yang berubah yang ditulis.
 - Anggota "Hanya input" (layar pemilik, admin, dan staf lain tidak berubah), di tempat lain yang mencatat uang:
-  - **Catat deposit diterima** dan deposit di Ubah pembayaran (`depositReceivedWarning`): yang diterima menjadi lebih dari yang
+  - **Catat deposit diterima** (`depositReceivedWarning`): yang diterima menjadi lebih dari yang
     disepakati, atau di bawah setengah dari yang belum diterima; tanpa deposit disepakati: batas deposit terhadap harga sewa.
-    Kalimatnya menyebut deposit yang disepakati bila jumlahnya berbeda.
+    Kalimatnya menyebut deposit yang disepakati bila jumlahnya berbeda. Berlaku juga untuk pembayaran deposit yang jumlahnya
+    diubah di Ubah pembayaran (satu pertanyaan saja bila perubahannya sudah ditanya).
   - **Tagihan berikutnya** / **Bayar & perpanjang**: harga yang diubah terhadap tarif kamar, lama menginap, harga periode khusus di
-    bawah setengah atau di atas dua kali saran pro-rata, deposit yang diketik, dan tanggal bayar yang janggal.
-  - **Pengeluaran** di atas **Rp 5.000.000** (`EXPENSE_HIGH`), juga yang berasal dari pesan di Catat: di sana peringatannya
+    bawah setengah atau di atas dua kali saran pro-rata, deposit yang diketik (juga yang dikosongkan menjadi Rp 0), dan tanggal
+    bayar yang janggal.
+  - **Pengeluaran** di atas **Rp 1.000.000** (`EXPENSE_HIGH`; upah dan pengembalian ke penyewa **Rp 5.000.000**,
+    `EXPENSE_HIGH_WAGES`) atau di bawah **Rp 5.000** (`EXPENSE_LOW`, "Kurang angka nol?"), juga yang berasal dari pesan di Catat: di sana peringatannya
     berada di atas centang "Pengeluaran Rp … sudah benar" yang memang sudah ada (tetap satu centang).
-  - **Catat pembayaran**: sepersepuluh sisa tagihan atau kurang (`PAYMENT_LOW_SHARE`, "Kurang angka nol?").
-  - **Biaya tambahan** mulai **Rp 500.000** (`CHARGE_HIGH`, "Kelebihan angka nol?").
+  - **Catat pembayaran**: sepersepuluh sisa tagihan atau kurang (`PAYMENT_LOW_SHARE`, "Kurang angka nol?");
+    begitu juga **DP** di Check-in terhadap total sewanya.
+  - **Biaya tambahan** mulai **Rp 500.000** (`CHARGE_HIGH`, "Kelebihan angka nol?") atau di bawah **Rp 10.000** (`CHARGE_LOW`,
+    "Kurang angka nol?"); "Bayar nanti" bertanggal lebih dari 3 hari ke depan juga ditanya (bukan hari pertama sewa yang dipesan).
+  - **Pengembalian Sewa** di atas uang sewa yang diterima dari sewa itu dikurangi yang sudah dikembalikan **ditolak** di samping
+    jumlahnya (`rentRefundError`), diperiksa lagi pada data terbaru saat disimpan.
   - **Check-out** sesudah akhir tagihan terakhir: "Tagihan hanya sampai 20 Okt 2026: 3 malam sesudahnya belum ditagih …"; malamnya
     juga disebut di kalimat konfirmasi. Pemilik/admin dan staf lain membacanya tanpa centang.
+  - **Check-out dari pesan yang menyebut depositnya belum dikembalikan** (7.38.1): selama "Kembalikan ke penyewa" berisi jumlah,
+    "Di pesan tertulis uang jaminan belum dikembalikan, tetapi di sini Rp X dicatat sudah dikembalikan …" menunggu centang.
 
 #### 7.37.5 Halaman "Cek uang" (`/laporan/cek-uang`, pemilik/admin)
 - Dibuka dari Laporan dan kartu di Dashboard; satu hari (bawaan hari ini WIB, `?tanggal=`, tombol hari sebelum/sesudah),
@@ -2333,42 +2401,88 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
 
 #### 7.38.1 Layar pertama (`/catat`, `features/intake/SimpleHome.tsx`)
 - Selama data belum ada, tombolnya abu-abu **dengan keterangan**: "Memuat data…"; sesudah 5 detik "Sinyal lambat …" dan
-  **Coba lagi**; bila gagal dibaca, "Data belum bisa dimuat …" dan **Coba lagi**.
+  **Coba lagi**; bila gagal dibaca, "Data belum bisa dimuat …" dan **Coba lagi**. Layar di bawahnya (daftar kamar, satu
+  sewa, daftar tunggu) yang gagal dibaca memakai kalimat yang sama dengan **Coba lagi** dan **Kembali**, tanpa teks galat.
 - **Check-in yang belum selesai** (`features/quick/checkinRecovery.ts`, `CheckInNoticeCard`): satu kartu besar di atas
   tombol, dari catatan di HP, bila aplikasinya ditutup: (a) isian belum disimpan → **Lanjutkan check-in kamar X** (hanya
   bila kamarnya masih kosong); (b) simpan terputus sebelum ada yang tertulis → **Ulangi check-in kamar X**; (c) sewanya
   tersimpan tetapi uang (sewa + deposit yang diterima) belum seluruhnya tercatat → menyebut jumlahnya dan **Buka sewa
   kamar X**; tanpa tagihan → "beri tahu pemilik". (b) dan (c) diingat 7 hari dan hanya hilang lewat **Tutup peringatan**
   dengan konfirmasi; catatannya dihapus sendiri bila ternyata semuanya tersimpan.
-- Paling banyak lima tombol besar, urutannya: **Check-in baru** (pilih kamar kosong, lalu Check-in cepat), **Check-out**,
-  **Ubah check-in**, **Daftar tunggu** (dengan jumlah yang menunggu), **Catat pengeluaran**. **Ubah check-in** hanya ada
+  - Sesudah itu, dari catatan yang sama: **Bayar & perpanjang**, **Tambah biaya**, **Terima uang jaminan**, **Check-out**
+    dan **Ubah check-in** yang tidak disimpan dan tidak ditutup sendiri (isiannya tidak disimpan, hanya bahwa lembarnya
+    terbuka, 7 hari): "… belum disimpan." (check-out: "… belum selesai disimpan.", sebagian bisa sudah tercatat) dengan
+    **Lanjutkan …**; bila tagihannya sudah tersimpan tetapi uangnya belum: "… tersimpan sebagian. Jangan buat lagi." dengan
+    **Buka sewa**. Hilang sendiri bila ternyata sampai: pembayaran baru di sewa itu (bayar & perpanjang, biaya, uang
+    jaminan), sewanya sudah selesai (uang jaminan, check-out), sewanya dibatalkan, atau catatan koreksi di bawah mengambil
+    alih (ubah check-in); juga lewat **Tutup peringatan**.
+  - **Ubah check-in** yang terputus selagi menyimpan (tiap langkahnya tersimpan sendiri): "… terputus. Mungkin baru sebagian
+    tersimpan. Seharusnya: Total sewa Rp X; …" dengan **Buka lagi ubah check-in kamar X**. Catatannya ditulis tepat sebelum menyimpan
+    dan dihapus sesudah semuanya tersimpan atau ditolak tanpa ada yang tersimpan; yang tersimpan sebagian tetap disebut (7 hari).
+    Hilang sendiri bila baris "Koreksi …"-nya (langkah terakhir) sudah ada di catatan sewa.
+  - Isian pembayaran hanya disebut bila sewanya masih punya tagihan yang belum lunas.
+  - **Pengeluaran** yang diketik dan belum disimpan (bukan dari percakapan): "Pengeluaran Rp X belum disimpan." dengan
+    **Lanjutkan catat pengeluaran**. Hilang sesudah disimpan atau dibuang, juga bila pengeluaran yang sama ternyata sudah
+    tersimpan (aplikasi ditutup selagi menyimpan), supaya tidak tercatat dua kali.
+  - Paling akhir: daftar tunggu baru yang belum disimpan, dengan **Lanjutkan daftar tunggu** (membuka isiannya).
+  - Kartu ini memakai kamar **semua kos**, apa pun pilihan kos di bilah atas.
+- **Pilihan satu kos** (pilihan di bilah atas, tetap sesudah aplikasi dibuka lagi): pemilih kamar Check-in baru, ketiga
+  daftar, dan pemilih kamar daftar tunggu (entri tanpa kos) menyebut kos yang ditampilkan dengan tombol besar **Lihat
+  semua kos**; tanpa kamar kosong: "Tidak ada kamar kosong di <kos>." (`OneKos`).
+- Paling banyak enam tombol besar, urutannya: **Check-in baru** (pilih kamar kosong, lalu Check-in cepat), **Check-out**,
+  **Ubah check-in**, **Pembayaran & biaya** (pilih kamar, lalu tampilan singkat sewanya), **Daftar tunggu** (dengan jumlah
+  yang menunggu), **Catat pengeluaran**. **Ubah check-in** hanya ada
   bila ia boleh mengoreksi (7.37.1); tanpa izin tombolnya tidak ada dan urutannya merapat.
 - Wizard **Sewa baru** (`/sewa/baru`) tertutup untuk mereka (dialihkan ke Catat): panjang, menyimpan uang tanpa kalimat
-  konfirmasi, dan sama fungsinya dengan **Check-in baru**. Tombol **Sewa Baru** tidak ditampilkan, dan **Pindah kamar**
-  tidak menawarkan pindah sambil ganti jenis sewa.
-- Kartu di daftar Check-out / Ubah check-in belum menerima ketukan setengah detik sesudah daftarnya muncul.
-- Daftar **Sewa**: satu keterangan per baris (kamar, nama, uang, sisa hari, jenis sewa · kos) tanpa ada yang terpotong,
-  menu barisnya bertombol **Lainnya**.
+  konfirmasi, dan sama fungsinya dengan **Check-in baru**. Daftar **Sewa** (`/sewa`) dan halaman sewa yang lengkap (dulu di balik
+  **Lihat rincian**) juga tertutup (keputusan pemilik): tidak ada tab, tombol, atau tautan ke sana, dan alamatnya
+  mengantar ke layar pertama.
+- Kartu di daftar Check-out / Ubah check-in / Pembayaran & biaya belum menerima ketukan setengah detik sesudah daftarnya muncul.
+  Sesudah satu diketuk tertulis "Membuka kamar X…" dan kartunya tidak menerima ketukan lagi (halaman sewa bisa butuh
+  beberapa detik pada sinyal lemah).
+- **Dua kos tampil**: nama kamar ditulis "1 · <nama kos>" di daftar, kartu peringatan, tampilan satu sewa, judul lembar,
+  dan kalimat sebelum menyimpan (`roomWithKos`).
 - Di bawah tombol: percakapan (7.36), hanya kotak pesan dengan **Tempel pesan**, **Kirim foto**, **Kirim pesan**;
   riwayatnya di bawah kotak itu. Tombol cepat percakapan tidak ditampilkan.
 - **Check-out** (`/catat?layar=keluar`): kamar yang sedang terisi: kamar, penyewa, "keluar <tanggal>"; ketuk → detail sewa
   dengan lembar checkout (`?action=checkout`).
 - **Ubah check-in** (`/catat?layar=ubah`): sewa aktif dan yang check-out paling lama 14 hari lalu, check-in terbaru di
   atas: kamar, penyewa, tanggal, total; ketuk → lembar koreksi (`?action=koreksi`).
+- **Pembayaran & biaya** (`/catat?layar=bayar`): semua sewa yang berjalan, urut kamar; yang dipesan ditandai "Dipesan,
+  masuk <tanggal>". Sesudahnya sewa yang **sudah keluar tetapi belum lunas** ("sudah keluar <tanggal>", "Belum dibayar
+  Rp X"), tanpa batas waktu, supaya uang yang diserahkan saat pergi tetap bisa dicatat. Ketuk → tampilan singkat sewanya,
+  tanpa lembar yang langsung terbuka. Sewa yang sudah keluar dan lunas tidak ada di daftar ini.
 - Tiap daftar: **Kembali** di kiri atas, kalimat biasa bila kosong, kotak cari hanya bila barisnya lebih dari delapan.
   Menutup lembar yang dibuka dari daftar kembali ke daftar itu.
-- **Detail sewa** (`SimpleLeaseView.tsx`): kamar, penyewa, tanggal masuk/keluar, belum dibayar, uang jaminan, add-on, dan
-  tombol yang berlaku (Terima pembayaran, Bayar & perpanjang, Check-out penyewa, Ubah check-in). Halaman lengkapnya ada di
-  balik **Lihat rincian**. Sewa yang belum mulai menulis "Dipesan, mulai <hari tanggal>. Penyewa belum masuk." tanpa
-  **Check-out penyewa**. Di rincian, tiap pembayaran disusun ke bawah (tanggal, jenis, cara bayar; nomor tagihan; jumlah;
-  tombol **Ubah pembayaran**), jadi tidak ada tulisan yang bertumpuk juga dengan huruf besar di HP 320 px.
+- **Satu sewa** (`SimpleLeaseView.tsx`, tombolnya ditentukan `simpleActions.ts`): kamar, penyewa, tanggal masuk/keluar, belum
+  dibayar, uang jaminan, nama add-on, dan hanya tombol yang berlaku, urutannya:
+  - **Terima pembayaran**: ada yang belum dibayar. **Bayar & perpanjang**: sewa berjalan yang sudah lunas.
+  - **Terima uang jaminan** (`DepositModal`): sewa berjalan (juga yang dipesan) yang uang jaminan diterimanya masih kurang
+    dari yang disepakati; di atasnya tertulis "Uang jaminan belum diterima: Rp X".
+  - **Tambah biaya** (`ChargeModal`): sewa berjalan atau selesai (kerusakan yang baru ketahuan). Jumlah yang janggal ditanya,
+    lalu kalimat, Tersimpan. Bila biayanya tersimpan tetapi pembayarannya gagal, lembarnya tinggal bertombol **Tutup**
+    ("… lalu tekan “Terima pembayaran”"), supaya biayanya tidak tercatat dua kali.
+  - **Check-out penyewa**: sewa berjalan yang sudah mulai. Yang belum mulai menulis "Dipesan, mulai <hari tanggal>. Penyewa
+    belum masuk."
+  - **Ubah check-in**: berizin koreksi; sewa berjalan atau selesai.
+  - **Ubah pembayaran** (`SimplePaymentList.tsx` → `EditPaymentModal`): berizin koreksi dan **hanya selama sewanya berjalan**;
+    daftar uang sewa itu (jumlah, tanggal, cara, untuk apa), ketuk satu untuk mengubahnya. Di sewa yang selesai atau
+    dibatalkan tombolnya tidak ada; bila penyewanya di-check-out di HP lain selagi lembarnya terbuka, simpan ditolak dengan
+    penjelasan di atas tombolnya dan yang diketik tetap ada.
+  - Sewa yang dibatalkan tidak punya tombol.
+- Tombol-tombolnya belum menerima ketukan setengah detik sesudah layarnya muncul.
+- Check-out dari kartu percakapan membawa tanggal keluar yang terbaca (`?action=checkout&tanggal=YYYY-MM-DD`, semua
+  anggota); lembarnya mulai pada tanggal itu dan semua pemeriksaan tanggal tetap berlaku. Pesan yang menyebut depositnya belum
+  dikembalikan menambahkan `&deposit=belum` (7.37.4).
+- Tautan lama `/sewa/<id>?action=…` hanya membuka lembar yang tombolnya ada; `pindah`, `tagih`, dan yang tidak dikenal
+  menampilkan tampilan singkat saja. **Kembali** pada sewa yang dibuka lewat alamatnya menuju layar pertama (`isFirstPage`).
 
 #### 7.38.2 Ukuran dan cara pakai (`[data-input-only]` di `index.css`, dipasang `AppShell`)
 - Teks isi minimal 18 px, label minimal 16 px, angka uang dan judul 22–28 px, kontras 7:1. Tombol minimal 56 px, selebar
   layar di HP, berjarak; satu kolom. Pilihan yang bisa ditekan (jenis sewa, kamar, template pengeluaran, baris hasil pindai)
   paling sedikit 12 px satu sama lain. Salah menekan jenis sewa tidak menghapus apa pun: jumlah dan total yang diketik untuk
   satu jenis kembali bila jenis itu dipilih lagi, dan total yang diisi ulang dari tarif disebut di bawah isiannya. Bilah atas: pilihan kos (satu baris penuh), **Atur**, **Keluar akun** (dengan kata, tanpa logo). Bilah atas ikut
-  bergulir (tidak menempel), dan isinya, tab bawah, serta tautan dan **Lainnya** di baris Sewa berjarak 12 px. Tombol di
+  bergulir (tidak menempel), dan isinya, serta tab bawah berjarak 12 px. Tombol di
   pesan singkat (silang) 56 px. Pil **Versi baru siap** tidak ditampilkan: versi baru dipakai pada pergantian halaman
   berikutnya.
 - **Check-in dari pesan** (7.36): kotak "Uang diterima sekarang", peringatannya, dan centang penerimaan ada di isi lembar,
@@ -2380,9 +2494,10 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
   bersama isiannya (`app/BackStepGuard`, `components/ui/backSteps`). Mengetuk tab atau tautan saat formulir daftar tunggu
   sudah diubah juga ditanya dulu (`useLeaveGuard`).
 - **Isian yang dibuang ditanya dulu**: menutup lembar atau formulir yang sudah diketik → "Buang isian?" (**Tetap
-  mengisi** tombol besar). Pada pertanyaan berbahaya lain, tombol yang aman juga yang besar dan paling bawah.
+  mengisi** tombol besar), juga sesudah lembar check-out ditinggal sebentar untuk **Tambah biaya** atau **Catat deposit**. Pada pertanyaan berbahaya lain, tombol yang aman juga yang besar dan paling bawah.
 - **Isian bertahan bila aplikasi ditutup HP**: Check-in baru (dari nol, per kamar), check-in dari daftar tunggu (per
-  entri), **Catat pembayaran** (per sewa: tagihan, jumlah, cara, tanggal, catatan), dan daftar tunggu baru disimpan di HP
+  entri), **Catat pembayaran** (per sewa: tagihan, jumlah, cara, tanggal, catatan), **Catat pengeluaran** yang diketik
+  sendiri, dan daftar tunggu baru disimpan di HP
   (`lib/formDraft`, tanpa foto dan tanpa centang, paling lama 24 jam), dimunculkan lagi dengan tombol **Buang isian**.
   Check-in dari daftar tunggu dan pembayaran disimpan sejak lembarnya dibuka (kamera bisa menutup aplikasi sebelum ada yang
   diketik); ditutup sendiri tanpa ada yang diubah, catatannya dibuang. Layar pertama menyebutnya dengan tombol
@@ -2395,43 +2510,65 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
   paling bawah, **Ubah** lebih kecil di atasnya (tanpa **Batal**: sama dengan **Kembali**). Judul lembar check-out dan
   koreksi menyebut kamar dan nama. Bila keyboard membuat layar pendek (< 600 px), judul dan tombol ikut bergulir.
 - **Yang menghalangi simpan** ditulis di kotak di atas tombol simpan ("Belum bisa disimpan: …" / "Belum tersimpan: …"),
-  isian yang salah diberi fokus, dan nilai yang diketik tetap ada. Permintaan menyimpan dibatasi 30 detik (unggah foto
+  isian yang salah diberi fokus, dan nilai yang diketik tetap ada. Simpan yang gagal di **Bayar & perpanjang** juga
+  ditulis di sana. Bila kotak itu menyisakan kurang dari 200 px untuk isian (huruf HP diperbesar), seluruh lembar ikut
+  bergulir, seperti saat keyboard terbuka. Jumlah kosong atau nol di **Terima pembayaran** / uang jaminan menulis "Isi
+  jumlah yang diterima." Permintaan menyimpan dibatasi 30 detik (unggah foto
   150 detik; semua anggota); sesudah 5 detik tertulis "Sinyal lambat, tunggu."; bila habis waktu: "Mungkin sudah
   tersimpan: periksa dulu". Pembacaan data (dan keanggotaan saat aplikasi dibuka) dibatasi 12 detik, tanpa diulang
-  sendiri oleh supabase-js: sesudah itu dianggap tanpa sinyal, dan salinan di HP dipakai (7.35).
+  sendiri oleh supabase-js (`db: { retry: false }`, juga pada sambungan yang putus; react-query masih mencoba sekali
+  lagi): sesudah itu dianggap tanpa sinyal, dan salinan di HP dipakai (7.35).
+- **Jawaban simpan yang hilang** pada check-out dan Ubah pembayaran (perlu internet): bila yang putus adalah jawaban atas
+  tulisan yang sudah dikirim, tertulis "Sinyal putus. Mungkin sudah tersimpan: periksa dulu sebelum menyimpan lagi."
+  (check-out yang sebagian sudah tercatat dan terputus pada langkah terakhir: "Check-out mungkin sudah tersimpan …"), tidak
+  pernah "Belum tersimpan". Percobaan berikutnya yang ditolak sebelum dikirim (tanpa sinyal) membiarkan kalimat itu.
 - **Aplikasi tidak bisa memuat** (layar galat): anggota "Hanya input" melihat satu kalimat dan satu tombol **Coba lagi**;
-  tanpa teks server dan tanpa **Keluar** (yang akan menghapus salinan di HP).
-- **Belum terkirim**: tidak ada tombol **Buang** (catatan uang tidak boleh hilang; "tunjukkan HP ini ke pemilik"), dan
+  tanpa teks server dan tanpa **Keluar** (yang akan menghapus salinan di HP). Berlaku juga untuk aplikasi yang macet atau
+  baru diperbarui, dengan tambahan tautan **Ke layar awal** (bukan untuk sinyal putus; data Mode Demo yang rusak tetap
+  layar biasa).
+- **Pilihan Tagihan** di Terima pembayaran menulis sisanya dulu ("sisa Rp X · 17 Okt – 20 Okt"), tanpa nomor tagihan.
+- **Keluar** selalu ditanya dulu, juga tombol **Keluar** di halaman Pengaturan tanpa catatan yang menunggu. Tautan **Ganti
+  kata sandi** (`/reset-sandi`, bukan salah satu halamannya) tidak ditampilkan; pemilik yang mengganti sandinya.
+- **Belum terkirim**: di bilah atas tertulis **Belum terkirim (N)** pada tombol 56 px (bukan ikon), dan di spanduknya
+  tombol selebar layar **Lihat yang belum terkirim** / **Lihat yang ditahan**. Tidak ada tombol **Buang** (catatan uang tidak boleh hilang; "tunjukkan HP ini ke pemilik"), dan
   **Keluar akun** ditolak selama masih ada yang belum terkirim. Catatan yang ditahan server menahan yang sesudahnya;
   pemilik bisa membukanya dengan mematikan **Hanya input** sebentar; langkah itu tertulis di kartu yang ditahan.
 - Isian uang: papan angka, pemisah ribuan, dan jumlahnya **ditulis dengan huruf** di bawahnya
   (`domain/terbilang.ts`, "tujuh ratus lima puluh ribu rupiah"). Jumlah yang ditempel dengan sen ("250.000,00") dibaca tanpa
   sennya; tanda minus dibuang; angka di atas Rp 99.999.999.999 tidak diterima (tombol tertahan; juga "Harga paling tinggi"
   di daftar tunggu). Mengetuk isian uang yang sudah terisi memilih seluruh angkanya, jadi angka yang diketik menggantikan,
-  bukan menambah di belakang.
+  bukan menambah di belakang. Membetulkan satu angka di tengah tidak memindahkan kursor ke belakang.
 - Tanggal dipilih, dengan tombol **Hari ini** / **Besok** bila masuk akal.
-- **Tanggal yang janggal** (`entryDateWarning`) harus dicentang dulu: check-out dan pengeluaran lebih dari 3 hari ke depan atau 60
-  hari ke belakang; pembayaran dan uang jaminan lebih dari **7** hari ke belakang (bulan yang salah mengeluarkan uangnya dari
-  hitungan hari ini). Uang yang diterima **tidak boleh** bertanggal sesudah hari ini: galat di samping isiannya, bukan centang
+- **Tanggal yang janggal** (`entryDateWarning`) harus dicentang dulu: check-out, pengeluaran, dan biaya yang dibayar nanti lebih dari 3
+  hari ke depan; pengeluaran lebih dari 60 hari ke belakang; pembayaran, uang jaminan, dan check-out lebih dari **7** hari ke
+  belakang (bulan yang salah mengeluarkan uangnya dari hitungan hari ini, atau menghanguskan malam yang sudah dibayar). Uang yang diterima **tidak boleh** bertanggal sesudah hari ini: galat di samping isiannya, bukan centang
   (pembayaran, uang jaminan, biaya tambahan yang dibayar sekarang; aturan database 7.37.2 untuk semua yang bukan
   pemilik/admin). Kalimat konfirmasi selalu menyebut tahun.
+- **Ubah pembayaran** tidak punya kolom deposit (7.26) untuknya: uang yang diterima hari ini akan bertanggal pembayaran lama dan
+  deposit yang disepakati ikut berubah tanpa disebut. Jalannya **Terima uang jaminan**.
 - **Potongan uang jaminan** saat check-out: "Kembalikan ke penyewa" mengikuti potongan yang diketik; yang membuat
   **Selesaikan checkout** mati ditulis di kotak di atas tombolnya ("Belum bisa diselesaikan: …").
 - **Terima pembayaran** menyebut untuk sewa periode mana (ringkasan tagihan dan kalimat konfirmasi).
-- **Lihat rincian**: angka dan tanggal di kartu ringkas minimal 22 px, satu kartu per baris. Tombol **Hari ini** / **Besok**
-  berjarak 12 px dari isian tanggal di atasnya.
+- Tombol **Hari ini** / **Besok** berjarak 12 px dari isian tanggal di atasnya.
 - **Sebelum menyimpan uang**: seluruh isian dalam satu kalimat (`domain/saveSentence.ts`) dengan **Ubah** dan **Simpan**
-  (check-in, check-out, koreksi, pengeluaran, pembayaran, uang jaminan, biaya tambahan, tagihan berikutnya, ubah pembayaran,
-  ubah tagihan, pindah kamar). Deposit juga ditulis dengan huruf; tagihan berikutnya menyebut harga sewa seterusnya bila ikut berubah, dan
-  deposit beserta cara bayarnya atau "belum diterima". **Ubah tanggal mulai** (7.6) tidak ditampilkan: sama dengan Tanggal
-  masuk di Ubah check-in. **Anggap lunas** (selisih jadi diskon) juga tidak: itu keputusan pemilik/admin. Begitu pula kelebihan sebagai Pemasukan
+  (check-in, check-out, koreksi, pengeluaran, pembayaran, uang jaminan, biaya tambahan, bayar & perpanjang, ubah pembayaran). Uang yang dikembalikan ke penyewa (jaminan atau sewa) menyebut kamar dan namanya. Deposit juga ditulis dengan huruf; tagihan berikutnya menyebut harga sewa seterusnya bila ikut berubah, dan
+  deposit beserta cara bayarnya atau "belum diterima"; deposit disepakati yang berubah disebut dari dan menjadinya. **Ubah
+  pembayaran** yang jumlahnya berubah menyebut "Sisa tagihan sesudahnya Rp X." atau "Tagihan menjadi lunas.". **Ubah tanggal mulai** (7.6) tidak ditampilkan: sama dengan Tanggal
+  masuk di Ubah check-in. **Anggap lunas** (selisih jadi diskon) juga tidak: itu keputusan pemilik/admin. Di **Bayar & perpanjang** karena itu
+  tidak ada **Tambahan & diskon** (listrik atau denda dicatat lewat **Tambah biaya**), dan perpanjangan dengan diskon atau bertotal
+  Rp 0 ditolak (`issueInvoice`). Cara bayar **Lainnya** tidak ditawarkan di mana pun ia mencatat uang: tidak masuk hitungan tunai
+  maupun transfer, dan ia tidak bisa membetulkannya. Begitu pula kelebihan sebagai Pemasukan
   Lain: pembayaran di atas sisa tagihan ditolak di samping isiannya ("Mungkin kelebihan angka nol …"). Check-in yang dibayar
   sebagian menulis uang yang diterima dengan huruf dan menyebut yang belum dibayar. Kalimat itu
   datang **sesudah** semua penjaga yang sudah ada (centang penerimaan uang, peringatan 7.37.4, foto bukti wajib), tidak
   menggantikannya.
-- **Pindah kamar**: harga sewa yang disepakati **tetap**, juga untuk yang boleh mengoreksi (tarif kamar baru tidak diisikan dan tidak
-  ada isian harga); kalimatnya menyebut kamar asal, kamar tujuan, dan harga yang tetap. **Tambah add-on** tidak ditampilkan:
-  harganya masuk ke semua tagihan berikutnya dan ia tidak bisa menghapusnya.
+- **Yang tidak bisa ia lakukan dari layar mana pun** (keputusan pemilik): memindahkan penyewa ke kamar lain, mengubah
+  pembayaran sewa yang sudah selesai atau dibatalkan, mengubah tanggal atau harga satu tagihan di luar Ubah check-in,
+  menambah/mengubah/menghapus add-on, mengirim pengingat WA, dan menu lain di halaman sewa yang lengkap.
+- **Nanti: Pindah kamar untuknya.** Fitur ini milik pemilik dan akan dibukakan belakangan, **dengan pencarian bug tersendiri**
+  sebelum dipakai (kamar salah ditekan, harga kamar baru, tagihan dan jaminan yang sudah ada, dua HP sekaligus, sinyal
+  putus). Bentuk sederhana lembarnya masih ada di `MoveRoomModal` (harga yang disepakati tetap; kalimatnya menyebut kamar
+  asal, kamar tujuan, dan harga), tetapi tidak ada jalan ke sana.
 - **Tagihan berikutnya yang mengganti jenis/harga sewa** (tanpa antrean offline): tiap lembar memakai satu id tagihan
   (`IssueInvoiceInput.invoiceId`). Bila jawabannya hilang dan Simpan ditekan lagi, tagihan yang sudah tersimpan itu yang dilanjutkan;
   isian yang sudah berbeda, atau tagihan yang belum tampak di layar, ditolak. Bila tagihannya tersimpan tetapi sewanya gagal
@@ -2441,7 +2578,8 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
   menyebut yang tersimpan sebelumnya. Sebelum menulis, sewa dan uang jaminan yang dipegang dibaca ulang: sewa yang sudah
   dibatalkan atau selesai di HP lain, atau jaminan yang sudah dikembalikan, ditolak (semua anggota).
 - **Sesudah menyimpan**: layar **Tersimpan** yang menyebut apa yang tersimpan, dengan satu tombol **Kembali ke awal**
-  (daftar tunggu memakai layar tersimpannya sendiri). Bila masih ada catatan yang menunggu sinyal (7.35), layarnya
+  (daftar tunggu memakai layar tersimpannya sendiri; sesudah jadi check-in ia juga
+  menyebut total dan uang yang diterima). **Back** HP di layar itu sama dengan tombolnya. Bila masih ada catatan yang menunggu sinyal (7.35), layarnya
   menambahkan "Belum terkirim. Akan terkirim sendiri saat ada sinyal."
 - **Salah tekan dua kali** (`useSettled`): juga isi lembar yang baru dibuka dan tiap layar daftar tunggu tidak menerima
   ketukan setengah detik; tombol simpan mati selagi menyimpan dan kunci di kode menolak simpan kedua; tombol yang baru
@@ -2453,13 +2591,22 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
 #### 7.38.3 Daftar tunggu (`/daftar-tunggu`, `features/rencana/SimpleWaitlistPage.tsx`)
 - Anggota "Hanya input" boleh menambah, mengubah, membatalkan (tidak menghapus), dan menjadikannya check-in, dalam bentuk
   besar: nama, HP, NIK (boleh kosong), kapan masuk, berapa lama; tanggal keluar dihitung aplikasi. Perencana
-  (`/rencana`) tetap tertutup.
+  (`/rencana`) tetap tertutup. Entri yang sewanya kemudian dibatalkan tertulis "Sewa dibatalkan" dan bisa dikembalikan
+  dengan **Masukkan lagi ke daftar** (status menunggu, tautan ke sewa itu dilepas; `setEntryStatus` membaca ulang sewanya).
+- Check-in dari daftar tunggu yang tersimpan di HP dibuang bila data entrinya (nama, HP, NIK, kartu, tanggal, jenis,
+  jumlah) sudah diubah sesudahnya: formulirnya diisi dari entri yang baru.
+- **Check-in baru untuk orang di daftar tunggu**: bila nomor HP, NIK, atau namanya sama dengan entri yang masih menunggu,
+  lembarnya bertanya "… ada di daftar tunggu. Ini orang yang sama?" dan belum bisa disimpan sebelum dijawab; **Ya** menandai
+  entrinya dapat kamar, **Bukan** membiarkannya (nama bisa kebetulan sama).
+- **Check-in dari daftar tunggu tanpa sinyal** yang ditahan karena entrinya sudah berubah: **Tetap kirim perubahan saya**
+  hanya ditawarkan selagi entri di server masih menunggu (diperiksa lagi tepat sebelum dikirim). Bila sudah di-check-in atau
+  dibatalkan dari HP lain, catatannya tetap di antrean untuk ditunjukkan ke pemilik.
 - Kolom `waitlist.nik` (16 digit) dan `waitlist.tenant_prefill` (hasil pindai KTP) dibawa ke check-in, juga ke **Pesan**
   (7.7) milik pemilik/staf: penyewa lama dengan NIK itu dipakai (yang kosong dilengkapi), penyewa baru mendapat datanya.
 - Bila NIK / nomor di isian berbeda **lebih dari dua karakter** dari kartu yang dipindai, itu orang lain: data dan foto
   kartu tidak disimpan untuknya (berlaku juga di Check-in cepat dan Sewa baru, semua anggota).
 - Yang dinilai adalah **semua yang dibaca dari kartu**, juga yang tidak dicentang di layar periksa
-  (`isOtherPersonCard`): tanpa dua nomor untuk dibandingkan, namanya yang dibandingkan (nama panggilan atau salah eja
+  (`isOtherPersonCard`; juga bila nomor yang diketik, walau hanya beda satu-dua angka, adalah milik penyewa lain): tanpa dua nomor untuk dibandingkan, namanya yang dibandingkan (nama panggilan atau salah eja
   sedikit tetap orang yang sama). Bila orang lain, tidak ada data maupun foto yang dipakai dan layarnya mengatakannya;
   mengganti nilai dengan mencentangnya sendiri tetap boleh. NIK yang diketik ulang menjadi nomor yang sama sekali lain
   membuang kartunya; di **Pesan**, di check-in dari daftar tunggu, dan di **Ubah data** daftar tunggu, mengganti nama menjadi
@@ -2482,7 +2629,8 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
     dibatalkan karena salah input (tanggal)". Entri daftar tunggu yang sudah ditandai dapat kamar oleh sewa itu kembali
     menunggu (langkah dari aplikasi; bila gagal, layarnya bilang "tunjukkan ke pemilik"). Bila jawaban pembatalan hilang,
     aplikasi membaca ulang sewanya: sudah batal → dianggap berhasil (entri daftar tunggu ikut dikembalikan); tidak bisa
-    dibaca → "Mungkin sudah dibatalkan … tekan sekali lagi", tidak pernah "belum". Tagihan tanpa pembayaran menjadi void. **Tidak ada yang dihapus**: pembayaran
+    dibaca → "Mungkin sudah dibatalkan … periksa; kalau tombolnya masih ada, tekan sekali lagi … periksa juga Daftar
+    tunggu", tidak pernah "belum". Tagihan tanpa pembayaran menjadi void. **Tidak ada yang dihapus**: pembayaran
     tetap tercatat. Sisa tagihan yang sudah dibayar sebagian **tidak ditagih lagi**: sewa yang dibatalkan tidak punya utang di
     halaman sewa, Dashboard, Laporan, dan Tanya AI, dan tidak bisa menerima pembayaran atau uang jaminan, di-check-out, atau diperpanjang lagi. Pembayaran apa pun (sewa, uang jaminan, lainnya) yang dicatat offline untuk sewa
     yang sementara itu dibatalkan ditahan di Belum terkirim.
@@ -2498,5 +2646,8 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
   `features/intake/SimpleStayList.test.tsx`, `features/leases/simpleMoney.test.tsx`, `lib/repo/localRepo.staff.test.ts`,
   `features/quick/checkinRecovery.test.tsx`, `features/quick/otherCard.test.tsx`, `features/intake/SimpleHome.test.tsx`,
   `features/quick/scanUpload.test.tsx`, `features/leases/SimpleLeaseView.test.tsx`, `lib/offline/syncGuards.test.ts`,
-  `e2e/bibi-temuan.spec.ts`.
+  `e2e/bibi-temuan.spec.ts`, `features/leases/simplePage.test.tsx`, `features/leases/simpleActions.test.ts`,
+  `app/inputOnly.test.ts`, `app/InputOnlyGuard.test.tsx`, `e2e/bibi-keputusan-a.spec.ts`,
+  `features/intake/simpleLists.test.tsx`, `features/intake/checkoutLink.test.tsx`, `components/ErrorScreen.online.test.tsx`,
+  `features/intake/loadFailed.test.tsx`, `features/outbox/OutboxPage.test.tsx`, `e2e/bibi-layar-besar.spec.ts`.
 

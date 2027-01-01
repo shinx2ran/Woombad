@@ -238,6 +238,44 @@ describe('Belum terkirim', () => {
     stop()
   })
 
+  // her check-in from Daftar tunggu, made without signal, while the owner booked the same person into another room
+  it.each([
+    ['booked elsewhere meanwhile', { status: 'booked' }, false],
+    ['only its note changed, still waiting', { notes: 'datang sore' }, true],
+  ])('a held check-in from Daftar tunggu, the entry %s: a "Hanya input" member can send it anyway only while it still waits', async (_case, change, offered) => {
+    ctx.inputOnly = true
+    const { repo, server, outbox, mirror, remote, stop } = await setup()
+    const entry = await server.insert('waitlist', { org_id: ORG, property_id: null, name: 'Tamu Nanti', phone: null, wanted_from: '2026-12-20', period_type: 'daily', quantity: 2, status: 'waiting', lease_id: null } as never)
+    await mirror.refreshAll(ORG, remote)
+    setOnline(false)
+    await runAsOfflineAction('Check-in dari daftar tunggu', async () => {
+      const lease = await repo.insert('leases', { org_id: ORG, property_id: 'P1', room_id: 'R2', tenant_id: 'T1', period_type: 'daily', price_per_period: 100_000, deposit_amount: 0, start_date: '2026-12-20', end_date: '2026-12-21', status: 'active', checkout_date: null, notes: null } as never)
+      await repo.update('waitlist', entry.id, { status: 'booked', lease_id: lease.id })
+    })
+    advance()
+    await server.update('waitlist', entry.id, change as never)
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = screen.getByText('Ditahan').closest('li') as HTMLElement
+      expect(li).toBeTruthy()
+      return li
+    })
+    if (offered) {
+      fireEvent.click(await within(item).findByRole('button', { name: 'Tetap kirim perubahan saya' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Kirim perubahan saya' }))
+      await screen.findByText('Tidak ada catatan yang belum terkirim')
+    } else {
+      expect(await within(item).findByTestId('outbox-taken')).toBeTruthy()
+      expect(within(item).queryByRole('button', { name: 'Tetap kirim perubahan saya' })).toBeNull()
+      expect(item.textContent).toContain('Tunjukkan HP ini ke pemilik.')
+      // her record stays in the queue
+      expect((await outbox.entries()).map((e) => e.table)).toEqual(['leases', 'waitlist'])
+      expect(await server.list('leases', { where: { room_id: 'R2' } })).toHaveLength(0)
+    }
+    stop()
+  })
+
   it('"Buang" of a group that was delivered in part says which parts stay on the server', async () => {
     const { repo, ctl, outbox, server, stop } = await setup()
     setOnline(false)

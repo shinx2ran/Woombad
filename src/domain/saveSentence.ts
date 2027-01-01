@@ -8,6 +8,12 @@ import { terbilangRupiah } from './terbilang'
 
 export const METHOD_WORDS: Record<PaymentMethod, string> = { cash: 'tunai', transfer: 'transfer', qris: 'QRIS', deposit: 'potong jaminan', other: 'cara lain' }
 
+/**
+ * The same text for a "Hanya input" member: the detailed lease page ("halaman sewa") is closed to them, so it names the
+ * button that is there instead.
+ */
+export const forSimple = (text: string, instead = 'lewat tombol “Pembayaran & biaya” di layar awal'): string => text.replaceAll('di halaman sewa', instead)
+
 /** 'Sabtu 10 Jan 2026'. With the year: a date picked a year off must not read like the right one. */
 export const dayWords = (date: string): string => formatDate(date, 'EEEE d MMM yyyy')
 
@@ -83,8 +89,9 @@ export function correctionSentence(v: {
   return `Koreksi ${who(v.room, v.tenant)}: ${changes}.${v.money ? ` ${v.money}.` : ''}`
 }
 
-export function expenseSentence(v: { amount: number; description: string; category: string; property: string; date: string }): string {
-  return `Pengeluaran ${moneyWords(v.amount)} untuk "${v.description.trim()}" (${v.category}), ${v.property}, tanggal ${dayWords(v.date)}.`
+/** `stay`: money returned to a tenant names the room and the person it goes back to */
+export function expenseSentence(v: { amount: number; description: string; category: string; stay?: { room: string; tenant: string | null | undefined }; property: string; date: string }): string {
+  return `Pengeluaran ${moneyWords(v.amount)} untuk "${v.description.trim()}" (${v.category})${v.stay ? `, dikembalikan ke ${who(v.stay.room, v.stay.tenant)}` : ''}, ${v.property}, tanggal ${dayWords(v.date)}.`
 }
 
 /** 'Ubah pembayaran' / 'Ubah tagihan' (SPEC 7.5): what is saved now, and what stood there before */

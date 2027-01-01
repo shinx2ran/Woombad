@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ToastProvider } from '../../components/ui'
 import { SimpleUiContext } from '../../components/ui/simpleUi'
-import type { Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
+import type { Invoice, Lease, LeaseAddon, Payment, Room, Tenant } from '../../types/db'
 import { CorrectionModal } from './CorrectionModal'
 import { CorrectionPartialError, type LeaseActions } from './useLeaseActions'
 
@@ -54,7 +54,7 @@ const room = { id: 'R1', name: 'A1', price_daily: 150_000, price_weekly: null, p
 const correctLease = vi.fn(async (..._args: unknown[]) => ({ plan: { moneyText: 'Tidak ada selisih uang' } }))
 const onClose = vi.fn()
 
-function open(over: { lease?: Partial<Lease>; invoices?: Invoice[]; payments?: Payment[] } = {}) {
+function open(over: { lease?: Partial<Lease>; invoices?: Invoice[]; payments?: Payment[]; addons?: LeaseAddon[]; isAdmin?: boolean } = {}) {
   render(
     <ToastProvider>
       <CorrectionModal
@@ -62,10 +62,11 @@ function open(over: { lease?: Partial<Lease>; invoices?: Invoice[]; payments?: P
         lease={{ ...lease, ...over.lease }}
         invoices={over.invoices ?? [invoice]}
         payments={over.payments ?? [pay('P1', 450_000)]}
+        addons={over.addons}
         leases={[]}
         tenants={[]}
         room={room}
-        actions={{ correctLease } as unknown as LeaseActions}
+        actions={{ correctLease, isAdmin: over.isAdmin ?? false } as unknown as LeaseActions}
       />
     </ToastProvider>,
   )
@@ -97,6 +98,22 @@ describe('CorrectionModal (SPEC 7.37)', () => {
     expect(field('Uang sewa diterima').value).toBe('450.000')
     expect(save().disabled).toBe(true)
     expect(screen.queryByTestId('koreksi-changes')).toBeNull()
+  })
+
+  it('a special bill says that the agreed price stays; an add-on per night follows the nights, and both are named', () => {
+    const special = { ...invoice, id: 'I2', invoice_number: 'INV-202610-0002', period_start: '2026-10-20', period_end: '2026-10-20', quantity: 1, base_amount: 100_000, total_amount: 100_000 }
+    open({ lease: { end_date: '2026-10-20' }, invoices: [invoice, special] })
+    type('Total sewa', '120000')
+    expect(screen.getByTestId('koreksi-harga-tetap').textContent?.replace(/\u00a0/g, ' ')).toBe('Hanya tagihan ini yang berubah: harga per malam yang disepakati tetap Rp 150.000.')
+    cleanup()
+    const bed = { id: 'A1', lease_id: 'L1', name: 'Kasur', amount: 50_000, billing: 'per_period' } as LeaseAddon
+    open({ invoices: [{ ...invoice, addons_amount: 150_000, total_amount: 600_000 }], addons: [bed] })
+    type('Tanggal keluar', '2026-10-21')
+    type('Total sewa', '800000')
+    const changes = screen.getByTestId('koreksi-changes').textContent
+    expect(changes).toContain('Biaya tambahan di tagihan')
+    expect(changes).not.toContain('Harga per malam')
+    expect(screen.queryByTestId('koreksi-harga-tetap')).toBeNull()
   })
 
   it('shows what changes and the money consequence, then saves', async () => {
@@ -137,6 +154,25 @@ describe('CorrectionModal (SPEC 7.37)', () => {
     expect(screen.getByText('Sewa sudah selesai: tanggal masuk tidak bisa diubah lagi. Kalau salah, beri tahu pemilik.')).toBeTruthy()
     expect(field('Tanggal keluar').disabled).toBe(false)
     expect(field('Tanggal keluar').value).toBe('2026-10-19')
+  })
+
+  it('an ended lease: what was received is for the owner to change; price, deposit and check-out day are not locked by that', () => {
+    const got = { ...pay('D1', 100_000), invoice_id: null, kind: 'deposit' } as Payment
+    const ended = { lease: { status: 'ended', checkout_date: '2026-10-19' } as const, payments: [pay('P1', 450_000), got] }
+    open(ended)
+    expect(screen.queryByLabelText('Uang sewa diterima')).toBeNull()
+    expect(screen.queryByLabelText('Deposit diterima')).toBeNull()
+    expect(screen.getByTestId('koreksi-payments').textContent).toMatch(/Rp\s?450\.000.*Penyewa sudah check-out: uang yang sudah diterima hanya bisa diubah pemilik\./)
+    expect(screen.getByTestId('koreksi-deposit-terkunci').textContent).toMatch(/^Deposit diterima: Rp\s?100\.000\./)
+    expect(field('Total sewa').disabled).toBe(false)
+    expect(field('Deposit disepakati').disabled).toBe(false)
+    // a total below what was received: not "change the money received", which is closed
+    type('Total sewa', '45000')
+    expect(screen.getByTestId('koreksi-error').textContent).toMatch(/lebih kecil dari uang sewa yang tercatat diterima.*hanya bisa diubah pemilik\.$/)
+    cleanup()
+    open({ ...ended, isAdmin: true })
+    expect(field('Uang sewa diterima').value).toBe('450.000')
+    expect(field('Deposit diterima').value).toBe('100.000')
   })
 
   it('an ended lease: no day ahead can be picked', () => {
@@ -231,6 +267,49 @@ describe('"Ubah check-in" of a "Hanya input" member (SPEC 7.38)', () => {
         </ToastProvider>
       </SimpleUiContext.Provider>,
     )
+
+  // the phone may close the app between two steps of the save (checkinRecovery reads this note on the first screen)
+  it('leaves a note while it saves: gone once saved or cleanly refused, kept when only a part was saved', async () => {
+    const noted = () => JSON.parse(localStorage.getItem('woombad.draft.koreksi.o.L1') ?? 'null') as { values: { line: string; wanted: { label: string; to: string }[] } } | null
+    const saveIt = async () => {
+      type('Total sewa', '600000')
+      fireEvent.click(save())
+      const simpan = screen.getByRole('button', { name: 'Simpan' })
+      await waitFor(() => expect(simpan.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 })
+      expect(noted()).toBeNull()
+      fireEvent.click(simpan)
+    }
+    localStorage.clear()
+    let end: { resolve: (v: unknown) => void; reject: (e: Error) => void } | undefined
+    const pending = () => correctLease.mockImplementationOnce(() => new Promise<never>((resolve, reject) => (end = { resolve: resolve as never, reject })))
+
+    pending()
+    openSimple()
+    await saveIt()
+    await waitFor(() => expect(noted()).not.toBeNull())
+    expect(noted()!.values.line.replace(/\u00a0/g, ' ')).toContain('total sewa Rp 450.000 → Rp 600.000')
+    expect(noted()!.values.wanted.map((w) => w.label)).toContain('Total sewa')
+    end!.resolve({ plan: { moneyText: null } })
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(noted()).toBeNull()
+    cleanup()
+
+    pending()
+    openSimple()
+    await saveIt()
+    await waitFor(() => expect(noted()).not.toBeNull())
+    end!.reject(new Error('Ditolak.'))
+    await waitFor(() => expect(noted()).toBeNull())
+    cleanup()
+
+    pending()
+    openSimple()
+    await saveIt()
+    end!.reject(new CorrectionPartialError(['harga sewa'], ['total sewa'], 'Sambungan terputus'))
+    await waitFor(() => expect(screen.getByTestId('koreksi-failure').textContent).toContain('BELUM tersimpan: total sewa'))
+    expect(noted()).not.toBeNull()
+    localStorage.clear()
+  })
 
   it('"Batalkan check-in ini" with money recorded: entering it again counts the money twice, and is said before', () => {
     openSimple()

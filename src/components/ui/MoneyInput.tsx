@@ -22,6 +22,8 @@ export interface MoneyInputProps {
   words?: boolean
 }
 
+const countDigits = (text: string) => text.replace(/\D/g, '').length
+
 /** Rupiah input that shows thousands separators ("1.500.000") while storing an integer. */
 export function MoneyInput({ label, hint, error, required, value, onChange, placeholder, disabled, className, id, min, name, words }: MoneyInputProps) {
   const { simple } = useSimpleUi()
@@ -53,11 +55,24 @@ export function MoneyInput({ label, hint, error, required, value, onChange, plac
           // SPEC 7.38: typing over a filled amount replaces it; glued on, it would be a number she never typed
           onFocus={simple ? (e) => e.currentTarget.select() : undefined}
           onChange={(e) => {
+            const input = e.target
+            const raw = input.value
             // no field of this app takes a negative amount: a minus is a slip, and would be saved as 0 or refused later
-            const n = parseRupiah(e.target.value.replace(/-/g, ''))
+            const n = parseRupiah(raw.replace(/-/g, ''))
             if (n > MAX_AMOUNT) return
             const clamped = min != null && n < min ? min : n
-            setText(e.target.value === '' ? '' : formatNumber(clamped))
+            let next = raw === '' ? '' : formatNumber(clamped)
+            // a digit corrected in the middle: the separators move, the caret stays beside the same digits
+            const digitsAfter = countDigits(raw.slice(input.selectionStart ?? raw.length))
+            if (digitsAfter > 0) {
+              // and a zero left in front stays until the field is left: "1" taken from "1.040.000" must not take the "0" too
+              if (clamped === n && /^[\d.]+$/.test(raw)) next = raw.replace(/\./g, '').replace(/\B(?=(\d{3})+$)/g, '.')
+              let caret = 0
+              while (countDigits(next.slice(caret)) > digitsAfter) caret++
+              input.value = next
+              input.setSelectionRange(caret, caret)
+            }
+            setText(next)
             onChange(clamped)
           }}
           onBlur={() => setText(value ? formatNumber(value) : '')}

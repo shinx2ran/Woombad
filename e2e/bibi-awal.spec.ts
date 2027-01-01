@@ -154,10 +154,10 @@ test.use({ timezoneId: 'Asia/Jakarta', viewport: { width: 390, height: 844 }, de
 test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
   test.beforeAll(() => mkdirSync(SHOTS, { recursive: true }))
 
-  test('five buttons, and each opens its own screen', async ({ page }) => {
+  test('six buttons, and each opens its own screen', async ({ page }) => {
     await startAsBibi(page)
     const home = page.getByTestId('simple-home')
-    await expect(home.getByRole('button')).toHaveText([/Check-in baru$/, /Check-out$/, /Ubah check-in$/, /^\s*Daftar tunggu/, /Catat pengeluaran$/])
+    await expect(home.getByRole('button')).toHaveText([/Check-in baru$/, /Check-out$/, /Ubah check-in$/, /Pembayaran & biaya$/, /^\s*Daftar tunggu/, /Catat pengeluaran$/])
     await check(page, '01-awal', page.getByRole('main'))
 
     await home.getByRole('button', { name: 'Check-in baru' }).click()
@@ -194,6 +194,19 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await page.waitForURL(/\/catat\?layar=ubah$/)
     await change.getByRole('button', { name: 'Kembali' }).click()
 
+    await home.getByRole('button', { name: 'Pembayaran & biaya' }).click()
+    const money = page.getByTestId('simple-list-bayar')
+    await expect(money.getByRole('heading', { name: 'Pembayaran & biaya kamar mana?' })).toBeVisible()
+    await check(page, '06b-daftar-pembayaran', money)
+    await money.getByRole('listitem').first().getByRole('button').click()
+    await page.waitForURL(/\/sewa\/[^/?]+$/)
+    const stay = page.getByTestId('lease-simple')
+    await expect(stay.getByRole('button', { name: 'Tambah biaya' })).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await stay.getByRole('button', { name: 'Kembali' }).click()
+    await page.waitForURL(/\/catat\?layar=bayar$/)
+    await money.getByRole('button', { name: 'Kembali' }).click()
+
     await home.getByRole('button', { name: 'Daftar tunggu' }).click()
     await page.waitForURL(/\/daftar-tunggu$/)
     await expect(page.getByTestId('waitlist-simple')).toBeVisible()
@@ -206,9 +219,9 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await check(page, '08-pengeluaran', expense)
   })
 
-  test('without the correction flag there are four buttons', async ({ page }) => {
+  test('without the correction flag there are five buttons', async ({ page }) => {
     await startAsBibi(page, false)
-    await expect(page.getByTestId('simple-home').getByRole('button')).toHaveText([/Check-in baru$/, /Check-out$/, /^\s*Daftar tunggu/, /Catat pengeluaran$/])
+    await expect(page.getByTestId('simple-home').getByRole('button')).toHaveText([/Check-in baru$/, /Check-out$/, /Pembayaran & biaya$/, /^\s*Daftar tunggu/, /Catat pengeluaran$/])
     // the list cannot be opened by its address either
     await page.goto('/catat?layar=ubah')
     await expect(page.getByTestId('simple-home')).toBeVisible()
@@ -230,7 +243,7 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
 
     const sentence = form.getByTestId('confirm-sentence')
-    await expect(sentence).toContainText(/Kamar B3, .+ malam, .+ sampai .+\. Total Rp.+\(.+ rupiah\), diterima tunai Rp/)
+    await expect(sentence).toContainText(/Kamar B3 · Kos Melati, .+ malam, .+ sampai .+\. Total Rp.+\(.+ rupiah\), diterima tunai Rp/)
     expect((await rows(page, 'leases')).length).toBe(before.leases)
     await check(page, '10-check-in-sudah-benar', form)
     // "Ubah" goes back with everything still typed
@@ -255,7 +268,7 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await first.getByRole('button').click()
     const correction = page.getByRole('dialog')
     await correction.getByRole('button', { name: 'Batalkan check-in ini' }).click()
-    await expect(correction.getByTestId('batal-checkin')).toContainText('Batalkan check-in kamar B3 atas nama Tamu Contoh?')
+    await expect(correction.getByTestId('batal-checkin')).toContainText('Batalkan check-in kamar B3 · Kos Melati atas nama Tamu Contoh?')
     await check(page, '12-batalkan-check-in', correction)
     const yes = correction.getByRole('button', { name: 'Ya, batalkan check-in' })
     await expect(yes).toBeEnabled()
@@ -321,7 +334,7 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await expect(home).toBeVisible()
   })
 
-  test('a stay opened directly shows the short view, the rest behind "Lihat rincian"', async ({ page }) => {
+  test('a stay opened directly shows the short view and nothing behind it', async ({ page }) => {
     await startAsBibi(page)
     const id = await page.evaluate(() => {
       const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
@@ -332,10 +345,9 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     const view = page.getByTestId('lease-simple')
     await expect(view.getByRole('heading', { name: 'Kamar A1' })).toBeVisible()
     await check(page, '17-sewa', view)
-    await view.getByRole('button', { name: 'Lihat rincian' }).click()
-    await expect(view).toHaveCount(0)
-    await page.getByRole('main').getByRole('button', { name: 'Kembali' }).click()
-    await expect(view).toBeVisible()
+    await expect(page.getByText('Lihat rincian')).toHaveCount(0)
+    await view.getByRole('button', { name: 'Kembali' }).click()
+    await page.waitForURL(/\/catat$/)
   })
 
   test('the rows of a scanned KTP stand apart, each with its tick', async ({ page }) => {
@@ -368,14 +380,11 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await expect(view.getByText('Belum dibayar')).toHaveCount(0)
     await expect(view.getByRole('button', { name: 'Terima pembayaran' })).toHaveCount(0)
     await expect(page.getByRole('dialog')).toHaveCount(0)
-    await view.getByRole('button', { name: 'Lihat rincian' }).click()
-    await expect(page.getByText('tidak ditagih lagi').first()).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Catat pembayaran' })).toHaveCount(0)
-    // the recorded money is still listed
-    await expect(page.getByTestId('payment-kind').first()).toBeVisible()
+    // a cancelled stay offers nothing at all, its old payments least of all
+    await expect(view.getByRole('button')).toHaveText([/Kembali$/])
   })
 
-  test('large system text on a 360px phone: the top bar, the Sewa list and the full lease page keep every word', async ({ page }) => {
+  test('large system text on a 360px phone: the top bar, the stays, the short view and the list of payments keep every word', async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 })
     await startAsBibi(page)
     const enlarge = () => page.addStyleTag({ content: 'html { font-size: 20.8px }' })
@@ -393,26 +402,28 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     expect((await kos.boundingBox())!.width).toBeGreaterThan(300)
     expect(await noSidewaysScroll(page)).toBe(true)
 
-    await page.goto('/sewa')
-    await enlarge()
-    const row = page.getByTestId('lease-row').first()
-    await expect(row).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Sewa Baru' })).toHaveCount(0)
+    await page.getByTestId('simple-home').getByRole('button', { name: 'Pembayaran & biaya' }).click()
+    const list = page.getByTestId('simple-list-bayar')
+    await expect(list.getByRole('listitem').first()).toBeVisible()
     expect(await clipped(page.getByRole('main'))).toEqual([])
-    await check(page, '19-daftar-sewa', page.getByRole('main'))
+    await check(page, '19-daftar-pembayaran', list)
 
-    await row.getByRole('link').click()
+    await list.getByRole('listitem').first().getByRole('button').click()
     const view = page.getByTestId('lease-simple')
-    await view.getByRole('button', { name: 'Lihat rincian' }).click()
-    await expect(page.getByTestId('payment-kind').first()).toBeVisible()
-    await check(page, '20-sewa-rincian', page.getByRole('main'))
-    // the payment rows: date, kind, method and amount each readable, also on the smallest phone
+    await expect(view.getByRole('button', { name: 'Ubah pembayaran' })).toBeVisible()
+    expect(await clipped(page.getByRole('main'))).toEqual([])
+    await check(page, '20-sewa-singkat', view)
+    expect(await drawnOver(page.getByRole('main'))).toEqual([])
+    await view.getByRole('button', { name: 'Ubah pembayaran' }).click()
+    const sheet = page.getByRole('dialog')
+    await expect(sheet.getByTestId('simple-payments').getByRole('button').first()).toBeVisible()
+    await check(page, '21-daftar-uang', sheet)
+    // the payment rows: day, kind, method and amount each readable, also on the smallest phone
     for (const size of [{ width: 360, height: 800 }, { width: 320, height: 640 }]) {
       await page.setViewportSize(size)
-      expect(await drawnOver(page.getByRole('main')), `words over words at ${size.width}px`).toEqual([])
+      expect(await drawnOver(sheet), `words over words at ${size.width}px`).toEqual([])
+      expect(await clipped(sheet), `cut off at ${size.width}px`).toEqual([])
       expect(await noSidewaysScroll(page), `sideways scroll at ${size.width}px`).toBe(true)
-      const words = await page.getByTestId('payment-kind').first().evaluate((n) => n.closest('li')!.firstElementChild!.getBoundingClientRect().width)
-      expect(words, `room for the words of a payment at ${size.width}px`).toBeGreaterThan(size.width / 2)
     }
   })
 
@@ -446,10 +457,10 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     })
     expect(cross).toBeGreaterThanOrEqual(56)
 
-    await page.goto('/sewa')
+    await page.goto('/catat?layar=bayar')
     await page.addStyleTag({ content: 'html { font-size: 20.8px }' })
-    await expect(page.getByTestId('lease-row').first()).toBeVisible()
-    expect(await tooClose(page.getByRole('main')), 'Sewa rows').toEqual([])
+    await expect(page.getByTestId('simple-list-bayar').getByRole('listitem').first()).toBeVisible()
+    expect(await tooClose(page.getByRole('main')), 'rows of stays').toEqual([])
   })
 
   for (const font of [16, 18.4, 20.8]) {
@@ -514,7 +525,7 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
 
     await openFromList()
     await page.goto('/catat')
-    await expect(notice).toContainText('Check-in Tamu Antre dari daftar tunggu ke kamar B3 belum disimpan.')
+    await expect(notice).toContainText('Check-in Tamu Antre dari daftar tunggu ke kamar B3 · Kos Melati belum disimpan.')
     await check(page, '30-isian-daftar-tunggu', page.getByRole('main'))
     await notice.getByRole('button', { name: 'Lanjutkan check-in kamar B3' }).click()
     await page.waitForURL(/\/daftar-tunggu$/)

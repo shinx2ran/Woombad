@@ -8,7 +8,7 @@
  * here reads the clock: `today` is an argument.
  */
 import { formatCheckout, formatDate, formatRupiah } from '../lib/format'
-import { PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL, type LeaseStatus, type PeriodType } from '../types/db'
+import { PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL, REFUND_CATEGORIES, type ExpenseCategory, type LeaseStatus, type PeriodType } from '../types/db'
 import { addDaysISO, daysBetween, parseISODate, periodsToCover } from './period'
 import { implausiblePrice } from './priceCheck'
 
@@ -16,6 +16,10 @@ import { implausiblePrice } from './priceCheck'
 export const RATE_LOW_SHARE = 0.75
 /** price per period above this multiple of the room's rate is questioned (exactly 175 % passes) */
 export const RATE_HIGH_MULTIPLE = 1.75
+/** a total for whole weeks or months and a few days: above this multiple of the price for that time it is questioned */
+export const PARTIAL_HIGH_MULTIPLE = 1.25
+/** days the price of one period is shared over, for the days left over */
+const PERIOD_DAYS: Readonly<Record<PeriodType, number>> = { daily: 1, weekly: 7, monthly: 30 }
 /** a longer stay than this, per period type, is questioned */
 export const LONG_STAY_MAX: Readonly<Record<PeriodType, number>> = { daily: 14, weekly: 8, monthly: 24 }
 /** a new check-in dated more than this many days before today is questioned */
@@ -33,17 +37,26 @@ export const TOTAL_SHIFT_HIGH_MULTIPLE = 2
 export const DEPOSIT_HIGH_PERIODS: Readonly<Record<PeriodType, number>> = { daily: 3, weekly: 1, monthly: 1 }
 /** an agreed deposit below this (and above 0) is questioned (a zero too few); for a week or a month exactly this too */
 export const DEPOSIT_LOW = 50_000
-/** an expense above this is questioned (a zero too many); exactly this passes */
-export const EXPENSE_HIGH = 5_000_000
+/** an expense above this is questioned (an ordinary Rp 200.000 with a zero too many); exactly this passes */
+export const EXPENSE_HIGH = 1_000_000
+/** … wages, and money given back to a tenant (which has its own limit, what was received), only above this */
+export const EXPENSE_HIGH_WAGES = 5_000_000
+/** an expense below this (and above 0) is questioned (a zero too few) */
+export const EXPENSE_LOW = 5_000
 
 /** a check-out, payment or expense dated more than this many days after today is questioned (SPEC 7.38) */
 export const ENTRY_FUTURE_DAYS = 3
 /** … or more than this many days before it: a month or a year typed wrong */
 export const ENTRY_PAST_DAYS = 60
-/** … for money received already after a week (as Ubah pembayaran): a wrong month takes it out of today's cash count */
+/**
+ * … for money received already after a week (as Ubah pembayaran): a wrong month takes it out of today's cash count. For a
+ * check-out too: a month too early gives up nights that were paid
+ */
 export const PAYMENT_PAST_DAYS = 7
 /** a biaya tambahan of this or more is questioned: an ordinary Rp 50.000 with a zero too many */
 export const CHARGE_HIGH = 500_000
+/** … and one below this (above 0) too: the same amount with a zero too few */
+export const CHARGE_LOW = 10_000
 /** a payment of this share of the rest of the bill, or less, is questioned (a zero too few) */
 export const PAYMENT_LOW_SHARE = 0.1
 
@@ -92,6 +105,8 @@ export interface StayCheckInput {
    */
   quantity?: number | null
   pricePerPeriod: number
+  /** the price the total is held against when that is not pricePerPeriod: the one before an earlier correction */
+  expectedPrice?: number
   /** money for the whole stay; null when the form has no total to compare */
   total: number | null
   /**
@@ -103,9 +118,9 @@ export interface StayCheckInput {
   discount?: number
   /**
    * the billed stay is no whole number of periods (1 bulan 3 hari): quantity x price says nothing about its total.
-   * `moved`: this correction made it so, or changed it
+   * `moved`: this correction made it so, or changed it. `free`: how many of the periods are bonus periods
    */
-  partial?: { periods: number; days: number; moved: boolean } | null
+  partial?: { periods: number; days: number; moved: boolean; free?: number } | null
   /** the agreed deposit, when the form asks it */
   deposit?: number | null
   /** the room's rate for this period type, null when unset */
@@ -157,20 +172,21 @@ function dateShiftMessage(input: StayCheckInput, previous: StayPrevious): string
 }
 
 /**
- * The warning for the one date of a check-out, payment or expense; null when it looks ordinary or is not a date. A
- * payment after today is no question: its form refuses it.
+ * The warning for the one date of a check-out, payment, expense or charge to be paid later ('biaya'); null when it looks
+ * ordinary or is not a date. A payment after today is no question: its form refuses it.
  */
-export function entryDateWarning(what: 'check-out' | 'bayar' | 'pengeluaran', date: string, today: string): string | null {
+export function entryDateWarning(what: 'check-out' | 'bayar' | 'pengeluaran' | 'biaya', date: string, today: string): string | null {
   if (!validDate(date) || !validDate(today)) return null
   const ahead = daysBetween(today, date)
   if (what !== 'bayar' && ahead > ENTRY_FUTURE_DAYS) return `Tanggal ${what} ${formatDate(date)} masih ${ahead} hari lagi. Sudah benar?`
-  if (ahead < -(what === 'bayar' ? PAYMENT_PAST_DAYS : ENTRY_PAST_DAYS)) return `Tanggal ${what} ${formatDate(date)} sudah ${-ahead} hari yang lalu. Sudah benar?`
+  if (ahead < -(what === 'bayar' || what === 'check-out' ? PAYMENT_PAST_DAYS : ENTRY_PAST_DAYS)) return `Tanggal ${what} ${formatDate(date)} sudah ${-ahead} hari yang lalu. Sudah benar?`
   return null
 }
 
 /** Every warning that applies, in the order of StayWarningCode. Missing or invalid values raise none. */
 export function stayWarnings(input: StayCheckInput): StayWarning[] {
   const { mode, periodType, startDate, endDate, pricePerPeriod, total, standardRate, today, discount = 0, fees = 0, partial } = input
+  const { expectedPrice = pricePerPeriod } = input
   const unit = PERIOD_UNIT_LABEL[periodType]
   const quantity = stayQuantity(input)
   const warnings: StayWarning[] = []
@@ -183,12 +199,12 @@ export function stayWarnings(input: StayCheckInput): StayWarning[] {
   }
 
   // a price per period rounded from the total is off by at most half a rupiah per period
-  if (!partial && quantity !== null && positive(pricePerPeriod) && positive(total) && Math.abs(total + discount - quantity * pricePerPeriod) > quantity) {
+  if (!partial && quantity !== null && positive(expectedPrice) && positive(total) && Math.abs(total + discount - quantity * expectedPrice) > quantity) {
     const less = discount > 0 ? ` dikurangi diskon ${formatRupiah(discount)}` : ''
     const plus = fees > 0 ? ` ditambah biaya lain ${formatRupiah(fees)}` : ''
     warn(
       'total_mismatch',
-      `${quantity} ${unit} × ${formatRupiah(pricePerPeriod)}${less}${plus} = ${formatRupiah(quantity * pricePerPeriod - discount + fees)}, Anda mengisi ${formatRupiah(total + fees)}.`,
+      `${quantity} ${unit} × ${formatRupiah(expectedPrice)}${less}${plus} = ${formatRupiah(quantity * expectedPrice - discount + fees)}, Anda mengisi ${formatRupiah(total + fees)}.`,
     )
   }
 
@@ -225,9 +241,19 @@ export function stayWarnings(input: StayCheckInput): StayWarning[] {
     warn('price_shift', `Total berubah dari ${formatRupiah(before + fees)} menjadi ${formatRupiah(total + fees)}. Sudah benar?`)
   }
 
-  if (partial?.moved && positive(total) && total === before) {
+  if (partial && positive(total)) {
     const length = [partial.periods > 0 ? `${partial.periods} ${unit}` : '', partial.days > 0 ? `${partial.days} hari` : ''].filter(Boolean).join(' ')
-    warn('partial_period', `Lama menginap di tagihan menjadi ${length}, tetapi totalnya masih ${formatRupiah(total + fees)}. Sudah benar?`)
+    if (total === before) {
+      if (partial.moved) warn('partial_period', `Lama menginap di tagihan menjadi ${length}, tetapi totalnya masih ${formatRupiah(total + fees)}. Sudah benar?`)
+    } else if (positive(pricePerPeriod) && !warnings.some((w) => w.code === 'price_shift')) {
+      // the extra days at their share of the price; days at a dearer price per night fit within PARTIAL_HIGH_MULTIPLE
+      const whole = Math.max(0, partial.periods - (partial.free ?? 0)) * pricePerPeriod
+      const expected = whole + Math.round((pricePerPeriod * partial.days) / PERIOD_DAYS[periodType])
+      const rent = total + discount
+      if (rent < whole || rent < expected * RATE_LOW_SHARE || rent > expected * PARTIAL_HIGH_MULTIPLE) {
+        warn('total_mismatch', `${length} dengan harga ${formatRupiah(pricePerPeriod)} / ${unit} kira-kira ${formatRupiah(expected - discount + fees)}, Anda mengisi ${formatRupiah(total + fees)}. Sudah benar?`)
+      }
+    }
   }
 
   return warnings
@@ -254,19 +280,27 @@ export function depositReceivedWarning(v: { amount: number; agreed: number; rece
   return null
 }
 
-export function expenseAmountWarning(amount: number): string | null {
-  return amount > EXPENSE_HIGH ? `Pengeluaran ${formatRupiah(amount)} besar sekali. Kelebihan angka nol?` : null
+/** the agreed deposit taken down to nothing; null for any other change */
+export const depositClearedMessage = (from: number, to: number): string | null =>
+  from > 0 && to === 0 ? `Deposit disepakati berubah dari ${formatRupiah(from)} menjadi Rp 0. Sudah benar?` : null
+
+/** An expense far above, or far below, what the kos buys from day to day. */
+export function expenseAmountWarning(amount: number, category: ExpenseCategory = 'other'): string | null {
+  const high = category === 'wages' || REFUND_CATEGORIES.includes(category) ? EXPENSE_HIGH_WAGES : EXPENSE_HIGH
+  if (amount > high) return `Pengeluaran ${formatRupiah(amount)} besar sekali. Kelebihan angka nol?`
+  return positive(amount) && amount < EXPENSE_LOW ? `Pengeluaran ${formatRupiah(amount)} sangat kecil. Kurang angka nol?` : null
 }
 
-/** A biaya tambahan far above what a late check-out or a lost key costs. */
+/** A biaya tambahan far above, or far below, what a late check-out or a lost key costs. */
 export function chargeAmountWarning(amount: number): string | null {
-  return amount >= CHARGE_HIGH ? `Biaya tambahan ${formatRupiah(amount)} besar sekali. Kelebihan angka nol?` : null
+  if (amount >= CHARGE_HIGH) return `Biaya tambahan ${formatRupiah(amount)} besar sekali. Kelebihan angka nol?`
+  return positive(amount) && amount < CHARGE_LOW ? `Biaya tambahan ${formatRupiah(amount)} sangat kecil. Kurang angka nol?` : null
 }
 
 /** A payment of a tenth or less of what is still owed: a part payment is rarely that small, a missing zero often is. */
-export function paymentLowWarning(amount: number, outstanding: number): string | null {
+export function paymentLowWarning(amount: number, outstanding: number, owed = 'Sisa tagihan'): string | null {
   if (!positive(amount) || !positive(outstanding) || amount > outstanding * PAYMENT_LOW_SHARE) return null
-  return `Sisa tagihan ${formatRupiah(outstanding)}, Anda mengisi ${formatRupiah(amount)}. Kurang angka nol?`
+  return `${owed} ${formatRupiah(outstanding)}, Anda mengisi ${formatRupiah(amount)}. Kurang angka nol?`
 }
 
 /** A corrected amount (money received, deposit) far from the saved one: below half or above double, as for the total. */
