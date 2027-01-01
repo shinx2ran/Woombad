@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { InputOnlyGuard } from '../../app/InputOnlyGuard'
 import type { ListOptions } from '../../lib/repo'
@@ -178,5 +178,56 @@ describe('StaffActivityPage', () => {
     open()
     expect(screen.getByText('Layar Catat')).toBeTruthy()
     expect(calls).toEqual([])
+  })
+
+  const minutesAgo = (count: number) => Array.from({ length: count }, (_, i) => payment(`p${i}`, new Date(NOW.getTime() - (i + 1) * 60_000).toISOString()))
+
+  it('names the room a stay had then, also when the owner moved it since', () => {
+    rows.rooms.push({ id: 'r2', name: 'A2' })
+    rows.leases = [{ id: 'l1', room_id: 'r2', tenant_id: 't1', property_id: 'k' }]
+    rows.audit_log = [payment('p1', '2027-01-05T02:00:00.000Z'), entry('mv', '2027-01-05T03:00:00.000Z', 'leases', 'update', 'l1', stay, { ...stay, room_id: 'r2' }, 'boss')]
+    open()
+    expect(lines()).toHaveLength(1)
+    expect(lines()[0]).toContain('Kamar A1 · Tamu Contoh')
+  })
+
+  it('holds back the possibly cut action at the row cap too', () => {
+    rows.audit_log = minutesAgo(1001)
+    open('/laporan/riwayat-staf?baris=1000')
+    expect(lines()).toHaveLength(999)
+  })
+
+  it('counts the days from the new today when the app is brought back after midnight', () => {
+    open('/laporan/riwayat-staf?hari=today')
+    expect(lines()).toHaveLength(1)
+    vi.setSystemTime(new Date('2027-01-06T08:00:00+07:00'))
+    rows.audit_log.push(payment('new1', '2027-01-06T00:30:00.000Z', 's1', { paid_at: '2027-01-06' }))
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    expect(screen.getAllByTestId('staff-day').map((h) => h.textContent)).toEqual(['Hari ini · Rabu, 6 Januari 2027'])
+    expect(lines()).toHaveLength(1)
+    expect(lines()[0]).toContain('07.30')
+  })
+
+  it('keeps the loaded pages when a checkbox is ticked', () => {
+    rows.audit_log = minutesAgo(130)
+    open()
+    fireEvent.click(screen.getByRole('button', { name: 'Muat lebih banyak' }))
+    expect(lines()).toHaveLength(130)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hanya uang' }))
+    expect(lines()).toHaveLength(130)
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Hanya uang' }))
+    expect(lines()).toHaveLength(130)
+  })
+
+  it('at the row cap advises neither fewer days nor a button that is not there', () => {
+    rows.audit_log = Array.from({ length: 1001 }, (_, i) => entry(`t${i}`, new Date(NOW.getTime() - (i + 1) * 60_000).toISOString(), 'tenants', 'update', 't1', { phone: '1' }, { phone: '2' }))
+    open('/laporan/riwayat-staf?baris=1000&uang=1')
+    expect(screen.getByText('Tidak ada yang cocok')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Muat lebih banyak' })).toBeNull()
+    expect(screen.queryByText(/Muat lebih banyak/)).toBeNull()
+    expect(screen.queryByText(/hari yang lebih sedikit/)).toBeNull()
+    expect(screen.getByText(/Masih ada yang lebih lama/).textContent).toContain('Pengaturan → Riwayat perubahan')
   })
 })

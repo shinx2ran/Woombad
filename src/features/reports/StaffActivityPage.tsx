@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import { clsx } from 'clsx'
 import { ArrowLeft, ChevronRight, ShieldOff } from 'lucide-react'
@@ -24,6 +24,7 @@ import {
   parseStaffRange,
   staffLogOptions,
   staffPeople,
+  stayMovesOptions,
   wibTime,
   type StaffAction,
 } from './staffActivity'
@@ -75,8 +76,8 @@ function StaffActivity() {
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev)
-        // another selection starts at the first page again
-        if (!('baris' in changes)) next.delete('baris')
+        // other people or days start at the first page again; the checkboxes only filter what is loaded
+        if ('hari' in changes || 'staf' in changes) next.delete('baris')
         for (const [key, value] of Object.entries(changes)) {
           if (value === null) next.delete(key)
           else next.set(key, value)
@@ -89,6 +90,17 @@ function StaffActivity() {
   const people = useMemo(() => (members.data && removed.data ? staffPeople(members.data, removed.data) : null), [members.data, removed.data])
   const picked = people?.find((p) => p.userId === params.get('staf'))?.userId ?? ''
   const userIds = picked ? [picked] : (people ?? []).map((p) => p.userId)
+  // an app left open over midnight: coming back to it renders again, so the days are counted from the new today
+  const [, setSeenDay] = useState(wibTodayISO)
+  useEffect(() => {
+    const look = () => setSeenDay(wibTodayISO())
+    window.addEventListener('focus', look)
+    document.addEventListener('visibilitychange', look)
+    return () => {
+      window.removeEventListener('focus', look)
+      document.removeEventListener('visibilitychange', look)
+    }
+  }, [])
   const today = wibTodayISO()
   const opts = staffLogOptions(userIds, range, today, limit)
   const log = useTable('audit_log', opts, {
@@ -96,6 +108,7 @@ function StaffActivity() {
     enabled: userIds.length > 0,
     placeholderData: (previous, query) => (sameSelection(query?.queryKey[3] as ListOptions<AuditLogEntry> | undefined, opts) ? previous : undefined),
   })
+  const moves = useTable('audit_log', stayMovesOptions(range, today), { staleTime: 0 })
 
   const lookups = useMemo(
     () =>
@@ -104,9 +117,9 @@ function StaffActivity() {
         rooms: rooms.data ?? [],
         tenants: tenants.data ?? [],
         properties,
-        history: [...(deleted.data ?? []), ...(log.data ?? [])],
+        history: [...(deleted.data ?? []), ...(log.data ?? []), ...(moves.data ?? [])],
       }),
-    [leases.data, rooms.data, tenants.data, properties, deleted.data, log.data],
+    [leases.data, rooms.data, tenants.data, properties, deleted.data, log.data, moves.data],
   )
   const emails = useMemo(() => memberEmails(members.data ?? [], removed.data ?? []), [members.data, removed.data])
 
@@ -116,12 +129,12 @@ function StaffActivity() {
     return log.isPlaceholderData ? { rows: data.slice(0, -1), hasMore: true } : splitFetched(data, limit)
   }, [log.data, log.isPlaceholderData, limit])
   const actions = useMemo(() => {
-    const groups = completeGroups(groupActions(rows), rows, hasMore && limit < AUDIT_MAX)
+    const groups = completeGroups(groupActions(rows), rows, hasMore)
     return groups.map((g) => describeAction(g, lookups))
-  }, [rows, hasMore, limit, lookups])
+  }, [rows, hasMore, lookups])
   const shown = filterActions(actions, { moneyOnly, changesOnly })
 
-  const needed = [members, removed, leases, rooms, tenants, ...(userIds.length > 0 ? [log] : [])]
+  const needed = [members, removed, leases, rooms, tenants, moves, ...(userIds.length > 0 ? [log] : [])]
   // fatal only without data: a failed background refresh keeps the page as it is
   const failed = needed.find((q) => q.isError && q.data === undefined)
   const isPending = !people || needed.some((q) => q.isPending)
@@ -158,7 +171,13 @@ function StaffActivity() {
         {shown.length === 0 && (
           <EmptyState
             title="Tidak ada yang cocok"
-            description={hasMore ? 'Belum ada yang cocok di baris yang sudah dimuat. Muat lebih banyak atau matikan saringan.' : 'Matikan saringan untuk melihat semua catatan.'}
+            description={
+              !hasMore
+                ? 'Matikan saringan untuk melihat semua catatan.'
+                : limit < AUDIT_MAX
+                  ? 'Belum ada yang cocok di baris yang sudah dimuat. Muat lebih banyak atau matikan saringan.'
+                  : `Belum ada yang cocok di ${AUDIT_MAX} baris terbaru. Matikan saringan untuk melihat yang dimuat.`
+            }
           />
         )}
         {byDay(shown).map(({ day, actions: ofDay }) => (
@@ -182,7 +201,12 @@ function StaffActivity() {
             </Button>
           </div>
         )}
-        {hasMore && limit >= AUDIT_MAX && <p className="text-center text-sm text-slate-600">Masih ada yang lebih lama. Pilih hari yang lebih sedikit atau satu staf.</p>}
+        {hasMore && limit >= AUDIT_MAX && (
+          <p className="text-center text-sm text-slate-600">
+            Masih ada yang lebih lama: halaman ini memuat paling banyak {AUDIT_MAX} baris terbaru.
+            {!picked && userIds.length > 1 && ' Pilih satu staf untuk melihat lebih jauh.'} Semuanya ada di Pengaturan → Riwayat perubahan, bisa disaring per tanggal.
+          </p>
+        )}
       </>
     )
   }

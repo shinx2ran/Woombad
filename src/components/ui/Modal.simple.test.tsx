@@ -171,6 +171,39 @@ describe('the sheet with the keyboard up', () => {
   })
 })
 
+describe('a warning that appears while a field is being typed in', () => {
+  // jsdom lays nothing out: the sheet body is 500px, 140px less once the message stands, the field near its foot
+  const rect = (top: number, bottom: number) => ({ top, bottom }) as DOMRect
+
+  it('takes its room from the fields, so the focused one is scrolled back into view; not again while it stays', () => {
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('modal-alert') ? 140 : 0
+    })
+    const sheet = (alert?: string) =>
+      simple(
+        <Modal open onClose={() => {}} title="Judul" alert={alert}>
+          <input aria-label="Jumlah" />
+        </Modal>,
+      )
+    const view = render(sheet())
+    const field = screen.getByLabelText('Jumlah')
+    const body = field.parentElement as HTMLElement
+    body.style.overflowY = 'auto'
+    body.getBoundingClientRect = () => rect(0, screen.queryByRole('alert') ? 360 : 500)
+    field.getBoundingClientRect = () => rect(420 - body.scrollTop, 460 - body.scrollTop)
+    field.focus()
+
+    view.rerender(sheet('Belum bisa diselesaikan.'))
+    expect(field.getBoundingClientRect().bottom).toBeLessThanOrEqual(360)
+
+    // she scrolls up to read something else: the same message, drawn again, does not pull the sheet back
+    body.scrollTop = 0
+    view.rerender(sheet('Belum bisa diselesaikan. Periksa jumlahnya.'))
+    expect(body.scrollTop).toBe(0)
+    height.mockRestore()
+  })
+})
+
 describe('after a sheet of a "Hanya input" member closes', () => {
   const shield = () => document.querySelector('[data-tap-shield]')
   // the sheets of the tests above were closed under a clock that never ran on

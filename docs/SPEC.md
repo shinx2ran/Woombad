@@ -2657,32 +2657,53 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
 - Halaman `/laporan/riwayat-staf` (`features/reports/StaffActivityPage.tsx`, logika `staffActivity.ts`), **hanya pemilik dan
   admin**. Staf melihat "Tidak memiliki akses" tanpa ada yang dimuat; anggota "Hanya input" dialihkan ke Catat (7.38).
   Dibuka dari Laporan, Cek uang, dan kartu di Dashboard. Gaya halaman pemilik, bukan layar besar.
-- **Sumber**: hanya `audit_log` (6.3). Tidak ada perubahan database. Kalimat satu baris data tetap dari
-  `settings/audit/auditSummary.ts`.
+- **Sumber**: hanya `audit_log` (6.3). Tidak ada perubahan database. Kalimat sebelum → sesudah dan kalimat hapus dari
+  `settings/audit/auditSummary.ts`. Catatan **baru** (pembayaran, pengeluaran, tagihan, biaya, add-on, daftar tunggu)
+  ditulis sendiri oleh `staffActivity.ts`, dengan daftar kata cara bayarnya sendiri (`METHOD_WORD`): label atau cara
+  bayar baru harus ditambah di sana juga.
+- **Kos**: halaman ini tidak mengikuti pilihan kos di aplikasi (berbeda dengan Cek uang); semua kos tampil.
 - **Siapa**: anggota yang sekarang bukan pemilik/admin, ditambah yang sudah dikeluarkan dan bukan pemilik/admin saat
   dikeluarkan. Perubahan tanpa pengguna (operator, `check-proof`) tidak tampil. Filter **Semua staf** atau satu orang.
 - **Hari**: **Hari ini**, **Kemarin**, **7 hari** (awal), **30 hari**, menurut hari WIB. Terbaru di atas, per hari.
-  100 baris data, **Muat lebih banyak** +100, paling banyak 1000. Semua pilihan tersimpan di alamat.
+  100 baris data, **Muat lebih banyak** +100, paling banyak 1000. Semua pilihan tersimpan di alamat; kedua centang hanya
+  menyaring yang sudah dimuat. Aplikasi yang dibuka lagi sesudah tengah malam menghitung hari dari hari yang baru.
+- **Hanya perbuatan orang itu**: sebelum → sesudah hanya untuk isian yang diubah baris data orang itu sendiri; perubahan
+  orang lain di antara dua simpannya tidak ikut tertulis atas namanya.
+- **Beberapa baris sejenis dalam satu tindakan**: tiap perubahan menyebut miliknya (**Pembayaran Sewa** /
+  **Pembayaran Deposit**, nomor tagihan, nama add-on; yang namanya sama diberi nomor (1), (2)). Perubahan add-on selalu
+  menyebut nama add-onnya. Check-in yang deposit diterimanya berbeda dari yang disepakati menyebut keduanya. Pindah
+  kamar yang sekaligus memakai harga kamar baru tetap berjudul **Pindah kamar**.
 - **Satu baris per tindakan**: jam (WIB), siapa, apa, kamar dan penyewa, jumlah dan cara bayar, tanggal uang bila berbeda
   dari hari dicatatnya. Koreksi ditulis sebelum → sesudah. **Dibatalkan**, **Tagihan dibatalkan**, dan **Dihapus** diberi
   tanda. Yang tidak dikenali tetap tampil dengan kalimat umum; tidak ada baris data yang dibuang. Halaman ini tidak
   menjumlahkan uang (itu tugas Cek uang).
 - **Penggabungan** (audit_log tidak punya nomor tindakan, jadi ini perkiraan): orang yang sama, jarak antarbaris paling
   lama **20 detik** (`ACTION_GAP_MS`), dan sewa yang sama (atau penyewa yang sama selama sewanya belum ada). Tetap jadi
-  tindakan terpisah: pembayaran kedua dengan jenis sama untuk tagihan yang sama; jumlah yang diubah dua kali; apa pun yang
+  tindakan terpisah: pembayaran kedua dengan jenis sama untuk tagihan yang sama; isian yang diubah dua kali (jumlah,
+  total, harga, deposit, cara bayar, tanggal bayar, rencana keluar, tanggal keluar, kamar, plat); pembayaran di samping
+  Rencana keluar, Nomor kendaraan, atau Pindah kamar (masing-masing disimpan sendiri); Rencana keluar yang disimpan
+  sendiri dan catatan sewa yang ditulis ulang (bukan ditambah) selalu satu baris; akhir sewa yang sudah diubah sebelum
+  tagihan sewa baru, check-out, atau pembatalan (atau diubah lagi sesudah perpanjang); apa pun yang
   mengubah, membatalkan, atau menghapus baris yang baru dibuat (selain status tagihan dan unggahan foto); check-in,
   check-out, pembatalan, atau tagihan kedua. Akibatnya:
   - dua tindakan berbeda pada satu sewa dalam 20 detik yang tidak terkena aturan di atas (mis. terima pembayaran lalu
     check-out, atau antrean offline yang terkirim sekaligus) bisa tampil sebagai satu baris; semua uangnya tetap disebut;
   - satu simpan yang sangat lambat (lebih dari 20 detik antarlangkah) bisa tampil sebagai dua baris;
   - pengeluaran tanpa sewa selalu satu baris per catatan, juga yang disimpan sekaligus.
-  Aksi paling awal di halaman yang mungkin terpotong batas muatan ditahan sampai **Muat lebih banyak**.
+  Aksi paling awal di halaman yang mungkin terpotong batas muatan ditahan sampai **Muat lebih banyak** (juga di batas
+  1000 baris). Di batas itu halaman menunjuk ke **Pengaturan → Riwayat perubahan** untuk yang lebih lama.
+- **Tidak disebut satu per satu**: hasil cek bukti bayar yang direset database saat pembayaran dikoreksi
+  (`proof_status`, `proof_note`, `proof_checked_at`); data penyewa kosong yang dilengkapi saat check-in (NIK, alamat,
+  dsb.; juga jenis identitas bila belum ada nomor dokumen sama sekali) ditulis sebagai **Data penyewa dilengkapi**. Kamar yang diganti ke/dari Perbaikan berjudul **Status kamar**.
 - **Hanya uang**: pembayaran, pengeluaran, tagihan, biaya, deposit, check-in (harga), dan perubahan harga atau total.
   **Hanya perubahan & pembatalan**: data tersimpan yang diganti, dibatalkan, di-void, atau dihapus. Mengisi yang tadinya
   kosong (plat, rencana keluar, HP) dan akibat wajar suatu tindakan (status tagihan sesudah dibayar, akhir sewa sesudah
   perpanjang atau check-out) bukan perubahan.
-- Ketuk baris → `/sewa/<id>` bila sewanya masih ada; selain itu bukan tautan. Nama kamar dan penyewa yang tampil adalah
-  yang sekarang (yang sudah dihapus: dari riwayat).
+- Ketuk baris → `/sewa/<id>` bila sewanya masih ada; selain itu bukan tautan.
+- **Kamar dan kos adalah yang berlaku saat tindakan itu**: dari baris sewa tindakan itu sendiri; tindakan tanpa baris
+  sewa (mis. terima pembayaran) memakai pindah kamar yang tercatat sesudahnya (oleh siapa pun, sejak hari pertama yang
+  ditampilkan; paling banyak 1000 perubahan sewa terbaru), kalau tidak ada memakai kamar sekarang. Nama kamar, kos, dan penyewa adalah nama yang sekarang (yang
+  sudah dihapus: dari riwayat).
 - **Jam adalah saat catatan tiba di server.** Yang dicatat tanpa internet (7.35) memakai jam terkirimnya; ditulis juga di
   halaman.
 - **Tidak ada jejaknya, jadi tidak tampil**: pesan chat Catat (`intake_messages`), unggah atau hapus foto tanpa perubahan

@@ -84,7 +84,10 @@ export function Modal({ open, onClose, title, children, footer, alert, onDiscard
   const alertRef = useRef<HTMLDivElement>(null)
   /** asks again whether the whole sheet has to scroll: a message beside the buttons came, went or grew */
   const refit = useRef<() => void>(() => {})
+  /** how tall that message was last time: only a message that came or grew takes room from the fields */
+  const alertHeight = useRef(0)
   useEffect(() => {
+    alertHeight.current = 0
     if (!open || !overlayRef.current) return
     prepareExitStyles()
     const fit = fitToVisibleArea(overlayRef.current, window.visualViewport, simple ? SIMPLE_COMPACT_HEIGHT : COMPACT_HEIGHT, simple ? crampedByAlert : undefined)
@@ -94,8 +97,13 @@ export function Modal({ open, onClose, title, children, footer, alert, onDiscard
 
   useEffect(() => {
     refit.current()
-    // not while she types: a warning that changes with every key would pull the field away under the keyboard
+    const height = alertRef.current?.offsetHeight ?? 0
+    const grew = height > alertHeight.current
+    alertHeight.current = height
+    // not while she types: a warning that changes with every key would pull the field away under the keyboard. Its
+    // height comes out of the fields, though, so the one being typed in is brought back into view
     if (!isTextEntry(document.activeElement)) alertRef.current?.scrollIntoView?.({ block: 'nearest' })
+    else if (grew && overlayRef.current) revealFocusedField(overlayRef.current)
   }, [alert])
   useEffect(() => {
     if (!open) return

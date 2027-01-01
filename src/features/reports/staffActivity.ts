@@ -6,7 +6,8 @@
  *
  * audit_log has no action id, so rows are grouped by: same person, at most ACTION_GAP_MS between one row and the next,
  * and the same stay (or, until the stay exists, the same tenant). Rows that can only be a second action (a second rent
- * payment of the same bill, a second change of the same amount, a second check-in / check-out / bill) start a new line.
+ * payment of the same bill, a second change of a field one save writes once, money next to a plan, plate or room saved by
+ * its own screen, a new Rencana keluar or a rewritten note, a second check-in / check-out / bill) start a new line.
  */
 import { addDaysISO } from '../../domain/period'
 import { wibDay } from '../../domain/cashCheck'
@@ -14,6 +15,7 @@ import { formatDate, formatRupiah, formatStay } from '../../lib/format'
 import type { ListOptions } from '../../lib/repo'
 import {
   EXPENSE_CATEGORY_LABEL,
+  PAYMENT_KIND_LABEL,
   PERIOD_UNIT_LABEL,
   type AuditLogEntry,
   type ExpenseCategory,
@@ -24,7 +26,7 @@ import {
   type Room,
   type Tenant,
 } from '../../types/db'
-import { AUDIT_DEFAULT_DAYS, auditListOptions } from '../settings/audit/auditFilter'
+import { AUDIT_DEFAULT_DAYS, AUDIT_MAX, auditListOptions, wibDayBounds } from '../settings/audit/auditFilter'
 import { AUDIT_TABLE_LABEL, auditSubject, changedColumns, memberEmails, summarizeAuditEntry, type RefResolver } from '../settings/audit/auditSummary'
 
 /**
@@ -63,6 +65,19 @@ export function staffRangeDays(range: StaffRange, today: string): { from: string
 export function staffLogOptions(userIds: string[], range: StaffRange, today: string, limit: number): ListOptions<AuditLogEntry> {
   const opts = auditListOptions({ ...staffRangeDays(range, today), table: '', actor: '', showAuto: true }, limit)
   return { ...opts, where: { changed_by: userIds } }
+}
+
+/**
+ * Stay updates by anyone since the first day shown: a line without a stay row of its own needs the moves made after it,
+ * also the owner's. Newest first, so that the cap cuts off the oldest (buildLookups sorts them itself).
+ */
+export function stayMovesOptions(range: StaffRange, today: string): ListOptions<AuditLogEntry> {
+  return {
+    where: { action: 'update', table_name: 'leases' },
+    gte: { changed_at: wibDayBounds(staffRangeDays(range, today).from, '').gte! },
+    orderBy: { column: 'changed_at', ascending: false },
+    limit: AUDIT_MAX,
+  }
 }
 
 /** Members who were removed leave only their deleted organization_members row behind. */
@@ -153,11 +168,38 @@ const isRentBill = (e: AuditLogEntry) => isBill(e) && !isCharge(e)
 const isVoid = (e: AuditLogEntry) => e.table_name === 'invoices' && becomes(e, 'status', 'void')
 const isHeadline = (e: AuditLogEntry) => isLeaseInsert(e) || isLeaseEnd(e) || isLeaseCancel(e) || isBill(e)
 
-/** Amounts a second change of which is a second action. */
-const AMOUNT_COLUMNS = ['amount', 'total_amount', 'price_per_period', 'deposit_amount']
+/**
+ * What one save writes once: a second change of it is a second action. Not notes, status, end_date or the period
+ * columns, which one correction can write twice.
+ */
+const SET_ONCE_COLUMNS = ['amount', 'total_amount', 'price_per_period', 'deposit_amount', 'method', 'paid_at', 'planned_checkout_date', 'checkout_date', 'room_id', 'vehicle_plate']
+
+/** Each saved on its own by its own screen (Rencana keluar, Nomor kendaraan, Pindah kamar): no save of money writes them. */
+const OWN_SCREEN_COLUMNS = ['planned_checkout_date', 'vehicle_plate', 'room_id']
 
 /** What one save still writes on a row it has just created: a bill's status, the photo uploaded after the record. */
 const FOLLOW_UP_COLUMNS: Record<string, string> = { invoices: 'status', tenants: 'ktp_image_path', properties: 'logo_path' }
+
+/** A stay update of nothing but what its own screen saves (a move also writes its note). */
+function isOwnScreenSave(e: AuditLogEntry): boolean {
+  if (e.table_name !== 'leases' || e.action !== 'update') return false
+  const columns = changedColumns(e.old_data, e.new_data)
+  return columns.some((c) => OWN_SCREEN_COLUMNS.includes(c)) && columns.every((c) => c === 'notes' || OWN_SCREEN_COLUMNS.includes(c))
+}
+
+/**
+ * A save that is always an action of its own, one row: a new Rencana keluar (only its own screen writes that) and a note
+ * written over (every other save adds a line to the note). Merged into a check-out or a payment it would go unsaid.
+ */
+function standsAlone(e: AuditLogEntry): boolean {
+  if (e.table_name !== 'leases' || e.action !== 'update') return false
+  const columns = changedColumns(e.old_data, e.new_data)
+  if (columns.length !== 1) return false
+  if (columns[0] === 'planned_checkout_date') return true
+  return columns[0] === 'notes' && !String(e.new_data?.notes ?? '').startsWith(String(e.old_data?.notes ?? '').trim())
+}
+
+const movesEnd = (e: AuditLogEntry) => e.table_name === 'leases' && updated(e, 'end_date')
 
 // ---------- grouping ----------
 
@@ -178,8 +220,15 @@ function startsAnother(group: Group, e: AuditLogEntry): boolean {
     if (e.action === 'delete' || isVoid(e)) return true
     if (e.action === 'update' && changedColumns(e.old_data, e.new_data).some((c) => c !== FOLLOW_UP_COLUMNS[e.table_name])) return true
   }
-  // one save sets an amount once: the same one again is a second correction
-  if (AMOUNT_COLUMNS.some((c) => updated(e, c) && sameRow.some((r) => updated(r, c)))) return true
+  if (standsAlone(e) || rows.some(standsAlone)) return true
+  // a new rent bill, check-out or cancel leaves the later end unsaid: an end already changed here was another save
+  if ((isRentBill(e) || isLeaseEnd(e) || isLeaseCancel(e)) && rows.some(movesEnd)) return true
+  // and so was a second end after an extension's
+  if (movesEnd(e) && sameRow.some(movesEnd) && rows.some(isRentBill)) return true
+  // one save sets such a field once: the same one again is a second correction
+  if (SET_ONCE_COLUMNS.some((c) => updated(e, c) && sameRow.some((r) => updated(r, c)))) return true
+  // in either order: merged, the money would go under the other action's name
+  if ((isOwnScreenSave(e) && rows.some((r) => r.table_name === 'payments')) || (e.table_name === 'payments' && rows.some(isOwnScreenSave))) return true
   if (e.table_name === 'payments' && e.action === 'insert') {
     return rows.some(
       (r) => r.table_name === 'payments' && r.action === 'insert' && text(r.new_data, 'invoice_id') === text(e.new_data, 'invoice_id') && r.new_data?.kind === e.new_data?.kind,
@@ -250,6 +299,8 @@ export interface ActivityLookups {
   leases: Map<string, { room_id: string | null; tenant_id: string | null; property_id: string | null }>
   /** stays that still exist: only these get a link */
   liveLeases: Set<string>
+  /** per stay, oldest first: what the room and kos were before each move */
+  moves: Map<string, { at: number; room_id: string | null; property_id: string | null }[]>
 }
 
 /** Current names, and from the history rows the names of what has been deleted since. */
@@ -260,13 +311,18 @@ export function buildLookups(input: {
   properties: Pick<Property, 'id' | 'name'>[]
   history: readonly AuditLogEntry[]
 }): ActivityLookups {
-  const lookups: ActivityLookups = { rooms: new Map(), tenants: new Map(), properties: new Map(), leases: new Map(), liveLeases: new Set() }
+  const lookups: ActivityLookups = { rooms: new Map(), tenants: new Map(), properties: new Map(), leases: new Map(), liveLeases: new Set(), moves: new Map() }
   // oldest first, so the latest name of a deleted stay, room or tenant wins
   for (const e of [...input.history].sort((a, b) => a.changed_at.localeCompare(b.changed_at))) {
     if (!e.row_id) continue
     const d = dataOf(e)
     if (e.table_name === 'leases') {
       lookups.leases.set(e.row_id, { room_id: text(d, 'room_id'), tenant_id: text(d, 'tenant_id'), property_id: text(d, 'property_id') })
+      if (updated(e, 'room_id')) {
+        const moves = lookups.moves.get(e.row_id) ?? []
+        moves.push({ at: Date.parse(e.changed_at), room_id: text(e.old_data, 'room_id'), property_id: text(e.old_data, 'property_id') })
+        lookups.moves.set(e.row_id, moves)
+      }
     } else if (e.table_name === 'rooms') {
       const name = text(d, 'name')
       if (name) lookups.rooms.set(e.row_id, name)
@@ -327,7 +383,7 @@ const methodWord = (d: Data) => {
 const join = (...parts: (string | null | undefined)[]) => parts.filter(Boolean).join(' · ')
 
 /** ' (bertanggal 3 Jan 2027)' when the money is dated another day than the one it was typed in. */
-function datedOtherDay(e: AuditLogEntry, column: 'paid_at' | 'expense_date'): string {
+function datedOtherDay(e: AuditLogEntry, column: 'paid_at' | 'expense_date' | 'period_start'): string {
   const date = text(e.new_data, column)?.slice(0, 10)
   return date && date !== wibDay(e.changed_at) ? ` (bertanggal ${formatDate(date)})` : ''
 }
@@ -359,19 +415,30 @@ interface NetUpdate {
   after: Data
 }
 
+/**
+ * Only what these rows changed themselves, not the difference between the first and the last of them: someone else (whose
+ * rows are not loaded) may have saved the same row in between. A column nobody here changed reads as in the latest row.
+ */
 function netUpdates(entries: readonly AuditLogEntry[]): NetUpdate[] {
   const inserted = new Set(entries.filter((e) => e.action === 'insert').map((e) => `${e.table_name}:${e.row_id}`))
-  const net = new Map<string, NetUpdate>()
+  const net = new Map<string, { table: string; rowId: string | null; latest: Data; from: Data; to: Data }>()
   for (const e of entries) {
     if (e.action !== 'update' || !e.old_data || !e.new_data) continue
     const key = `${e.table_name}:${e.row_id}`
     // a later step on a row the action created itself is part of creating it
     if (inserted.has(key)) continue
-    const row = net.get(key)
-    if (row) row.after = e.new_data
-    else net.set(key, { table: e.table_name, rowId: e.row_id, before: e.old_data, after: e.new_data })
+    const row = net.get(key) ?? { table: e.table_name, rowId: e.row_id, latest: e.new_data, from: {}, to: {} }
+    net.set(key, row)
+    row.latest = e.new_data
+    for (const column of changedColumns(e.old_data, e.new_data)) {
+      if (!(column in row.from)) row.from[column] = e.old_data[column]
+      row.to[column] = e.new_data[column]
+    }
   }
-  return [...net.values()]
+  return [...net.values()].map(({ table, rowId, latest, from, to }) => {
+    const after = { ...latest, ...to }
+    return { table, rowId, before: { ...after, ...from }, after }
+  })
 }
 
 interface Shape {
@@ -382,11 +449,28 @@ interface Shape {
   waitlistBooked: boolean
 }
 
+/** Reset by the database when a payment with a checked photo is corrected (payments_proof_guard): nobody typed them. */
+const PROOF_RESULT_COLUMNS = ['proof_status', 'proof_note', 'proof_checked_at']
+
+const isBlank = (v: unknown) => v === null || v === undefined || v === ''
+
+/**
+ * A check-in also fills in what the tenant's record lacked (a scanned card): said in one line, not printed. The document
+ * type is never empty ('ktp' by default), so without any document number yet it counts as empty too (a passport).
+ */
+function completesTenant(row: NetUpdate, column: string, shape: Shape): boolean {
+  if (!shape.checkIn || row.table !== 'tenants' || column === 'ktp_image_path') return false
+  if (column === 'id_type') return isBlank(row.before.nik) && isBlank(row.before.id_number)
+  return isBlank(row.before[column])
+}
+
 /** The changed columns worth saying: not what the action's name already says, nor what follows from it by itself. */
 function saidColumns(row: NetUpdate, shape: Shape, onlyNotes: boolean): string[] {
   const columns = changedColumns(row.before, row.after)
   return columns.filter((c) => {
     if (c === 'notes' && row.table === 'leases') return onlyNotes
+    if (row.table === 'payments') return !PROOF_RESULT_COLUMNS.includes(c)
+    if (completesTenant(row, c, shape)) return false
     if (row.table === 'invoices') {
       if (c === 'status') return row.after.status === 'void' || row.before.status === 'void'
       return c !== 'period_type' || row.before.period_type != null
@@ -406,7 +490,7 @@ function overwrites(row: NetUpdate, column: string, depositReceived: boolean): b
   const old = row.before[column]
   // receiving a deposit from a stay without one agreed writes the amount down: not a correction
   if (column === 'deposit_amount' && depositReceived && Number(old) === 0) return false
-  return old !== null && old !== undefined && old !== ''
+  return !isBlank(old)
 }
 
 const MONEY_UPDATE_COLUMNS: Record<string, readonly string[]> = {
@@ -456,11 +540,16 @@ function titleOf(entries: readonly AuditLogEntry[], updates: { row: NetUpdate; c
   const leaseColumns = updates.filter((u) => u.row.table === 'leases').flatMap((u) => u.columns)
   if (leaseColumns.length > 0 && changedTables.size === 1) {
     const only = (...columns: string[]) => leaseColumns.every((c) => columns.includes(c))
-    if (leaseColumns.includes('room_id') && only('room_id', 'notes')) return 'Pindah kamar'
+    // the move dialog may save the new room's price with the move
+    const priceWithMove = entries.every((e) => !updated(e, 'price_per_period') || updated(e, 'room_id'))
+    if (leaseColumns.includes('room_id') && only('room_id', 'notes', 'price_per_period') && priceWithMove) return 'Pindah kamar'
     if (only('planned_checkout_date')) return 'Rencana keluar'
     if (only('vehicle_plate')) return 'Nomor kendaraan'
     if (only('notes')) return 'Catatan sewa'
   }
+  const roomColumns = updates.filter((u) => u.row.table === 'rooms').flatMap((u) => u.columns)
+  // switching a room to Perbaikan and back is daily work, not a correction
+  if (changedTables.size === 1 && roomColumns.length > 0 && roomColumns.every((c) => c === 'status')) return 'Status kamar'
   const onWaitlist = updates.find((u) => u.row.table === 'waitlist')
   if (onWaitlist && !corrected) return 'Ubah daftar tunggu'
 
@@ -506,6 +595,18 @@ function titleOf(entries: readonly AuditLogEntry[], updates: { row: NetUpdate; c
   return entries.every((e) => e.action === 'update' && summarizeAuditEntry(e).changes.length === 0) ? `${generic} tanpa perubahan isi` : generic
 }
 
+/** 'Pembayaran Sewa', 'Tagihan INV-1', 'Add-on AC': which of several rows of one table a line is about. */
+function rowName(row: NetUpdate): string {
+  const d = row.after
+  const table = row.table === 'lease_addons' ? 'Add-on' : (AUDIT_TABLE_LABEL[row.table] ?? row.table)
+  const kind = text(d, 'kind')
+  const own =
+    row.table === 'payments'
+      ? kind && ((PAYMENT_KIND_LABEL as Record<string, string>)[kind] ?? kind)
+      : (text(d, 'invoice_number') ?? text(d, 'name') ?? text(d, 'full_name') ?? text(d, 'description'))
+  return own ? `${table} ${own}` : table
+}
+
 export function describeAction(entries: readonly AuditLogEntry[], lookups: ActivityLookups): StaffAction {
   const resolve = resolver(lookups)
   const first = entries[0]
@@ -546,7 +647,7 @@ export function describeAction(entries: readonly AuditLogEntry[], lookups: Activ
     if (e.table_name === 'invoices') {
       const total = rupiah(d, 'total_amount')
       const discount = num(d, 'discount_amount') ?? 0
-      if (isCharge(e)) details.push(`Biaya ${total}${text(d, 'notes') ? `: ${text(d, 'notes')}` : ''}`)
+      if (isCharge(e)) details.push(`Biaya ${total}${text(d, 'notes') ? `: ${text(d, 'notes')}` : ''}${datedOtherDay(e, 'period_start')}`)
       else {
         const period = formatStay(text(d, 'period_start'), text(d, 'period_end'))
         details.push(join(`${stay ? 'Total' : 'Tagihan'} ${total}${discount > 0 ? ` (sudah dipotong diskon ${formatRupiah(discount)})` : ''}`, period === '-' ? null : period))
@@ -564,34 +665,49 @@ export function describeAction(entries: readonly AuditLogEntry[], lookups: Activ
     const price = rupiah(d, 'price_per_period')
     if (!entries.some(isBill) && price) details.unshift(`Harga ${price} per ${PERIOD_UNIT_LABEL[d.period_type as PeriodType] ?? 'periode'}`)
     const deposit = num(d, 'deposit_amount') ?? 0
-    if (deposit > 0 && !entries.some((e) => e.table_name === 'payments' && e.new_data?.kind === 'deposit')) details.push(`Uang jaminan disepakati ${formatRupiah(deposit)}`)
+    const received = entries
+      .filter((e) => e.table_name === 'payments' && e.action === 'insert' && e.new_data?.kind === 'deposit')
+      .reduce((sum, e) => sum + (num(e.new_data, 'amount') ?? 0), 0)
+    // also next to a part of it: 'diterima' alone would read as the whole deposit
+    if (deposit > 0 && received !== deposit) details.push(`Uang jaminan disepakati ${formatRupiah(deposit)}`)
   }
   if (shape.checkOut) {
     const day = text(dataOf(entries.find(isLeaseEnd)!), 'checkout_date')
     if (day) details.unshift(`Keluar ${formatDate(day)}`)
   }
   if (shape.waitlistBooked) details.push('Dari daftar tunggu')
+  if (net.some((row) => changedColumns(row.before, row.after).some((c) => completesTenant(row, c, shape)))) details.push('Data penyewa dilengkapi')
 
   // ----- what was changed -----
   const changes: string[] = []
   const changedTables = new Set(updates.filter((u) => u.columns.length > 0).map((u) => u.row.table))
-  for (const { row, columns } of updates) {
-    if (columns.length === 0) continue
-    if (row.table === 'invoices' && columns.includes('status') && row.after.status === 'void') {
-      changes.push(`Tagihan ${join(text(row.after, 'invoice_number'), rupiah(row.after, 'total_amount'))} dibatalkan`)
-    }
-    const shown = columns.filter((c) => !(row.table === 'invoices' && c === 'status' && row.after.status === 'void'))
+  const isVoided = (row: NetUpdate, column: string) => row.table === 'invoices' && column === 'status' && row.after.status === 'void'
+  const said = updates.map(({ row, columns }) => ({ row, columns, shown: columns.filter((c) => !isVoided(row, c)) }))
+  // of several rows of one table every line says which one it is about; two with the same name are numbered
+  const names = new Map<NetUpdate, string>()
+  for (const table of changedTables) {
+    const rows = said.filter((u) => u.row.table === table && u.shown.length > 0).map((u) => u.row)
+    if (rows.length < 2) continue
+    const all = rows.map(rowName)
+    rows.forEach((row, i) => {
+      const twins = all.filter((name) => name === all[i]).length
+      names.set(row, twins > 1 ? `${all[i]} (${all.slice(0, i + 1).filter((name) => name === all[i]).length})` : all[i])
+    })
+  }
+  for (const { row, columns, shown } of said) {
+    if (columns.some((c) => isVoided(row, c))) changes.push(`Tagihan ${join(text(row.after, 'invoice_number'), rupiah(row.after, 'total_amount'))} dibatalkan`)
     if (shown.length === 0) continue
-    // which payment, bill or expense this is about
-    if (row.table === 'payments' || row.table === 'expenses' || row.table === 'invoices') {
+    const name = names.get(row)
+    // which payment, bill, expense or add-on this is about
+    if (row.table === 'payments' || row.table === 'expenses' || row.table === 'invoices' || row.table === 'lease_addons') {
       const subject = auditSubject(row.table, row.after, resolve)
-      if (subject) details.push(`${AUDIT_TABLE_LABEL[row.table]}: ${subject}`)
+      if (subject) details.push(`${name ?? AUDIT_TABLE_LABEL[row.table]}: ${subject}`)
     }
     const narrowed = { ...row.before, ...Object.fromEntries(shown.map((c) => [c, row.after[c]])) }
     const lines = summarizeAuditEntry({ table_name: row.table, action: 'update', old_data: row.before, new_data: narrowed }, resolve).changes
     // with several kinds of row, say which one a line belongs to
-    const prefix = changedTables.size > 1 && row.table !== 'leases' ? `${AUDIT_TABLE_LABEL[row.table] ?? row.table} · ` : ''
-    changes.push(...lines.map((line) => prefix + line))
+    const label = name ?? (changedTables.size > 1 && row.table !== 'leases' ? (AUDIT_TABLE_LABEL[row.table] ?? row.table) : null)
+    changes.push(...lines.map((line) => (label ? `${label} · ${line}` : line)))
   }
 
   // an action that would otherwise say nothing (a status or a note on its own) says what the row says
@@ -603,14 +719,20 @@ export function describeAction(entries: readonly AuditLogEntry[], lookups: Activ
   const leaseId = entries.flatMap(leaseIds)[0] ?? null
   const lease = leaseId ? lookups.leases.get(leaseId) : undefined
   const tenantId = lease?.tenant_id ?? entries.flatMap(tenantIds)[0] ?? null
-  const room = lease?.room_id ? lookups.rooms.get(lease.room_id) : undefined
-  const propertyId = lease?.property_id ?? text(dataOf(first), 'property_id')
+  // the room of that moment: from the action's own stay row, else what the first later move left, else today's
+  const stayRow = [...entries].reverse().find((e) => e.table_name === 'leases' && e.row_id === leaseId)
+  const movedLater = leaseId ? lookups.moves.get(leaseId)?.find((m) => m.at > Date.parse(first.changed_at)) : undefined
+  const then = stayRow ? dataOf(stayRow) : null
+  const roomId = text(then, 'room_id') ?? movedLater?.room_id ?? lease?.room_id
+  const room = roomId ? lookups.rooms.get(roomId) : undefined
+  const propertyId = text(then, 'property_id') ?? text(dataOf(first), 'property_id') ?? movedLater?.property_id ?? lease?.property_id
   const property = lookups.properties.size > 1 && propertyId ? lookups.properties.get(propertyId) : undefined
   let place: string | null = join(room ? `Kamar ${room}` : null, tenantId ? lookups.tenants.get(tenantId) : null) || null
   if (!place) place = auditSubject(first.table_name, dataOf(first), resolve)
   // a new expense says its amount and description once, below
   if (!lease && first.table_name === 'expenses' && first.action !== 'update') place = null
-  if (property) place = join(place, property)
+  // a room's own name already carries the kos
+  if (property && !place?.split(' · ').includes(property)) place = join(place, property)
 
   return {
     id: first.id,
