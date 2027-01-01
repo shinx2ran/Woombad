@@ -1,7 +1,7 @@
 import { useId, useState, useEffect } from 'react'
 import { clsx } from 'clsx'
 import { Field, inputClass } from './Input'
-import { formatNumber, parseRupiah } from '../../lib/format'
+import { MAX_AMOUNT, formatNumber, parseRupiah } from '../../lib/format'
 import { terbilangRupiah } from '../../domain/terbilang'
 import { useSimpleUi } from './simpleUi'
 
@@ -50,8 +50,12 @@ export function MoneyInput({ label, hint, error, required, value, onChange, plac
           placeholder={placeholder ?? '0'}
           className={clsx(inputClass, 'pl-10 text-right tabular-nums', error && 'border-red-400', className)}
           value={text}
+          // SPEC 7.38: typing over a filled amount replaces it; glued on, it would be a number she never typed
+          onFocus={simple ? (e) => e.currentTarget.select() : undefined}
           onChange={(e) => {
-            const n = parseRupiah(e.target.value)
+            // no field of this app takes a negative amount: a minus is a slip, and would be saved as 0 or refused later
+            const n = parseRupiah(e.target.value.replace(/-/g, ''))
+            if (n > MAX_AMOUNT) return
             const clamped = min != null && n < min ? min : n
             setText(e.target.value === '' ? '' : formatNumber(clamped))
             onChange(clamped)

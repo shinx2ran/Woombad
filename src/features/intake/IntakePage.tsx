@@ -5,6 +5,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { BedDouble, DoorOpen, Wallet } from 'lucide-react'
 import { useDirtyWhile } from '../../app/dirtyState'
 import { Button, ErrorState, LoadingState, Modal, PageHeader, useSimpleUi, useToast } from '../../components/ui'
@@ -18,6 +19,7 @@ import { ExpenseFormModal } from '../expenses/ExpenseFormModal'
 import type { ExpenseDraft } from '../expenses/expenseUtils'
 import { roomDisplayState, sortRoomsNatural } from '../properties/roomUtils'
 import { prepareProofPhoto } from '../proof/proofUpload'
+import { CheckInNoticeCard } from '../quick/CheckInNoticeCard'
 import { QuickCheckInModal, type QuickCheckInInitial, type QuickCheckInSaved } from '../quick/QuickCheckInModal'
 import { useBoardData } from '../quick/useBoardData'
 import { inKosFilter } from '../rencana/waitlist'
@@ -71,6 +73,7 @@ export function IntakePage() {
   const data = useBoardData()
   const toast = useToast()
   const invalidate = useInvalidate()
+  const queryClient = useQueryClient()
   const navigate = useNavigate()
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -313,7 +316,7 @@ export function IntakePage() {
   const listKind = layar === 'keluar' || (layar === 'ubah' && canCorrect) ? layar : null
   /** opens a list of the first screen as its own page in history: the phone's back button returns */
   const openList = (kind: 'keluar' | 'ubah') => navigate(`/catat?layar=${kind}`)
-  const closeList = () => (location.key === 'default' ? navigate('/catat', { replace: true }) : navigate(-1))
+  const closeList = () => (location.key === 'default' || (location.state as { backStep?: boolean } | null)?.backStep ? navigate('/catat', { replace: true }) : navigate(-1))
   const openStay = (leaseId: string) => navigate(`/sewa/${leaseId}?action=${listKind === 'keluar' ? 'checkout' : 'koreksi'}`, { state: { from: 'awal' } })
 
   const chat = (
@@ -393,8 +396,27 @@ export function IntakePage() {
       ) : (
         <div className="mx-auto w-full max-w-md space-y-6">
           <h1 className="sr-only">Catat</h1>
+          {/* not while a sheet is open: its own save is still running */}
+          {!sheet && !data.isPending && !data.error && (
+            <CheckInNoticeCard
+              orgId={org.id}
+              rooms={rooms}
+              leases={data.leases}
+              invoices={data.invoices}
+              payments={data.payments}
+              taken={(room) => room.status === 'maintenance' || stateOf(room).occupancy === 'occupied'}
+              onResume={(room) => openCheckIn(room, undefined, null)}
+              onOpenStay={(id) => navigate(`/sewa/${id}`, { state: { from: 'awal' } })}
+              entries={waitlist.data ?? []}
+              tenants={data.tenants}
+              onResumeEntry={(entryId) => navigate(WAITLIST_PATH, { state: { resume: entryId } })}
+              onResumePayment={(leaseId) => navigate(`/sewa/${leaseId}?action=bayar`)}
+            />
+          )}
           <SimpleHome
             ready={!data.isPending && !data.error}
+            failed={Boolean(data.error)}
+            onRetry={() => void queryClient.refetchQueries({ type: 'active' })}
             canCorrect={canCorrect}
             waiting={waitlist.data ? waitlist.data.filter((e) => e.status === 'waiting' && inKosFilter(e, propertyFilterIds)).length : null}
             onCheckIn={() => setSheet({ kind: 'pickRoom' })}

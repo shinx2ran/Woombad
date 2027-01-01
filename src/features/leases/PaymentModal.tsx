@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { MessageCircle, Check } from 'lucide-react'
-import { Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
+import { CancelButton, Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
 import { moneySentence } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
+import { readDraft, removeDraft, saveDraft } from '../../lib/formDraft'
+import { paymentDraftKey, paymentDraftStale, type PaymentDraft } from '../quick/checkinRecovery'
 import type { Expense, Invoice, Lease, PaymentMethod, Payment, Property, Room, Tenant } from '../../types/db'
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from '../../types/db'
 import { chargeNote, depositBalance, isChargeInvoice, outstandingFor, validateRentPayment } from '../../domain/billing'
@@ -15,10 +17,21 @@ import { chargeTitle } from './charges'
 import type { LeaseActions } from './useLeaseActions'
 import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
+import { saveFailureText } from '../../lib/networkError'
+import { StayConfirm } from './StayConfirm'
+import { useEntryDateConfirm } from './useEntryDateConfirm'
+import { useStayConfirm } from './useStayConfirm'
+import { depositReceivedWarning, paymentLowWarning } from '../../domain/stayCheck'
+import { PAYMENT_DATE_FUTURE_MESSAGE } from '../../lib/repo/types'
 
 /** What an invoice is for in the picker: its stay, or a charge with its keterangan and day (SPEC 7.31). */
 function invoiceWhat(invoice: Invoice): string {
   return isChargeInvoice(invoice) ? `${chargeTitle(invoice)} (${formatDate(invoice.period_start, 'd MMM')})` : formatStay(invoice.period_start, invoice.period_end)
+}
+
+/** 'sewa 19 Sep – 19 Okt', or the charge and its day: what the payment sentence says the money is for */
+function billPeriod(invoice: Invoice): string {
+  return isChargeInvoice(invoice) ? `biaya ${invoiceWhat(invoice)}` : `sewa ${formatStay(invoice.period_start, invoice.period_end)}`
 }
 
 export interface PaymentModalProps {
@@ -49,6 +62,9 @@ const METHOD_OPTIONS = (held: number, amount: number) =>
     disabled: m === 'deposit' && (held <= 0 || held < amount),
   }))
 
+/** Money received is never dated ahead by who is no owner/admin (payments_proof_insert): it would leave today's count. */
+const futurePaymentDate = (actions: Pick<LeaseActions, 'isAdmin'>, paidAt: string): string | undefined => (!actions.isAdmin && paidAt > todayISO() ? PAYMENT_DATE_FUTURE_MESSAGE : undefined)
+
 /** Record a rent payment against one invoice (SPEC 2b.6/2b.7), then offer a WhatsApp receipt. */
 export function PaymentModal(props: PaymentModalProps) {
   const { open, onClose, lease, invoices, payments, expenses, property, room, tenant, actions, defaultInvoiceId } = props
@@ -75,20 +91,50 @@ export function PaymentModal(props: PaymentModalProps) {
   const { simple, showSaved } = useSimpleUi()
   /** SPEC 7.38: the payment in one sentence, for "Ubah" or "Simpan" */
   const [confirming, setConfirming] = useState(false)
+  /** SPEC 7.38: the last save's failure, kept beside the button */
+  const [failure, setFailure] = useState<string | null>(null)
+  /** a save was tried with a date that waits for its tick */
+  const [dateTried, setDateTried] = useState(false)
   const lock = useSaveLock()
+  // SPEC 7.38: a "Hanya input" member's payment is kept on the phone while the sheet is open: the camera can close the app
+  const draftKey = simple ? paymentDraftKey(lease.org_id, lease.id) : null
+  /** the kept payment the sheet opened with, and the values it opened with */
+  const [restored, setRestored] = useState<PaymentDraft | null>(null)
+  const openedWith = useRef('')
+  const before = useRef<string[]>([])
+  const values = (v: Omit<PaymentDraft, 'before'>) => JSON.stringify([v.invoiceId, v.amount, v.method, v.paidAt, v.notes])
 
   const invoice = selectable.find((i) => i.id === invoiceId)
   const outstanding = invoice ? outstandingFor(invoice, payments) : 0
+  // SPEC 7.38: one tick for a day far back and for an amount with a zero too few
+  const dateCheck = useEntryDateConfirm('bayar', paidAt, [paymentLowWarning(amount, outstanding)])
+  const dateError = futurePaymentDate(actions, paidAt)
 
-  // Reset on open: default to the requested invoice, else the oldest open one.
+  /** the fields as a sheet opened fresh shows them: the requested invoice, else the oldest open one */
+  const freshValues = () => {
+    const initial = (defaultInvoiceId && selectable.find((i) => i.id === defaultInvoiceId)) || openInvoices[0] || selectable[0]
+    return { invoiceId: initial?.id ?? '', amount: initial ? outstandingFor(initial, payments) : 0, method: 'cash' as PaymentMethod, paidAt: todayISO(), notes: '' }
+  }
+  const fill = (v: Omit<PaymentDraft, 'before'>) => {
+    setInvoiceId(v.invoiceId)
+    setAmount(v.amount)
+    setMethod(v.method)
+    setPaidAt(v.paidAt)
+    setNotes(v.notes)
+  }
+
+  // Reset on open.
   useEffect(() => {
     if (!open) return
-    const initial = (defaultInvoiceId && selectable.find((i) => i.id === defaultInvoiceId)) || openInvoices[0] || selectable[0]
-    setInvoiceId(initial?.id ?? '')
-    setAmount(initial ? outstandingFor(initial, payments) : 0)
-    setMethod('cash')
-    setPaidAt(todayISO())
-    setNotes('')
+    const fresh = freshValues()
+    const stored = draftKey ? readDraft<PaymentDraft>(draftKey) : null
+    // not for another bill than the one asked for, and not once a payment was recorded since
+    const kept =
+      stored && !paymentDraftStale(stored, payments, lease.id) && selectable.some((i) => i.id === stored.invoiceId) && (!defaultInvoiceId || stored.invoiceId === defaultInvoiceId) ? stored : null
+    before.current = payments.filter((p) => p.lease_id === lease.id).map((p) => p.id)
+    openedWith.current = values(fresh)
+    setRestored(kept)
+    fill(kept ?? fresh)
     setSettleWithDiscount(false)
     setExcessAsOther(false)
     setPhoto(null)
@@ -97,6 +143,19 @@ export function PaymentModal(props: PaymentModalProps) {
     setConfirming(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
+
+  useEffect(() => {
+    if (!open || !draftKey || !invoiceId || receipt) return
+    saveDraft(draftKey, { invoiceId, amount, method, paidAt, notes, before: before.current } satisfies PaymentDraft)
+  }, [open, draftKey, invoiceId, amount, method, paidAt, notes, receipt])
+  const forget = () => {
+    if (draftKey) removeDraft(draftKey)
+  }
+  /** closed on purpose: a sheet nothing was changed in leaves no note behind */
+  const close = () => {
+    if (!restored && values({ invoiceId, amount, method, paidAt, notes }) === openedWith.current) forget()
+    onClose()
+  }
 
   const onPickInvoice = (id: string) => {
     setInvoiceId(id)
@@ -108,23 +167,34 @@ export function PaymentModal(props: PaymentModalProps) {
 
   const baseError = invoice ? validateRentPayment(invoice, payments, amount, { method, depositHeld: deposit.held }) : 'Pilih tagihan.'
   const isExcess = Boolean(invoice) && amount > outstanding && outstanding > 0
-  // 'Anggap lunas' writes discount/total to the invoice: only who may correct invoices (SPEC section 3).
-  const isShort = Boolean(invoice) && amount > 0 && amount < outstanding && actions.canUpdateInvoices
+  // 'Anggap lunas' writes discount/total to the invoice: only who may correct invoices (SPEC section 3), and never a
+  // "Hanya input" member: giving up money the owner is owed is not theirs to offer (SPEC 7.38)
+  const isShort = Boolean(invoice) && amount > 0 && amount < outstanding && actions.canUpdateInvoices && !simple
   let error = baseError
-  if (isExcess && excessAsOther) {
+  if (isExcess && simple) {
+    // SPEC 7.38: an extra zero, not a gift: "pemasukan lain" would hide it as income nobody received
+    error = `Lebih besar dari sisa tagihan ${formatRupiah(outstanding)}. Mungkin kelebihan angka nol. Kalau uangnya memang lebih, beri tahu pemilik.`
+  } else if (isExcess && excessAsOther) {
     error = method === 'deposit' && amount > deposit.held ? `Jaminan yang dipegang hanya ${formatRupiah(deposit.held)}.` : null
   }
 
   const submit = async (confirmed = false) => {
-    if (!invoice || error) return setConfirming(false)
+    if (!invoice || error || dateError) return setConfirming(false)
     if (actions.proofRequired && !photo) {
       setConfirming(false)
       setPhotoMissing(true)
       return
     }
+    if (!dateCheck.ok) {
+      setConfirming(false)
+      setDateTried(true)
+      dateCheck.focus()
+      return
+    }
     if (simple && !confirmed) return setConfirming(true)
     if (!lock.take()) return
     setSaving(true)
+    setFailure(null)
     try {
       const record = (proof?: Proof) =>
         actions.recordRentPayment({
@@ -136,10 +206,11 @@ export function PaymentModal(props: PaymentModalProps) {
           paidAt,
           notes: notes.trim() || null,
           settleWithDiscount: isShort && settleWithDiscount,
-          excessAsOther: isExcess && excessAsOther,
+          excessAsOther: isExcess && excessAsOther && !simple,
           ...(proof ? { proof } : {}),
         })
       const result = await (photo ? actions.withProof('Pembayaran sewa', photo, record) : record())
+      forget()
       if (!simple) toast.success(result.remaining <= 0 ? 'Pembayaran dicatat (Lunas)' : 'Pembayaran dicatat (DP / Sebagian)')
       if (result.excessRecorded > 0) toast.toast(`Kelebihan ${formatRupiah(result.excessRecorded)} dicatat sebagai Pemasukan Lain.`)
       if (result.excessWarning) toast.error(result.excessWarning, { durationMs: 12_000 })
@@ -177,7 +248,9 @@ export function PaymentModal(props: PaymentModalProps) {
       )
       onClose()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal mencatat pembayaran.')
+      const message = err instanceof Error ? err.message : 'Gagal mencatat pembayaran.'
+      toast.error(message)
+      setFailure(saveFailureText(message))
       setConfirming(false)
     } finally {
       lock.free()
@@ -190,8 +263,10 @@ export function PaymentModal(props: PaymentModalProps) {
   return (
     <Modal
       open={open}
-      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : close}
+      onDiscard={forget}
       title={confirming ? 'Sudah benar?' : receipt ? 'Pembayaran tercatat' : 'Catat pembayaran'}
+      alert={simple && !confirming ? (failure ?? undefined) : undefined}
       footer={
         confirming ? (
           <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
@@ -199,10 +274,10 @@ export function PaymentModal(props: PaymentModalProps) {
           <Button onClick={onClose}>Selesai</Button>
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose}>
+            <CancelButton onClick={close}>
               Batal
-            </Button>
-            <Button onClick={() => void submit()} loading={saving} disabled={Boolean(error) || !invoice}>
+            </CancelButton>
+            <Button onClick={() => void submit()} loading={saving} disabled={Boolean(error || dateError) || !invoice}>
               Simpan pembayaran
             </Button>
           </>
@@ -218,14 +293,15 @@ export function PaymentModal(props: PaymentModalProps) {
             amount,
             method,
             date: paidAt,
-            extra:
+            // SPEC 7.38: which month's bill the money is for, not only the room and the amount
+            extra: (invoice ? `Untuk ${billPeriod(invoice)}. ` : '') + (
               isExcess && excessAsOther
                 ? `Kelebihan ${formatRupiah(amount - outstanding)} dicatat sebagai pemasukan lain.`
                 : amount >= outstanding
                   ? 'Tagihan menjadi lunas.'
                   : isShort && settleWithDiscount
                     ? `Selisih ${formatRupiah(outstanding - amount)} menjadi diskon; tagihan lunas.`
-                    : `Sisa tagihan sesudahnya ${formatRupiah(outstanding - amount)}.`,
+                    : `Sisa tagihan sesudahnya ${formatRupiah(outstanding - amount)}.`),
           })}
         />
       ) : receipt ? (
@@ -250,6 +326,22 @@ export function PaymentModal(props: PaymentModalProps) {
         <p className="text-sm text-slate-600">Belum ada tagihan untuk sewa ini. Buat tagihan dahulu.</p>
       ) : (
         <div className="space-y-4">
+          {restored && (
+            <div className="space-y-3 rounded-lg bg-amber-50 px-3 py-2 text-amber-900" data-testid="payment-draft-restored">
+              <p>Isian yang tadi belum disimpan dimunculkan lagi. Periksa dulu; foto harus diambil lagi.</p>
+              {restored.paidAt !== todayISO() && <p className="font-semibold">Tanggal bayar tetap {formatDate(restored.paidAt, 'EEEE, d MMM')}. Periksa.</p>}
+              <Button
+                variant="outline"
+                onClick={() => {
+                  forget()
+                  setRestored(null)
+                  fill(freshValues())
+                }}
+              >
+                Buang isian
+              </Button>
+            </div>
+          )}
           <Select
             label="Tagihan"
             value={invoiceId}
@@ -266,13 +358,14 @@ export function PaymentModal(props: PaymentModalProps) {
                   {chargeTitle(invoice)} · {formatDate(invoice.period_start)}
                 </p>
               )}
+              {simple && !isChargeInvoice(invoice) && <Row label="Untuk sewa" value={formatStay(invoice.period_start, invoice.period_end)} strong />}
               <Row label="Total tagihan" value={formatRupiah(invoice.total_amount)} />
               <Row label="Sudah dibayar" value={formatRupiah(invoice.total_amount - outstanding)} />
               <Row label="Sisa tagihan" value={formatRupiah(outstanding)} strong />
             </div>
           )}
-          <MoneyInput label="Jumlah dibayar" value={amount} onChange={setAmount} required error={amount > 0 && error && !isExcess ? error : undefined} />
-          {isExcess && (
+          <MoneyInput label="Jumlah dibayar" value={amount} onChange={setAmount} required error={amount > 0 && error && (simple || !isExcess) ? error : undefined} />
+          {isExcess && !simple && (
             <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
               <input type="checkbox" className="mt-0.5" checked={excessAsOther} onChange={(e) => setExcessAsOther(e.target.checked)} />
               <span>
@@ -295,8 +388,9 @@ export function PaymentModal(props: PaymentModalProps) {
             options={METHOD_OPTIONS(deposit.held, amount)}
             hint={method === 'deposit' ? 'Memotong uang jaminan yang dipegang; dihitung sebagai pendapatan.' : undefined}
           />
-          <Input label="Tanggal bayar" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required />
+          <Input label="Tanggal bayar" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required error={dateError} />
           <DateShortcuts value={paidAt} onPick={setPaidAt} />
+          <StayConfirm state={dateCheck} showError={dateTried} />
           <Textarea label="Catatan" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="opsional" />
           <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />
         </div>
@@ -324,11 +418,23 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
   const toast = useToast()
   const { simple, showSaved } = useSimpleUi()
   const [confirming, setConfirming] = useState(false)
+  /** SPEC 7.38: the last save's failure, kept beside the button */
+  const [failure, setFailure] = useState<string | null>(null)
+  /** a save was tried with a date that waits for its tick */
+  const [dateTried, setDateTried] = useState(false)
   const lock = useSaveLock()
   const balance = useMemo(() => depositBalance(lease, payments, expenses), [lease, payments, expenses])
   const [amount, setAmount] = useState(0)
   const [method, setMethod] = useState<PaymentMethod>('cash')
   const [paidAt, setPaidAt] = useState(todayISO())
+  const dateCheck = useEntryDateConfirm('bayar', paidAt)
+  const dateError = futurePaymentDate(actions, paidAt)
+  /** SPEC 7.38: an amount that looks like a slip of a zero waits for its tick */
+  const amountWarning = simple
+    ? depositReceivedWarning({ amount, agreed: balance.agreed, received: balance.received, pricePerPeriod: lease.price_per_period, periodType: lease.period_type })
+    : null
+  const amountCheck = useStayConfirm(amountWarning ? [amountWarning] : [])
+  const [amountTried, setAmountTried] = useState(false)
   const [notes, setNotes] = useState('Uang jaminan')
   const [photo, setPhoto] = useState<File | null>(null)
   const [photoMissing, setPhotoMissing] = useState(false)
@@ -343,19 +449,34 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
     setNotes('Uang jaminan')
     setPhoto(null)
     setPhotoMissing(false)
+    setAmountTried(false)
     setConfirming(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   const submit = async (confirmed = false) => {
+    if (dateError) return setConfirming(false)
+    if (!amountCheck.ok) {
+      setConfirming(false)
+      setAmountTried(true)
+      amountCheck.focus()
+      return
+    }
     if (actions.proofRequired && !photo) {
       setConfirming(false)
       setPhotoMissing(true)
       return
     }
+    if (!dateCheck.ok) {
+      setConfirming(false)
+      setDateTried(true)
+      dateCheck.focus()
+      return
+    }
     if (simple && !confirmed) return setConfirming(true)
     if (!lock.take()) return
     setSaving(true)
+    setFailure(null)
     try {
       const agreedAfter = balance.received + amount
       if (photo) await actions.withProof('Uang jaminan', photo, (proof) => actions.recordDeposit(lease, amount, method, paidAt, notes.trim() || null, agreedAfter, proof))
@@ -364,7 +485,9 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
       else toast.success('Deposit dicatat.')
       onClose()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal mencatat deposit.')
+      const message = err instanceof Error ? err.message : 'Gagal mencatat deposit.'
+      toast.error(message)
+      setFailure(saveFailureText(message))
       setConfirming(false)
     } finally {
       lock.free()
@@ -378,15 +501,16 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
       onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
       title={confirming ? 'Sudah benar?' : 'Catat deposit diterima'}
       size="sm"
+      alert={simple && !confirming ? (failure ?? undefined) : undefined}
       footer={
         confirming ? (
           <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose}>
+            <CancelButton onClick={onClose}>
               Batal
-            </Button>
-            <Button onClick={() => void submit()} loading={saving} disabled={amount <= 0}>
+            </CancelButton>
+            <Button onClick={() => void submit()} loading={saving} disabled={amount <= 0 || Boolean(dateError)}>
               {simple ? 'Simpan deposit' : 'Simpan'}
             </Button>
           </>
@@ -394,7 +518,20 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
       }
     >
       {confirming ? (
-        <ConfirmBody sentence={moneySentence({ action: 'Terima uang jaminan', room: roomName, tenant: tenantName, amount, method, date: paidAt })} />
+        <ConfirmBody
+          sentence={moneySentence({
+            action: 'Terima uang jaminan',
+            room: roomName,
+            tenant: tenantName,
+            amount,
+            method,
+            date: paidAt,
+            extra:
+              balance.agreed > 0 && balance.received + amount !== balance.agreed
+                ? `Deposit yang disepakati ${formatRupiah(balance.agreed)}${balance.received > 0 ? `, sebelumnya sudah diterima ${formatRupiah(balance.received)}` : ''}.`
+                : undefined,
+          })}
+        />
       ) : (
       <div className="space-y-4">
         <div className="rounded-lg bg-slate-50 p-3">
@@ -409,14 +546,16 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
           required
           hint={actions.canEditLeaseTerms && amount > 0 && balance.agreed === 0 ? `Deposit disepakati menjadi ${formatRupiah(balance.received + amount)}.` : undefined}
         />
+        <StayConfirm state={amountCheck} showError={amountTried} />
         <Select
           label="Metode"
           value={method}
           onChange={(e) => setMethod(e.target.value as PaymentMethod)}
           options={PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))}
         />
-        <Input label="Tanggal" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required />
+        <Input label="Tanggal" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required error={dateError} />
         <DateShortcuts value={paidAt} onPick={setPaidAt} />
+        <StayConfirm state={dateCheck} showError={dateTried} />
         <Input label="Catatan" value={notes} onChange={(e) => setNotes(e.target.value)} />
         <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />
       </div>

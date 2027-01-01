@@ -28,6 +28,7 @@ import {
   type QuickCheckInInput,
   type StayBookingInput,
   stayIdentity,
+  isOtherPersonCard,
   scannedNumber,
   compactIdNumber,
   sameDocument,
@@ -579,6 +580,18 @@ describe('stayIdentity', () => {
     expect(stayIdentity(card, '12')).toMatchObject({ prefill: { id_type: 'ktp', full_name: 'Budi Santoso', birth_place: 'Bandung' }, error: 'NIK harus 16 digit (saat ini 2 digit).' })
   })
 
+  it('a number that is clearly someone else\'s leaves the card behind: its data and photo are not that person\'s', () => {
+    const other = stayIdentity(card, '6171000000000001')
+    expect(other).toMatchObject({ otherCard: true, error: null })
+    expect(other.prefill).toEqual({ id_type: 'ktp', nik: '6171000000000001' })
+    expect(stayIdentity(passport, 'Z7654321').prefill).toEqual({ id_type: 'passport', id_number: 'Z7654321' })
+    // one or two misread characters corrected by hand: still that card
+    expect(stayIdentity(card, '3273012505900012').otherCard).toBeUndefined()
+    expect(stayIdentity(card, '3273012505900012').prefill).toEqual({ ...card, nik: '3273012505900012' })
+    // a card whose number was not read keeps its values with the number typed from it
+    expect(stayIdentity({ id_type: 'ktp', full_name: 'Budi Santoso' }, '6171000000000001').otherCard).toBeUndefined()
+  })
+
   it('a passport scan makes it the passport number, upper-cased', () => {
     const p = stayIdentity(passport, 'n 1234567')
     expect([p.label, p.column, p.error]).toEqual(['Nomor paspor', 'id_number', null])
@@ -605,5 +618,27 @@ describe('stayIdentity', () => {
     expect(scannedNumber(passport)).toBe('N1234567')
     expect(scannedNumber({ id_type: 'ktp', full_name: 'X' })).toBe('')
     expect(scannedNumber(null)).toBe('')
+  })
+})
+
+// SPEC 7.38.3: a companion's card, or the wrong card on the table (invented people)
+describe('isOtherPersonCard', () => {
+  const card = { id_type: 'ktp', full_name: 'BUDI SANTOSO', nik: '6171000000000001' } as ScanPrefill
+  const typed = (name: string, number = '') => ({ idType: 'ktp' as const, number, name })
+  const none = { number: '', name: '' }
+
+  it('is judged on the card as read, also when nothing of the name or NIK was accepted', () => {
+    expect(isOtherPersonCard(card, typed('Siti Aminah'), none)).toBe(true)
+    expect(isOtherPersonCard(card, typed('Budi Santoso', '6171000000000999'), none)).toBe(true)
+    // an empty NIK field that the card fills says nothing: the names decide
+    expect(isOtherPersonCard(card, typed('Siti Aminah'), { number: card.nik!, name: '' })).toBe(true)
+  })
+
+  it('the same person: a short or misspelt name, a misread digit, an empty form, values she replaced herself', () => {
+    expect(isOtherPersonCard(card, typed('Pak Budi'), none)).toBe(false)
+    expect(isOtherPersonCard(card, typed('budi santso'), none)).toBe(false)
+    expect(isOtherPersonCard(card, typed('Siti', '6171000000000007'), none)).toBe(false)
+    expect(isOtherPersonCard(card, typed(''), { number: card.nik!, name: card.full_name! })).toBe(false)
+    expect(isOtherPersonCard(card, typed('Siti Aminah', '6171000000000999'), { number: card.nik!, name: card.full_name! })).toBe(false)
   })
 })

@@ -6,19 +6,23 @@
  * Only the LATEST non-void rent invoice is corrected; earlier ones are never re-priced. Dates follow SPEC 7.3: stored
  * ends are last nights, the fields show check-out days.
  *
+ * Worked by hand (a discount): 3 nights x Rp 150.000 less a one-off discount of Rp 50.000 = Rp 400.000. The total should
+ * have been Rp 490.000: (490.000 + 50.000) / 3 = 180.000 a night, base 540.000, discount still 50.000.
+ *
  * Worked by hand: a daily stay of 17–20 Okt (3 nights, Rp 450.000 = 3 x 150.000, paid Rp 450.000). The guest really
  * left on 21 Okt and the price was Rp 600.000. The new last night is 20 Okt, so the invoice now covers 4 nights:
  * price per night = 600.000 / 4 = 150.000, the invoice's base = 600.000 - 0 add-ons - 0 extra + 0 discount = 600.000,
  * paid stays 450.000, so 600.000 - 450.000 = 150.000 is 'Kurang bayar'.
  */
-import type { Invoice, Lease, Payment, PeriodType, Tenant } from '../../types/db'
+import type { Expense, Invoice, Lease, Payment, PeriodType, Tenant } from '../../types/db'
 import { PERIOD_UNIT_LABEL } from '../../types/db'
-import { activeInvoicesSorted, invoicePeriodType } from '../../domain/billing'
+import { activeInvoicesSorted, depositBalance, invoicePeriodType } from '../../domain/billing'
 import { guardedNights, overlappingLease } from '../../domain/occupancy'
-import { periodBounds, periodsToCover } from '../../domain/period'
+import { addDaysISO, daysBetween, periodBounds, periodsToCover } from '../../domain/period'
 import { implausiblePrice } from '../../domain/priceCheck'
-import { stayWarnings, type StayWarning, type StayWarningCode } from '../../domain/stayCheck'
-import { checkoutISO, formatDate, formatRupiah, lastNightISO } from '../../lib/format'
+import { depositWarning, shiftWarning, stayWarnings, type StayWarning, type StayWarningCode } from '../../domain/stayCheck'
+import { checkoutISO, formatDate, formatRupiah, formatStay, lastNightISO, toDateISO } from '../../lib/format'
+import { CANCEL_CHECKIN_MAX_DAYS, REVISE_CHECKOUT_FUTURE_MESSAGE } from '../../lib/repo/types'
 import { planLeaseRedate, redateDataChanged, type LeaseRedatePlan } from './redate'
 
 /** The saved records a correction starts from (a snapshot taken when the dialog opens). */
@@ -34,6 +38,10 @@ export interface CorrectionBase {
   payments: Payment[]
   /** uang jaminan recorded as received for the lease */
   depositReceived: number
+  /** the payments that recorded it */
+  depositPayments: Payment[]
+  /** uang jaminan already deducted or given back: what was received cannot be less */
+  depositUsed: number
 }
 
 export interface CorrectionForm {
@@ -45,10 +53,12 @@ export interface CorrectionForm {
   deposit: number
   /** amount of the one rent payment; null when it cannot be edited here */
   received: number | null
+  /** amount of the one deposit payment; null (or left out) when it cannot be edited here */
+  depositReceived?: number | null
   reason: string
 }
 
-export type CorrectionKey = 'start' | 'checkout' | 'total' | 'price' | 'deposit' | 'received'
+export type CorrectionKey = 'start' | 'checkout' | 'total' | 'price' | 'deposit' | 'received' | 'depositReceived'
 
 export interface CorrectionChange {
   key: CorrectionKey
@@ -74,7 +84,7 @@ export interface CorrectionPlan {
   error: string | null
   /** 'Kurang bayar Rp X: …' / 'Lebih bayar …' / 'Tidak ada selisih uang'; null without an invoice or without changes */
   moneyText: string | null
-  /** set when the agreed deposit changes and differs from what was received */
+  /** set when the deposit changes and the agreed one differs from what is recorded as received */
   depositText: string | null
   warnings: StayWarning[]
   /** implausiblePrice's question about the new price per period */
@@ -85,6 +95,8 @@ export interface CorrectionPlan {
   invoicePatch: { base_amount: number; discount_amount: number; period_end?: string; quantity?: number } | null
   /** the new amount of the one rent payment; null = unchanged */
   paymentAmount: number | null
+  /** the new amount of the one deposit payment; null = unchanged */
+  depositPaymentAmount: number | null
   /** lower the payment before the invoice: the database refuses a total below what is recorded as paid */
   paymentFirst: boolean
   leasePatch: { price_per_period?: number; deposit_amount?: number; end_date?: string }
@@ -94,10 +106,11 @@ export interface CorrectionPlan {
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
 
-export function correctionBase(lease: Lease, invoices: Invoice[], payments: Payment[]): CorrectionBase {
+export function correctionBase(lease: Lease, invoices: Invoice[], payments: Payment[], expenses: Expense[] = []): CorrectionBase {
   const own = invoices.filter((i) => i.lease_id === lease.id)
   const rent = activeInvoicesSorted(own)
   const invoice = rent.length > 0 ? rent[rent.length - 1] : null
+  const deposit = depositBalance(lease, payments, expenses)
   return {
     lease,
     invoices: own,
@@ -106,13 +119,16 @@ export function correctionBase(lease: Lease, invoices: Invoice[], payments: Paym
     payments: invoice
       ? payments.filter((p) => p.invoice_id === invoice.id && p.kind === 'rent').sort((a, b) => a.paid_at.localeCompare(b.paid_at) || a.created_at.localeCompare(b.created_at))
       : [],
-    depositReceived: payments.filter((p) => p.lease_id === lease.id && p.kind === 'deposit').reduce((sum, p) => sum + p.amount, 0),
+    depositReceived: deposit.received,
+    depositPayments: payments.filter((p) => p.lease_id === lease.id && p.kind === 'deposit'),
+    depositUsed: deposit.applied + deposit.returned,
   }
 }
 
 /**
  * True when fresh rows no longer match the snapshot the person is correcting (another phone): the lease's dates,
- * status, room, type, price or deposit; the lease's invoices; the latest invoice's amounts; or its payments. Saving
+ * status, room, type, price or deposit; the lease's invoices; the latest invoice's amounts; or its payments (amount,
+ * day, method or note: the save must not put an old one back). Saving
  * then would overwrite a change nobody saw here, so nothing is written.
  */
 export function correctionDataChanged(base: CorrectionBase, lease: Lease, invoices: Invoice[], payments: Payment[]): boolean {
@@ -122,13 +138,29 @@ export function correctionDataChanged(base: CorrectionBase, lease: Lease, invoic
   const fresh = correctionBase(lease, invoices, payments)
   const amounts = ['id', 'quantity', 'base_amount', 'addons_amount', 'extra_amount', 'discount_amount', 'total_amount'] as const
   if (amounts.some((k) => base.invoice?.[k] !== fresh.invoice?.[k])) return true
-  const money = (rows: Payment[]) => rows.map((p) => `${p.id}:${p.amount}`).sort().join()
-  return money(base.payments) !== money(fresh.payments)
+  const money = (rows: Payment[]) => rows.map((p) => JSON.stringify([p.id, p.amount, p.paid_at, p.method, p.notes ?? ''])).sort().join()
+  return money(base.payments) !== money(fresh.payments) || money(base.depositPayments) !== money(fresh.depositPayments)
+}
+
+/**
+ * A correction by mistake is a fresh one: who may correct but is no owner/admin cancels a check-in only while the day it
+ * started and the day it was entered are at most CANCEL_CHECKIN_MAX_DAYS ago (public.cancel_mistaken_checkin).
+ */
+export function checkinTooOldToCancel(lease: Pick<Lease, 'start_date' | 'created_at'>, today: string): boolean {
+  const entered = toDateISO(new Date(lease.created_at))
+  const since = entered < lease.start_date ? entered : lease.start_date
+  return daysBetween(since, today) > CANCEL_CHECKIN_MAX_DAYS
 }
 
 /** The one rent payment whose amount can be corrected here: 'potong jaminan' keeps its amount (SPEC 7.5). */
 export function editablePayment(base: CorrectionBase): Payment | null {
   const [only, ...more] = base.payments
+  return only && more.length === 0 && only.method !== 'deposit' ? only : null
+}
+
+/** The one deposit payment whose amount can be corrected here. */
+export function editableDeposit(base: CorrectionBase): Payment | null {
+  const [only, ...more] = base.depositPayments
   return only && more.length === 0 && only.method !== 'deposit' ? only : null
 }
 
@@ -149,23 +181,52 @@ export function initialCorrection(base: CorrectionBase): CorrectionForm {
     total: base.invoice?.total_amount ?? 0,
     deposit: base.lease.deposit_amount,
     received: editablePayment(base)?.amount ?? null,
+    depositReceived: editableDeposit(base)?.amount ?? null,
     reason: '',
   }
 }
 
-/** n when [start, lastNight] is exactly n whole periods, else null. */
-function wholePeriods(start: string, lastNight: string, type: PeriodType): number | null {
-  if (lastNight < start) return null
-  const n = periodsToCover(start, lastNight, type)
-  return periodBounds(start, type, 0, n).end === lastNight ? n : null
+/**
+ * The last night after n periods from `start`. Months are counted from the check-in day (`anchor`), as the bills are made
+ * (periodBounds): after a check-in on 31 Jan the month from 28 Feb ends on 30 Mar, not on 27 Mar. A bill that starts
+ * between those days counts from its own first day.
+ */
+function periodEnds(anchor: string, start: string, type: PeriodType): (n: number) => string {
+  if (start > anchor) {
+    const guess = periodsToCover(anchor, start, type)
+    for (const k of [guess - 1, guess]) {
+      if (k > 0 && periodBounds(anchor, type, k, 1).start === start) return (n) => periodBounds(anchor, type, k, n).end
+    }
+  }
+  return (n) => periodBounds(start, type, 0, n).end
 }
 
-/** Free periods of an invoice (SPEC 7.4: the discount is price x bonus periods); 0 for any other discount. */
-function bonusPeriods(invoice: Invoice, lease: Lease): number {
-  const price = lease.price_per_period
-  if (invoice.discount_amount <= 0 || price <= 0 || invoice.discount_amount % price !== 0) return 0
-  const n = invoice.discount_amount / price
-  return n < invoice.quantity ? n : 0
+/** [start, lastNight] as whole periods and the days left over, e.g. one month and three days. */
+function periodsAndDays(anchor: string, start: string, lastNight: string, type: PeriodType): { periods: number; days: number } {
+  const end = periodEnds(anchor, start, type)
+  let periods = periodsToCover(start, lastNight, type)
+  while (periods > 0 && end(periods) > lastNight) periods--
+  const from = periods > 0 ? addDaysISO(end(periods), 1) : start
+  return { periods, days: Math.max(0, daysBetween(from, lastNight) + 1) }
+}
+
+/** n when [start, lastNight] is exactly n whole periods, else null. */
+function wholePeriods(anchor: string, start: string, lastNight: string, type: PeriodType): number | null {
+  if (lastNight < start) return null
+  const { periods, days } = periodsAndDays(anchor, start, lastNight, type)
+  return periods > 0 && days === 0 ? periods : null
+}
+
+/**
+ * Free periods of an invoice (SPEC 7.4: the discount is price x bonus periods); 0 for any other discount. The price is the
+ * invoice's own (base / periods): the lease may have a new one already, when an earlier try saved only that.
+ */
+function bonusPeriods(invoice: Invoice, periods: number): number {
+  if (invoice.discount_amount <= 0 || invoice.base_amount <= 0 || periods < 2) return 0
+  const price = invoice.base_amount / periods
+  const n = Math.round(invoice.discount_amount / price)
+  // a price rounded from the total is off by at most half a rupiah per period
+  return n > 0 && n < periods && Math.abs(invoice.discount_amount - n * price) <= n ? n : 0
 }
 
 export function moneyLine(difference: number): string {
@@ -209,9 +270,16 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
   const endMoves = active && endDate !== plannedEnd
   if (endMoves && endDate < movedStart) errors.push('Tanggal keluar harus sesudah tanggal masuk.')
   if (!active && checkoutChanged && checkoutDate < lease.start_date) errors.push('Tanggal keluar tidak boleh sebelum tanggal masuk.')
+  if (!active && checkoutChanged && checkoutDate > ctx.today && checkoutDate > oldCheckout) errors.push(REVISE_CHECKOUT_FUTURE_MESSAGE)
 
   const periodStart = moved?.period_start ?? invoice?.period_start ?? movedStart
   const periodEndBefore = moved?.period_end ?? invoice?.period_end ?? plannedEnd
+  /**
+   * The latest invoice's last night moves with the check-out. For an ended stay only when it was billed up to the day he
+   * left: a guest who left early keeps the bill for the nights he had paid.
+   */
+  const endFollows = invoice !== null && !active && checkoutChanged && invoice.period_end === lastNightISO(oldCheckout) && endDate >= invoice.period_start
+  const billMoves = endMoves || endFollows
   if (invoice && endMoves && endDate >= movedStart && endDate < periodStart) {
     errors.push(`Tanggal keluar lebih awal dari tagihan terakhir (mulai ${formatDate(periodStart)}). Minta pemilik membetulkan tagihannya dulu.`)
   }
@@ -229,45 +297,62 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
     if (overlappingLease(ctx.leases, lease.room_id, from, endDate, lease.id)) errors.push('Kamar sudah terisi atau dipesan pada tanggal itu.')
   }
 
+  /** nights of an ended stay after its last bill: the bill does not follow him there, so nobody would ask for them */
+  const unbilled = invoice && !active && checkoutChanged && !endFollows && endDate > invoice.period_end ? daysBetween(invoice.period_end, endDate) : 0
+  /** bills of an ended stay for nights after the corrected check-out day: they stay as they are, so they must be named */
+  const billedAfter = !active && checkoutChanged ? activeInvoicesSorted(base.invoices).filter((i) => i.period_start > endDate) : []
+  const billedAfterSum = billedAfter.reduce((sum, i) => sum + i.total_amount, 0)
+
   // ----- the latest invoice and the price per period -----
   const totalChanged = invoice !== null && form.total !== invoice.total_amount
+  /** the rent part of an invoice total: add-ons, electricity and fines are not part of the price per period */
+  const fees = invoice ? invoice.addons_amount + invoice.extra_amount : 0
+  const newRent = invoice ? form.total - fees : null
   const sameUnit = invoice !== null && invoicePeriodType(invoice, lease) === type
   /** periods the invoice pays for after the correction (bonus periods left out) */
   let paidPeriods: number | null = null
   let bonus = 0
+  let bonusDropped = false
+  /** set when the billed stay is no whole number of periods: its total says nothing about the price of one */
+  let partial: { periods: number; days: number; moved: boolean } | null = null
   if (invoice && sameUnit) {
-    bonus = bonusPeriods(invoice, lease)
-    const newPeriodEnd = (active ? endMoves : checkoutChanged) ? endDate : periodEndBefore
+    bonus = bonusPeriods(invoice, wholePeriods(lease.start_date, invoice.period_start, invoice.period_end, type) ?? invoice.quantity)
+    const newPeriodEnd = billMoves ? endDate : periodEndBefore
     // counted from the dates when they are whole periods: a correction made before SPEC 7.38 moved the end but not
     // `quantity`. A few extra days of a month are not another month: `quantity` then.
-    const whole = wholePeriods(periodStart, newPeriodEnd, type)
+    const whole = wholePeriods(movedStart, periodStart, newPeriodEnd, type)
+    // shortened until every month (week, night) left is paid for: there is no free one any more
+    if (bonus > 0 && billMoves && whole !== null && (whole <= bonus || newRent === whole * lease.price_per_period)) {
+      bonus = 0
+      bonusDropped = true
+    }
     paidPeriods = Math.max(1, (whole ?? invoice.quantity) - bonus)
+    if (whole === null && newPeriodEnd >= periodStart) partial = { ...periodsAndDays(movedStart, periodStart, newPeriodEnd, type), moved: billMoves }
   }
 
-  /** the rent part of an invoice total: add-ons, electricity and fines are not part of the price per period */
-  const fees = invoice ? invoice.addons_amount + invoice.extra_amount : 0
-  const newRent = invoice ? form.total - fees : null
   let price = lease.price_per_period
-  let discount = invoice?.discount_amount ?? 0
+  let discount = bonusDropped ? 0 : (invoice?.discount_amount ?? 0)
+  /** a discount that is not the price of free periods stays as it is, and is no part of the price per period */
+  const oneOff = bonus > 0 ? 0 : discount
   if (totalChanged) {
     if (form.total <= 0) errors.push('Total sewa harus lebih dari 0.')
     else if (fees > 0 && form.total <= fees) errors.push(`Total sewa harus lebih besar dari biaya tambahan di tagihan ini (${formatRupiah(fees)}).`)
-    else if (paidPeriods !== null) {
-      price = Math.round(newRent! / paidPeriods)
+    else if (paidPeriods !== null && !partial) {
+      price = Math.round((newRent! + oneOff) / paidPeriods)
       if (bonus > 0) discount = price * bonus
     }
   }
   const priceChanged = price !== lease.price_per_period
 
   let invoicePatch: CorrectionPlan['invoicePatch'] = null
-  if (invoice && (totalChanged || endMoves)) {
+  if (invoice && (totalChanged || billMoves)) {
     // SPEC 7.38: moved dates also set how many nights / weeks / months the invoice says (bonus periods included), so
     // its label and picture show the right number; dates that are no whole number of periods leave it as it was
-    const periods = endMoves ? wholePeriods(periodStart, endDate, invoicePeriodType(invoice, lease)) : null
+    const periods = billMoves ? wholePeriods(movedStart, periodStart, endDate, invoicePeriodType(invoice, lease)) : null
     invoicePatch = {
-      base_amount: totalChanged ? form.total - fees + discount : invoice.base_amount,
-      discount_amount: totalChanged ? discount : invoice.discount_amount,
-      ...(endMoves ? { period_end: endDate } : {}),
+      base_amount: totalChanged || bonusDropped ? form.total - fees + discount : invoice.base_amount,
+      discount_amount: totalChanged || bonusDropped ? discount : invoice.discount_amount,
+      ...(billMoves ? { period_end: endDate } : {}),
       ...(periods !== null && periods !== invoice.quantity ? { quantity: periods } : {}),
     }
   }
@@ -281,9 +366,22 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
   }
   const paidBefore = base.payments.reduce((sum, p) => sum + p.amount, 0)
   const paidAfter = receivedChanged ? paidBefore - payment!.amount + received! : paidBefore
-  if (invoice && (totalChanged || receivedChanged) && paidAfter > form.total) errors.push(belowPaidMessage(form.total, paidAfter))
+  if (invoice && (totalChanged || receivedChanged) && paidAfter > form.total) {
+    // with one payment the other figure is on the same screen: it may be the one that was typed wrong
+    errors.push(belowPaidMessage(form.total, paidAfter) + (payment && !receivedChanged ? ' Kalau uang yang diterima juga salah, ubah “Uang sewa diterima”.' : ''))
+  }
 
   const depositChanged = form.deposit !== lease.deposit_amount
+  const depositPayment = editableDeposit(base)
+  const gotDeposit = depositPayment ? (form.depositReceived ?? depositPayment.amount) : base.depositReceived
+  const gotDepositChanged = depositPayment !== null && gotDeposit !== depositPayment.amount
+  if (gotDepositChanged && gotDeposit <= 0) {
+    errors.push('Deposit diterima harus lebih dari 0. Bila uangnya tidak ada, minta pemilik menghapus pembayarannya.')
+  } else if (gotDepositChanged && gotDeposit < base.depositUsed) {
+    errors.push(`Deposit yang sudah dipakai atau dikembalikan (${formatRupiah(base.depositUsed)}) lebih besar dari jumlah ini.`)
+  }
+  if (depositChanged && form.deposit < 0) errors.push('Deposit tidak boleh negatif.')
+  const depositDiffers = (depositChanged || gotDepositChanged) && form.deposit !== gotDeposit
 
   // ----- the list the person reads before saving -----
   const changes: CorrectionChange[] = []
@@ -294,6 +392,7 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
   if (priceChanged) change('price', `Harga per ${unit}`, formatRupiah(lease.price_per_period), formatRupiah(price))
   if (depositChanged) change('deposit', 'Deposit disepakati', formatRupiah(lease.deposit_amount), formatRupiah(form.deposit))
   if (receivedChanged) change('received', 'Uang sewa diterima', formatRupiah(payment.amount), formatRupiah(received!))
+  if (gotDepositChanged) change('depositReceived', 'Deposit diterima', formatRupiah(depositPayment.amount), formatRupiah(gotDeposit))
 
   // ----- questions -----
   let warnings: StayWarning[] = []
@@ -308,12 +407,41 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
       quantity: paidPeriods,
       pricePerPeriod: price,
       total: sameUnit ? newRent : null,
+      fees,
+      discount: oneOff,
+      partial,
       standardRate: ctx.standardRate,
       today: ctx.today,
       previous: { startDate: lease.start_date, endDate: previousEnd, pricePerPeriod: lease.price_per_period, total: previousRent },
       leaseStatus: lease.status,
     })
   }
+  // money typed apart from the total: a slip of a zero in it changes no price and no date
+  const add = (w: StayWarning | null) => void (w && warnings.push(w))
+  // an amount that closes the bill, or a deposit received as agreed, explains itself
+  if (totalChanged && !sameUnit) add(shiftWarning('price_shift', 'Total sewa', invoice.total_amount, form.total))
+  if (unbilled > 0) {
+    add({ code: 'unbilled_nights', message: `Tagihan hanya sampai ${formatDate(checkoutISO(invoice!.period_end))}: ${unbilled} malam sesudahnya belum ditagih. Beri tahu pemilik.` })
+  }
+  if (billedAfter.length > 0) {
+    const bills = billedAfter.map((i) => `${formatStay(i.period_start, i.period_end)} ${formatRupiah(i.total_amount)}`).join(', ')
+    add({ code: 'billed_after_checkout', message: `Tagihan ${bills} adalah untuk malam sesudah tanggal keluar ini, dan tidak ikut berubah. Beri tahu pemilik.` })
+  }
+  // the check-out sheet starts on the planned day, which this correction does not move
+  if (active && checkoutChanged && lease.planned_checkout_date && lease.planned_checkout_date !== checkoutDate) {
+    add({
+      code: 'planned_checkout',
+      message: `Rencana keluar masih ${formatDate(lease.planned_checkout_date)} dan tidak ikut berubah. Saat check-out, ganti tanggalnya menjadi tanggal keluar yang benar.`,
+    })
+  }
+  if (receivedChanged && received !== form.total) add(shiftWarning('received_shift', 'Uang sewa diterima', payment.amount, received))
+  if (depositChanged && form.deposit === 0) {
+    add({ code: 'deposit_shift', message: `Deposit disepakati berubah dari ${formatRupiah(lease.deposit_amount)} menjadi Rp 0. Sudah benar?` })
+  } else if (depositChanged) {
+    const high = depositWarning(form.deposit, price, type)
+    add(high ?? (form.deposit !== gotDeposit ? shiftWarning('deposit_shift', 'Deposit disepakati', lease.deposit_amount, form.deposit) : null))
+  }
+  if (gotDepositChanged && gotDeposit !== form.deposit) add(shiftWarning('deposit_shift', 'Deposit diterima', depositPayment.amount, gotDeposit))
   const priceMessage = priceChanged ? (implausiblePrice(price, ctx.standardRate, unit)?.message ?? null) : null
 
   const leasePatch: CorrectionPlan['leasePatch'] = {
@@ -322,20 +450,27 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
     ...(endMoves ? { end_date: endDate } : {}),
   }
 
+  const difference = invoice ? form.total - paidAfter : 0
+  let moneyText: string | null = null
+  if (invoice && changes.length > 0) {
+    // the line is about the rent; it must not sound as if the deposit, or nights without a bill, were settled too
+    moneyText = difference === 0 && depositDiffers ? 'Tidak ada selisih uang sewa' : moneyLine(difference)
+    if (unbilled > 0) moneyText = difference === 0 ? `Tidak ada selisih di tagihan, tetapi ${unbilled} malam belum ditagih` : `${moneyText}; ${unbilled} malam belum ditagih`
+    if (billedAfterSum > 0) moneyText = `${difference === 0 ? '' : `${moneyText}; `}Tagihan ${formatRupiah(billedAfterSum)} untuk malam sesudah tanggal keluar masih ada: tanyakan pemilik`
+  }
+
   return {
     checkoutDate,
     changes,
     error: errors[0] ?? null,
-    moneyText: invoice && changes.length > 0 ? moneyLine(form.total - paidAfter) : null,
-    depositText:
-      depositChanged && form.deposit !== base.depositReceived
-        ? `Deposit: disepakati ${formatRupiah(form.deposit)}, yang tercatat diterima ${formatRupiah(base.depositReceived)}.`
-        : null,
+    moneyText,
+    depositText: depositDiffers ? `Deposit: disepakati ${formatRupiah(form.deposit)}, yang tercatat diterima ${formatRupiah(gotDeposit)}.` : null,
     warnings,
     priceMessage,
     newStart: startChanged ? startDate : null,
     invoicePatch,
     paymentAmount: receivedChanged ? received : null,
+    depositPaymentAmount: gotDepositChanged ? gotDeposit : null,
     paymentFirst: receivedChanged && invoice !== null && form.total < paidBefore,
     leasePatch,
     newCheckout: !active && checkoutChanged ? checkoutDate : null,
@@ -351,6 +486,14 @@ const WARNING_WORDS: Record<StayWarningCode, string> = {
   date_shift: 'tanggal bergeser jauh',
   checkout_future: 'tanggal keluar belum tiba',
   price_shift: 'total berubah jauh',
+  partial_period: 'lama menginap berubah tetapi total tetap',
+  deposit_high: 'deposit sangat besar',
+  deposit_low: 'deposit sangat kecil',
+  deposit_shift: 'deposit berubah jauh',
+  received_shift: 'uang diterima berubah jauh',
+  unbilled_nights: 'ada malam yang belum ditagih',
+  billed_after_checkout: 'ada tagihan sesudah tanggal keluar',
+  planned_checkout: 'rencana keluar tidak sama',
 }
 
 /** What the one tick covered, in plain words for the note. */
@@ -369,7 +512,12 @@ export function correctionNoteLine(changes: CorrectionChange[], skipped: string[
   )
 }
 
+/** SPEC 7.37.3: the recorded money stays counted, so a second check-in of the same guest records the same cash again */
+export const REENTRY_MONEY_MESSAGE = 'Kalau check-in ini dimasukkan lagi, beri tahu pemilik: uangnya akan tercatat dua kali.'
+
 /** SPEC 7.38: what is said after a check-in was cancelled; the money recorded stays. */
-export function cancelledText(amountKept: number): string {
-  return amountKept > 0 ? `Sewa dibatalkan. Uang ${formatRupiah(amountKept)} yang sudah tercatat tetap ada; pemilik akan memeriksanya.` : 'Sewa dibatalkan. Tidak ada uang yang tercatat.'
+export function cancelledText(amountKept: number, waitlist: { reopened?: string[]; reopenFailed?: boolean } = {}): string {
+  const money = amountKept > 0 ? `Sewa dibatalkan. Uang ${formatRupiah(amountKept)} yang sudah tercatat tetap ada; pemilik akan memeriksanya. ${REENTRY_MONEY_MESSAGE}` : 'Sewa dibatalkan. Tidak ada uang yang tercatat.'
+  if (waitlist.reopenFailed) return `${money} Daftar tunggu belum diperbarui: tunjukkan ke pemilik.`
+  return waitlist.reopened?.length ? `${money} ${waitlist.reopened.join(', ')} kembali ke daftar tunggu.` : money
 }

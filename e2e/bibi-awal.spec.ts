@@ -33,8 +33,8 @@ const rows = (page: Page, table: Table) =>
   page.evaluate((name) => JSON.parse(localStorage.getItem('woombad.local.db.v1')!)[name] as Record<string, unknown>[], table)
 
 /**
- * The UI standard, measured on what is on screen inside `root`: buttons at least 56px tall, text at least 16px, and a
- * text contrast of at least 7:1 (disabled controls excepted). Returns what falls short.
+ * The UI standard, measured on what is on screen inside `root`: buttons at least 56px tall, text at least 18px (a
+ * field's label may be 16px), and a text contrast of at least 7:1 (disabled controls excepted); things to tap at least 12px apart. Returns what falls short.
  */
 const shortfalls = (root: Locator) =>
   root.evaluate((el) => {
@@ -73,11 +73,61 @@ const shortfalls = (root: Locator) =>
       const own = [...node.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent ?? '').join('').trim()
       if (!own || node.matches('option') || node.closest(':disabled, [aria-disabled="true"]')) continue
       const style = getComputedStyle(node)
-      if (parseFloat(style.fontSize) < 16) out.push(`text ${style.fontSize}: ${own.slice(0, 40)}`)
+      if (parseFloat(style.fontSize) < (node.closest('label') ? 16 : 18) - 0.1) out.push(`text ${style.fontSize}: ${own.slice(0, 40)}`)
       const [hi, lo] = [luminance(rgba(style.color)), luminance(background(node))].sort((a, b) => b - a)
       const ratio = (hi + 0.05) / (lo + 0.05)
       if (ratio < 7) out.push(`contrast ${ratio.toFixed(1)}: ${own.slice(0, 40)}`)
     }
+    const targets = [...el.querySelectorAll('button, label:has(input[type="checkbox"], input[type="radio"])')].filter(shown)
+    const label = (node: Element) => (node.getAttribute('aria-label') ?? node.textContent ?? '').trim().slice(0, 30)
+    targets.forEach((a, i) => {
+      for (const b of targets.slice(i + 1)) {
+        if (a.contains(b) || b.contains(a)) continue
+        const [p, q] = [a.getBoundingClientRect(), b.getBoundingClientRect()]
+        const gap = Math.max(q.left - p.right, p.left - q.right, q.top - p.bottom, p.top - q.bottom)
+        // under 0 = one is drawn over the other (the footer over a form that scrolls below it)
+        if (gap >= 0 && gap < 11.5) out.push(`apart ${Math.round(gap)}px: ${label(a)} | ${label(b)}`)
+      }
+    })
+    return out
+  })
+
+/** words drawn over other words (a squeezed column spills onto its neighbour): the pairs of texts whose lines cross */
+const drawnOver = (root: Locator) =>
+  root.evaluate((el) => {
+    const texts: { node: Text; boxes: DOMRect[] }[] = []
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      const parent = n.parentElement!
+      if (!n.textContent!.trim() || parent.closest('.sr-only, option, select') || getComputedStyle(parent).visibility === 'hidden') continue
+      const range = document.createRange()
+      range.selectNodeContents(n)
+      texts.push({ node: n, boxes: [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0) })
+    }
+    const out: string[] = []
+    texts.forEach((a, i) => {
+      for (const b of texts.slice(i + 1)) {
+        // a few pixels: the line boxes of two lines of one block touch
+        const cross = a.boxes.some((p) => b.boxes.some((q) => Math.min(p.right, q.right) - Math.max(p.left, q.left) > 3 && Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > 6))
+        if (cross) out.push(`${a.node.textContent!.trim().slice(0, 30)} | ${b.node.textContent!.trim().slice(0, 30)}`)
+      }
+    })
+    return out
+  })
+
+/** links, buttons and pickers inside `root` with less than 12px between them */
+const tooClose = (root: Locator) =>
+  root.evaluate((el) => {
+    const targets = [...el.querySelectorAll('a, button, select')].filter((n) => n.getBoundingClientRect().width > 2 && n.getBoundingClientRect().height > 2)
+    const out: string[] = []
+    const name = (n: Element) => (n.getAttribute('aria-label') ?? n.textContent ?? '').trim().slice(0, 30)
+    targets.forEach((a, i) => {
+      for (const b of targets.slice(i + 1)) {
+        const [p, q] = [a.getBoundingClientRect(), b.getBoundingClientRect()]
+        const gap = Math.max(q.left - p.right, p.left - q.right, q.top - p.bottom, p.top - q.bottom)
+        if (gap > -1 && gap < 11.5) out.push(`apart ${Math.round(gap)}px: ${name(a)} | ${name(b)}`)
+      }
+    })
     return out
   })
 
@@ -123,7 +173,7 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await out.getByRole('listitem').first().getByRole('button').click()
     await page.waitForURL(/\/sewa\/[^/?]+$/)
     const sheet = page.getByRole('dialog')
-    await expect(sheet.getByRole('heading', { name: 'Checkout penyewa' })).toBeVisible()
+    await expect(sheet.getByRole('heading', { name: /^Check-out · Kamar / })).toBeVisible()
     await check(page, '04-check-out', sheet)
     // closing the sheet goes back to the list she came from
     await sheet.getByRole('button', { name: 'Kembali' }).click()
@@ -286,5 +336,229 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     await expect(view).toHaveCount(0)
     await page.getByRole('main').getByRole('button', { name: 'Kembali' }).click()
     await expect(view).toBeVisible()
+  })
+
+  test('the rows of a scanned KTP stand apart, each with its tick', async ({ page }) => {
+    await startAsBibi(page)
+    await page.getByTestId('simple-home').getByRole('button', { name: 'Check-in baru' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: /^Kamar B3/ }).click()
+    const form = page.getByRole('dialog')
+    await form.getByRole('button', { name: /Scan KTP/ }).click()
+    await form.getByTestId('scanner-file-input').setInputFiles(PHOTO)
+    const scanner = form.getByTestId('document-scanner')
+    await expect(scanner.getByText('Periksa data KTP')).toBeVisible()
+    await check(page, '18-hasil-scan', scanner)
+  })
+
+  test('a cancelled stay whose bill was paid in part owes nothing and takes no money', async ({ page }) => {
+    await startAsBibi(page)
+    const id = await page.evaluate(() => {
+      const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
+      const room = db.rooms.find((r: { name: string }) => r.name === 'A1')
+      const lease = db.leases.find((l: { room_id: string; status: string }) => l.room_id === room.id && l.status === 'active')
+      const invoice = db.invoices.find((i: { lease_id: string; status: string }) => i.lease_id === lease.id && i.status !== 'void')
+      lease.status = 'cancelled'
+      Object.assign(invoice, { status: 'partial', base_amount: invoice.base_amount + 700_000, total_amount: invoice.total_amount + 700_000 })
+      localStorage.setItem('woombad.local.db.v1', JSON.stringify(db))
+      return lease.id as string
+    })
+    await page.goto(`/sewa/${id}?action=bayar`)
+    const view = page.getByTestId('lease-simple')
+    await expect(view.getByRole('heading', { name: 'Kamar A1' })).toBeVisible()
+    await expect(view.getByText('Belum dibayar')).toHaveCount(0)
+    await expect(view.getByRole('button', { name: 'Terima pembayaran' })).toHaveCount(0)
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    await view.getByRole('button', { name: 'Lihat rincian' }).click()
+    await expect(page.getByText('tidak ditagih lagi').first()).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Catat pembayaran' })).toHaveCount(0)
+    // the recorded money is still listed
+    await expect(page.getByTestId('payment-kind').first()).toBeVisible()
+  })
+
+  test('large system text on a 360px phone: the top bar, the Sewa list and the full lease page keep every word', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await startAsBibi(page)
+    const enlarge = () => page.addStyleTag({ content: 'html { font-size: 20.8px }' })
+    // nothing is cut off: no element that hides its overflow holds more than it shows
+    const clipped = (root: Locator) =>
+      root.evaluate((el) =>
+        [el, ...el.querySelectorAll('*')]
+          .filter((n) => n instanceof HTMLElement && !n.closest('.sr-only') && getComputedStyle(n).overflowX !== 'visible' && n.scrollWidth > n.clientWidth + 1 && n.clientWidth > 0)
+          .map((n) => (n.textContent ?? '').trim().slice(0, 60)),
+      )
+
+    await enlarge()
+    // the kos picker has a line of its own, wide enough to read the kos name
+    const kos = page.locator('.kos-switcher > select')
+    expect((await kos.boundingBox())!.width).toBeGreaterThan(300)
+    expect(await noSidewaysScroll(page)).toBe(true)
+
+    await page.goto('/sewa')
+    await enlarge()
+    const row = page.getByTestId('lease-row').first()
+    await expect(row).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Sewa Baru' })).toHaveCount(0)
+    expect(await clipped(page.getByRole('main'))).toEqual([])
+    await check(page, '19-daftar-sewa', page.getByRole('main'))
+
+    await row.getByRole('link').click()
+    const view = page.getByTestId('lease-simple')
+    await view.getByRole('button', { name: 'Lihat rincian' }).click()
+    await expect(page.getByTestId('payment-kind').first()).toBeVisible()
+    await check(page, '20-sewa-rincian', page.getByRole('main'))
+    // the payment rows: date, kind, method and amount each readable, also on the smallest phone
+    for (const size of [{ width: 360, height: 800 }, { width: 320, height: 640 }]) {
+      await page.setViewportSize(size)
+      expect(await drawnOver(page.getByRole('main')), `words over words at ${size.width}px`).toEqual([])
+      expect(await noSidewaysScroll(page), `sideways scroll at ${size.width}px`).toBe(true)
+      const words = await page.getByTestId('payment-kind').first().evaluate((n) => n.closest('li')!.firstElementChild!.getBoundingClientRect().width)
+      expect(words, `room for the words of a payment at ${size.width}px`).toBeGreaterThan(size.width / 2)
+    }
+  })
+
+  test('around the screens: the top bar scrolls away, things to tap stand apart, a message closes with a thumb, no update pill', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 })
+    await startAsBibi(page)
+    await page.addStyleTag({ content: 'html { font-size: 20.8px }' })
+    await expect(page.locator('.app-header')).toHaveCSS('position', 'static')
+    expect(await tooClose(page.locator('.app-header')), 'top bar').toEqual([])
+    expect(await tooClose(page.locator('.app-tabbar')), 'bottom tabs').toEqual([])
+    expect(await noSidewaysScroll(page)).toBe(true)
+
+    // a waiting version is taken on the next page change; its small button would drop a half-filled form
+    const pill = await page.evaluate(() => {
+      const el = document.body.appendChild(document.createElement('div'))
+      el.className = 'app-update flex'
+      el.textContent = 'Versi baru siap'
+      const display = getComputedStyle(el).display
+      el.remove()
+      return display
+    })
+    expect(pill).toBe('none')
+
+    // the cross of a message: the same button the app draws, put where the messages are drawn
+    const cross = await page.evaluate(() => {
+      const button = document.querySelector('.app-toasts')!.appendChild(document.createElement('button'))
+      button.setAttribute('aria-label', 'Tutup')
+      const { width, height } = button.getBoundingClientRect()
+      button.remove()
+      return Math.min(width, height)
+    })
+    expect(cross).toBeGreaterThanOrEqual(56)
+
+    await page.goto('/sewa')
+    await page.addStyleTag({ content: 'html { font-size: 20.8px }' })
+    await expect(page.getByTestId('lease-row').first()).toBeVisible()
+    expect(await tooClose(page.getByRole('main')), 'Sewa rows').toEqual([])
+  })
+
+  for (const font of [16, 18.4, 20.8]) {
+    test(`a check-in from the chat at text size ${font}px: the form keeps the screen, Simpan is on it`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 800 })
+      await startAsBibi(page)
+      const enlarge = () => page.addStyleTag({ content: `html { font-size: ${font}px }` })
+      await enlarge()
+      await page.getByLabel('Pesan', { exact: true }).fill('check in kamar a3\nimran\n3 hari bayar 200rb kurang 100rb cash')
+      await page.getByRole('button', { name: /^Kirim( pesan)?$/ }).click()
+      await page.getByTestId('chat-photo-input').setInputFiles(PHOTO)
+      await page.getByRole('button', { name: 'Bukti bayar', exact: true }).click()
+      await page.getByTestId('intake-card').getByRole('button', { name: 'Simpan check-in' }).click()
+      const form = page.getByRole('dialog')
+      await expect(form.getByTestId('quick-checkin-received')).toBeAttached()
+      await expect(form.getByLabel('Nama penyewa')).toHaveValue('Imran')
+      // the fields keep most of the screen, and the button to save is on it
+      const body = form.getByLabel('Nama penyewa').locator('xpath=ancestor::div[contains(@class,"overflow-y-auto")][1]')
+      expect((await body.boundingBox())!.height).toBeGreaterThan(300)
+      const save = form.getByRole('button', { name: /^Simpan · terima Rp/ })
+      const box = (await save.boundingBox())!
+      expect(box.y + box.height).toBeLessThanOrEqual(800)
+      // without the tick nothing is saved, and the tick comes into view
+      const before = (await rows(page, 'leases')).length
+      await save.click()
+      const tick = form.getByRole('checkbox', { name: /^Uang Rp.+ sudah saya terima/ })
+      await expect(tick).toBeInViewport()
+      await expect(tick).toBeFocused()
+      expect((await rows(page, 'leases')).length).toBe(before)
+      await tick.check()
+      await save.click()
+      await doubleTapSave(form)
+      await expect(page.getByTestId('saved-screen')).toContainText('Tersimpan')
+      expect((await rows(page, 'leases')).length).toBe(before + 1)
+    })
+  }
+
+  // the camera of a small phone closes the app: a reload is what she gets back
+  test('a daftar tunggu check-in and a payment cut off by the camera come back from the first screen', async ({ page }) => {
+    await startAsBibi(page)
+    const notice = page.getByTestId('checkin-notice')
+    const dialog = page.getByRole('dialog')
+    await page.evaluate(() => {
+      const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
+      db.waitlist = [...(db.waitlist ?? []), { id: 'w-antre', org_id: db.organization_members[0].org_id, property_id: null, room_id: null, name: 'Tamu Antre', phone: null, nik: null, notes: null, room_note: null, max_price: null, status: 'waiting', period_type: 'daily', quantity: 2, wanted_from: null, lease_id: null, tenant_prefill: null, created_at: '2026-10-20T01:00:00Z', updated_at: '2026-10-20T01:00:00Z' }]
+      localStorage.setItem('woombad.local.db.v1', JSON.stringify(db))
+    })
+    const openFromList = async () => {
+      await page.goto('/daftar-tunggu')
+      await page.locator('[data-name="Tamu Antre"]').getByRole('button', { name: 'Jadikan check-in' }).click()
+      await page.getByRole('button', { name: /Pilih kamar B3/ }).click()
+      await expect(dialog.getByLabel('Nama penyewa')).toHaveValue('Tamu Antre')
+    }
+
+    // closed on purpose with nothing changed: nothing is said
+    await openFromList()
+    await dialog.getByRole('button', { name: 'Kembali' }).click()
+    await expect(dialog).toHaveCount(0)
+    await page.goto('/catat')
+    await expect(page.getByTestId('simple-home').getByRole('button', { name: 'Check-in baru' })).toBeEnabled()
+    await expect(notice).toHaveCount(0)
+
+    await openFromList()
+    await page.goto('/catat')
+    await expect(notice).toContainText('Check-in Tamu Antre dari daftar tunggu ke kamar B3 belum disimpan.')
+    await check(page, '30-isian-daftar-tunggu', page.getByRole('main'))
+    await notice.getByRole('button', { name: 'Lanjutkan check-in kamar B3' }).click()
+    await page.waitForURL(/\/daftar-tunggu$/)
+    await expect(dialog.getByLabel('Nama penyewa')).toHaveValue('Tamu Antre')
+    await expect(dialog.getByTestId('draft-restored')).toBeVisible()
+    await dialog.getByRole('button', { name: 'Buang isian' }).click()
+    await dialog.getByRole('button', { name: 'Kembali' }).click()
+    await page.goto('/catat')
+    await expect(notice).toHaveCount(0)
+
+    // a payment on a stay that still owes
+    const leaseId = await page.evaluate(() => {
+      const db = JSON.parse(localStorage.getItem('woombad.local.db.v1')!)
+      const paid = (id: string) => db.payments.filter((p: { invoice_id: string }) => p.invoice_id === id).reduce((n: number, p: { amount: number }) => n + p.amount, 0)
+      const owing = db.invoices.find((i: { id: string; lease_id: string; status: string; total_amount: number }) => i.status !== 'void' && i.total_amount - paid(i.id) > 50_000 && db.leases.some((l: { id: string; status: string }) => l.id === i.lease_id && l.status === 'active'))
+      return owing.lease_id as string
+    })
+    await page.goto(`/sewa/${leaseId}?action=bayar`)
+    const amount = dialog.getByLabel('Jumlah dibayar')
+    await expect(amount).not.toHaveValue('')
+    await dialog.getByRole('button', { name: 'Kembali' }).click()
+    await page.goto('/catat')
+    await expect(page.getByTestId('simple-home').getByRole('button', { name: 'Check-in baru' })).toBeEnabled()
+    await expect(notice).toHaveCount(0)
+
+    await page.goto(`/sewa/${leaseId}?action=bayar`)
+    await fillMoney(amount, '50000')
+    await dialog.getByLabel('Metode').selectOption('transfer')
+    await page.goto('/catat')
+    await expect(notice).toContainText(/Pembayaran kamar .+ belum disimpan\./)
+    await notice.getByRole('button', { name: /^Lanjutkan pembayaran kamar / }).click()
+    await expect(amount).toHaveValue('50.000')
+    await expect(dialog.getByLabel('Metode')).toHaveValue('transfer')
+    await expect(dialog.getByTestId('payment-draft-restored')).toBeVisible()
+    await check(page, '31-isian-pembayaran', dialog)
+    const before = (await rows(page, 'payments')).length
+    await dialog.getByLabel('Foto bukti bayar').setInputFiles(PHOTO)
+    await tickStayCheck(dialog)
+    await dialog.getByRole('button', { name: 'Simpan pembayaran' }).click()
+    await doubleTapSave(dialog)
+    await expect(page.getByTestId('saved-screen')).toContainText('Tersimpan')
+    expect((await rows(page, 'payments')).length).toBe(before + 1)
+    await page.goto('/catat')
+    await expect(page.getByTestId('simple-home').getByRole('button', { name: 'Check-in baru' })).toBeEnabled()
+    await expect(notice).toHaveCount(0)
   })
 })

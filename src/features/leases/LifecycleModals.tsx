@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { clsx } from 'clsx'
-import { Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, Select, useSimpleUi, useToast } from '../../components/ui'
-import { checkoutSentence } from '../../domain/saveSentence'
+import { CancelButton, Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, Select, useSimpleUi, useToast } from '../../components/ui'
+import { checkoutSentence, moveRoomSentence } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
 import type { AddonBilling, AddonCatalogItem, Expense, Invoice, Lease, LeaseAddon, Payment, PeriodType, Room } from '../../types/db'
 import { ADDON_BILLINGS, ADDON_BILLING_LABEL, PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { depositBalance, outstandingFor, paidAmountFor } from '../../domain/billing'
 import { unusedPaidRent } from './moveCredit'
 import { checkoutUnused } from './checkoutUnused'
+import { unbilledAtCheckout } from './checkoutUnbilled'
 import { isCancelledWithoutStay, plannedCheckoutOf } from '../../domain/occupancy'
 import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import {
@@ -30,13 +31,20 @@ import {
   type RentRefund,
 } from './leaseUtils'
 import { DepositSettlementForm, PriceField, Row } from './components'
-import type { LeaseActions, PartialDecision } from './useLeaseActions'
+import { CheckoutPartialError, checkoutPartialText, errorDetail, type LeaseActions, type PartialDecision } from './useLeaseActions'
 import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
 import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
+import { saveFailureText } from '../../lib/networkError'
+import { StayConfirm } from './StayConfirm'
+import { useEntryDateConfirm } from './useEntryDateConfirm'
 
 const emptySettlement = (held: number): DepositSettlement => ({ refund: Math.max(0, held), rent: 0, damage: 0, damageNotes: '' })
+
+/** the deposit held changed while the sheet was filled: keep the deductions typed when they still fit, refund the rest */
+const fitSettlement = (s: DepositSettlement, held: number): DepositSettlement =>
+  s.rent + s.damage > 0 && s.rent + s.damage <= held ? { ...s, refund: held - s.rent - s.damage } : emptySettlement(held)
 
 /**
  * Per partially-paid invoice: refund the DP (invoice closed at the paid amount + expense rent_refund) or forfeit it
@@ -135,6 +143,12 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   const { simple, showSaved } = useSimpleUi()
   /** SPEC 7.38: the check-out in one sentence, for "Ubah" or "Simpan" */
   const [confirming, setConfirming] = useState(false)
+  /** SPEC 7.38: the last save's failure, kept beside the button */
+  const [failure, setFailure] = useState<string | null>(null)
+  /** what earlier tries of this check-out already recorded (CheckoutPartialError) */
+  const [savedBefore, setSavedBefore] = useState<string[]>([])
+  /** a save was tried with a date that waits for its tick */
+  const [dateTried, setDateTried] = useState(false)
   const lock = useSaveLock()
   const balance = useMemo(() => depositBalance(lease, payments, expenses), [lease, payments, expenses])
   const planned = plannedCheckoutOf(lease)
@@ -153,8 +167,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
     setConfirming(false)
     if (resumeRef.current) {
       resumeRef.current = false
-      // the deposit held may have grown: keep the deductions typed when they still fit, refund the rest
-      setSettlement((s) => (s.rent + s.damage > 0 && s.rent + s.damage <= balance.held ? { ...s, refund: balance.held - s.rent - s.damage } : emptySettlement(balance.held)))
+      setSettlement((s) => fitSettlement(s, balance.held))
       return
     }
     setDate(initialDate ?? planned ?? todayISO())
@@ -162,8 +175,15 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
     setPhoto(null)
     setPhotoMissing(false)
     setSettlement(emptySettlement(balance.held))
+    setFailure(null)
+    setSavedBefore([])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
+
+  // after a failed try the tables are read again: what it already gave back or deducted is no longer held
+  useEffect(() => {
+    if (failure !== null) setSettlement((s) => (s.refund + s.rent + s.damage === balance.held ? s : fitSettlement(s, balance.held)))
+  }, [balance.held, failure])
 
   const future = useMemo(() => futureInvoicesAtCheckout(lease.id, invoices, payments, date), [lease.id, invoices, payments, date])
   const unrecorded = useMemo(() => unrecordedRentRefunds(lease.id, invoices, payments, expenses), [lease.id, invoices, payments, expenses])
@@ -179,12 +199,34 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   const settlementError = balance.held > 0 ? validateSettlement(settlement, balance.held, rentCapacity) : null
   const dateError = !date ? 'Tanggal checkout wajib diisi.' : date < lease.start_date ? 'Tanggal checkout tidak boleh sebelum tanggal mulai sewa.' : null
   const missing = future.partial.some((i) => !decisions[i.id])
+  // SPEC 7.38: a guest who stayed on after his last bill: after the check-out nobody would ask for those nights
+  const unbilled = dateError ? null : unbilledAtCheckout(lease.id, invoices, date)
+  const dateCheck = useEntryDateConfirm('check-out', date, [unbilled?.text ?? null])
   // Invoices after the checkout date must be voided or settled, which only owners/admins may do (SPEC 6.2).
   const needsAdmin = !actions.canEditInvoices && (future.toVoid.length > 0 || future.partial.length > 0)
 
   const takesDeposit = balance.held > 0 && (settlement.rent > 0 || settlement.damage > 0)
+  // SPEC 7.38: for a "Hanya input" member the refund follows a deduction as it is typed: she never works out the rest
+  const changeSettlement = (next: DepositSettlement) => {
+    const deducted = next.rent !== settlement.rent || next.damage !== settlement.damage
+    setSettlement(simple && deducted && next.refund === settlement.refund ? { ...next, refund: Math.max(0, balance.held - next.rent - next.damage) } : next)
+  }
+  // SPEC 7.38: what keeps "Selesaikan checkout" off stands beside it, not only somewhere above
+  const blocked =
+    dateError ??
+    (missing
+      ? 'Pilih dulu untuk tagihan yang sudah dibayar sebagian: dikembalikan atau hangus.'
+      : needsAdmin
+        ? 'Ada tagihan sesudah tanggal check-out. Hanya pemilik/admin yang bisa menyelesaikannya: beri tahu pemilik.'
+        : settlementError)
   const submit = async (confirmed = false) => {
     if (dateError || settlementError || missing || needsAdmin) return setConfirming(false)
+    if (!dateCheck.ok) {
+      setConfirming(false)
+      setDateTried(true)
+      dateCheck.focus()
+      return
+    }
     if (takesDeposit && actions.proofRequired && !photo) {
       setConfirming(false)
       setPhotoMissing(true)
@@ -193,6 +235,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
     if (simple && !confirmed) return setConfirming(true)
     if (!lock.take()) return
     setSaving(true)
+    setFailure(null)
     try {
       const save = (proof?: Proof) =>
         actions.checkout({
@@ -210,7 +253,15 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
       onDone?.(date)
       onClose()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal mencatat checkout.')
+      const partly = err instanceof CheckoutPartialError ? err : null
+      const saved = [...savedBefore, ...(partly?.saved ?? [])]
+      const message = saved.length > 0 ? checkoutPartialText(saved, partly?.detail ?? errorDetail(err)) : err instanceof Error ? err.message : 'Gagal mencatat checkout.'
+      if (partly) {
+        setSavedBefore(saved)
+        setSettlement(partly.rest)
+      }
+      toast.error(message)
+      setFailure(saved.length > 0 ? message : saveFailureText(message))
       setConfirming(false)
     } finally {
       lock.free()
@@ -222,15 +273,17 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
     <Modal
       open={open}
       onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
-      title={confirming ? 'Sudah benar?' : 'Checkout penyewa'}
+      // SPEC 7.38: her sheet names the room and the person: a wrong card tapped is seen here
+      title={confirming ? 'Sudah benar?' : simple ? ['Check-out', roomName && `Kamar ${roomName}`, tenantName].filter(Boolean).join(' · ') : 'Checkout penyewa'}
+      alert={simple && !confirming ? (failure ?? (blocked ? `Belum bisa diselesaikan: ${blocked}` : undefined)) : undefined}
       footer={
         confirming ? (
           <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose}>
+            <CancelButton onClick={onClose}>
               Batal
-            </Button>
+            </CancelButton>
             <Button onClick={() => void submit()} loading={saving} disabled={Boolean(dateError || settlementError) || missing || needsAdmin}>
               Selesaikan checkout
             </Button>
@@ -249,6 +302,8 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
             rent: settlement.rent,
             damage: settlement.damage,
             owed: Math.max(0, rentCapacity - settlement.rent),
+            unbilledNights: unbilled?.nights,
+            savedBefore,
           })}
         />
       ) : (
@@ -272,6 +327,12 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
           }
         />
         <DateShortcuts value={date} onPick={setDate} tomorrow />
+        <StayConfirm state={dateCheck} showError={dateTried} />
+        {unbilled && !simple && (
+          <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="checkout-unbilled">
+            {unbilled.text}
+          </p>
+        )}
         <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-sm">
           <Row label="Check-out menjadi" value={formatDate(date)} />
           <Row label="Tagihan dibatalkan (mulai hari checkout atau sesudahnya)" value={future.toVoid.length} />
@@ -344,7 +405,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
             )}
           </div>
         )}
-        <DepositSettlementForm balance={balance} value={settlement} onChange={setSettlement} rentCapacity={rentCapacity} error={settlementError} />
+        <DepositSettlementForm balance={balance} value={settlement} onChange={changeSettlement} rentCapacity={rentCapacity} error={settlementError} />
         {takesDeposit && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
       </div>
       )}
@@ -480,6 +541,8 @@ export interface MoveRoomModalProps {
   /** the lease's invoices and all payments: what is paid but unused at the move (SPEC 7.24) */
   invoices?: Invoice[]
   payments?: Payment[]
+  /** for the sentence a "Hanya input" member reads before saving (SPEC 7.38) */
+  tenantName?: string
 }
 
 /**
@@ -505,7 +568,8 @@ export interface MoveWithNewType {
  * SPEC 2b.9: same kos, same kind of stay -> change room (and price) on this lease, note appended. SPEC 7.22: another
  * kind of stay in the new room -> check-out + new lease (onChangeType).
  */
-export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom, actions, onChangeType, invoices, payments }: MoveRoomModalProps) {
+export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom, actions, onChangeType, invoices, payments, tenantName }: MoveRoomModalProps) {
+  const { simple, showSaved } = useSimpleUi()
   const toast = useToast()
   const [roomId, setRoomId] = useState('')
   /** the kind of stay in the new room; the lease's own = an ordinary move */
@@ -515,6 +579,13 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
   const [price, setPrice] = useState(lease.price_per_period)
   const [saving, setSaving] = useState(false)
   const [touched, setTouched] = useState(false)
+  // SPEC 7.38: a "Hanya input" member moves the guest and nothing else, also with the correction flag: the new room's
+  // rate must not replace an agreed price without her choosing it
+  const mayPrice = actions.canEditLeaseTerms && !simple
+  /** the move in one sentence, for "Ubah" or "Simpan" */
+  const [confirming, setConfirming] = useState(false)
+  const [failure, setFailure] = useState<string | null>(null)
+  const lock = useSaveLock()
 
   useEffect(() => {
     if (!open) return
@@ -524,6 +595,8 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
     setPrice(lease.price_per_period)
     priceCheck.reset()
     setTouched(false)
+    setConfirming(false)
+    setFailure(null)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -549,22 +622,22 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
   const hasUnused = changesType && unused.nights > 0 && unused.amount > 0 && unused.resumeOn !== null
   const unit = PERIOD_UNIT_LABEL[lease.period_type]
   // SPEC 7.14: only a NEW price is questioned (the price the lease already has is not this dialog's business)
-  const newPrice = Boolean(target) && !changesType && actions.canEditLeaseTerms && price !== lease.price_per_period
+  const newPrice = Boolean(target) && !changesType && mayPrice && price !== lease.price_per_period
   const priceCheck = usePriceConfirm(price, roomPriceFor(target?.room, lease.period_type), unit, newPrice)
   // a cleared price field is 0: never written as the lease's new price (a lease already at 0 still moves)
   const priceZero = newPrice && price <= 0
 
   const pickRoom = (id: string) => {
     setRoomId(id)
-    // Staff keep the agreed price; changing it is admin-only (SPEC 6.2).
-    if (!actions.canEditLeaseTerms) return
+    // Staff keep the agreed price (SPEC 6.2), and so does every "Hanya input" member (SPEC 7.38).
+    if (!mayPrice) return
     const r = rooms.find((x) => x.id === id)
     const p = roomPriceFor(r, lease.period_type)
     if (p != null) setPrice(p)
   }
 
-  const submit = async () => {
-    if (!target || target.availability !== 'kosong') return
+  const submit = async (confirmed = false) => {
+    if (!target || target.availability !== 'kosong') return setConfirming(false)
     if (changesType) {
       // with paid nights left the two buttons in the dialog decide (changeType); without, straight on
       if (!hasUnused) onChangeType?.({ room: target.room, periodType: newType, date, mode: 'none', newStart: date, credit: 0, unusedNights: 0 })
@@ -576,14 +649,22 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
       priceCheck.focus()
       return
     }
+    if (simple && !confirmed) return setConfirming(true)
+    if (!lock.take()) return
     setSaving(true)
+    setFailure(null)
     try {
-      await actions.moveRoom(lease, currentRoom, target.room, price !== lease.price_per_period ? price : null, date)
-      toast.success(`Pindah ke kamar ${target.room.name} dicatat.`)
+      await actions.moveRoom(lease, currentRoom, target.room, mayPrice && price !== lease.price_per_period ? price : null, date)
+      if (simple) showSaved(`Pindah ke kamar ${target.room.name}${tenantName ? `, atas nama ${tenantName},` : ''} sudah tersimpan. Harga sewa tetap ${formatRupiah(lease.price_per_period)} / ${unit}.`)
+      else toast.success(`Pindah ke kamar ${target.room.name} dicatat.`)
       onClose()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal memindahkan kamar.')
+      const message = err instanceof Error ? err.message : 'Gagal memindahkan kamar.'
+      toast.error(message)
+      setFailure(saveFailureText(message))
+      setConfirming(false)
     } finally {
+      lock.free()
       setSaving(false)
     }
   }
@@ -614,28 +695,45 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title="Pindah kamar"
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : 'Pindah kamar'}
+      alert={simple && !confirming ? (failure ?? undefined) : undefined}
       footer={
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
+        ) : (
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <CancelButton onClick={onClose}>
             Batal
-          </Button>
+          </CancelButton>
           {!hasUnused && (
-            <Button onClick={submit} loading={saving} disabled={!date || !target || target.availability !== 'kosong'}>
-              {changesType ? 'Lanjut: check-out' : 'Pindahkan'}
+            <Button onClick={() => void submit()} loading={saving} disabled={!date || !target || target.availability !== 'kosong'}>
+              {changesType ? 'Lanjut: check-out' : simple ? 'Pindahkan penyewa' : 'Pindahkan'}
             </Button>
           )}
         </>
+        )
       }
     >
+      {confirming && target ? (
+        <ConfirmBody sentence={moveRoomSentence({ from: currentRoom?.name ?? '?', to: target.room.name, tenant: tenantName, date, price: lease.price_per_period, unit })} />
+      ) : (
       <div className="space-y-4">
         <p className="text-sm text-slate-600">
-          Pindah dalam kos yang sama mengubah kamar pada sewa ini; tagihan yang sudah ada tidak berubah. Pindah ke kos lain: lakukan <strong>Checkout</strong> lalu buat{' '}
-          <Link to={`/sewa/baru?tenant=${lease.tenant_id}`} className="font-medium text-brand-700 hover:underline">
-            sewa baru
-          </Link>{' '}
-          di kos tujuan.
+          Pindah dalam kos yang sama mengubah kamar pada sewa ini; tagihan yang sudah ada tidak berubah. Pindah ke kos lain: lakukan <strong>Checkout</strong> lalu{' '}
+          {simple ? (
+            <>
+              <strong>Check-in</strong> dari layar Catat.
+            </>
+          ) : (
+            <>
+              buat{' '}
+              <Link to={`/sewa/baru?tenant=${lease.tenant_id}`} className="font-medium text-brand-700 hover:underline">
+                sewa baru
+              </Link>{' '}
+              di kos tujuan.
+            </>
+          )}
         </p>
         <Input label="Tanggal pindah" type="date" value={date} onChange={(e) => setDate(e.target.value)} required />
         {onChangeType && (
@@ -687,12 +785,12 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
             {moveBookingNote(target.room.name, target.booking)}
           </p>
         )}
-        {target && !changesType && !actions.canEditLeaseTerms && (
+        {target && !changesType && !mayPrice && (
           <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
-            Harga sewa tetap {formatRupiah(lease.price_per_period)} / {PERIOD_UNIT_LABEL[lease.period_type]}. Hanya pemilik/admin yang dapat mengubah harga sewa.
+            Harga sewa tetap {formatRupiah(lease.price_per_period)} / {PERIOD_UNIT_LABEL[lease.period_type]}. {simple ? 'Kalau harganya berubah, beri tahu pemilik.' : 'Hanya pemilik/admin yang dapat mengubah harga sewa.'}
           </p>
         )}
-        {target && !changesType && actions.canEditLeaseTerms && (
+        {target && !changesType && mayPrice && (
           <PriceField
             label={`Harga baru per ${PERIOD_UNIT_LABEL[lease.period_type]} (${PERIOD_TYPE_LABEL[lease.period_type]})`}
             value={price}
@@ -737,6 +835,7 @@ export function MoveRoomModal({ open, onClose, lease, rooms, leases, currentRoom
           </div>
         )}
       </div>
+      )}
     </Modal>
   )
 }
@@ -800,9 +899,9 @@ export function AddonModal({ open, onClose, lease, catalog, actions }: AddonModa
       size="sm"
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <CancelButton onClick={onClose}>
             Batal
-          </Button>
+          </CancelButton>
           <Button onClick={submit} loading={saving} disabled={!name.trim()}>
             Tambah
           </Button>

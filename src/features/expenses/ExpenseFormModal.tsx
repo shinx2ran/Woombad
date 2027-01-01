@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
 import { clsx } from 'clsx'
 import { Camera, ScanLine, Trash2 } from 'lucide-react'
-import { Button, ConfirmBody, ConfirmFooter, DateShortcuts, Field, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
+import { focusFirstInvalid, CancelButton, Button, ConfirmBody, ConfirmFooter, DateShortcuts, Field, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
 import { expenseSentence } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
 import { useOrg } from '../../hooks/useOrg'
@@ -29,6 +29,11 @@ import {
 } from './expenseUtils'
 import { saveExpense } from './saveExpense'
 import { shrinkReceiptImage } from './receiptImage'
+import { saveFailureText } from '../../lib/networkError'
+import { StayConfirm } from '../leases/StayConfirm'
+import { useEntryDateConfirm } from '../leases/useEntryDateConfirm'
+import { useStayConfirm } from '../leases/useStayConfirm'
+import { expenseAmountWarning } from '../../domain/stayCheck'
 
 export type ExpenseFormMode = 'create' | 'edit' | 'duplicate'
 
@@ -96,6 +101,21 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   /** SPEC 7.38: the expense in one sentence, for "Ubah" or "Simpan" */
   const [confirming, setConfirming] = useState(false)
   const lock = useSaveLock()
+  /** SPEC 7.38: the last save's failure, and how many saves were refused by the form itself */
+  const [failure, setFailure] = useState<string | null>(null)
+  const [refused, setRefused] = useState(0)
+  useEffect(() => {
+    if (refused > 0) focusFirstInvalid()
+  }, [refused])
+
+  /** a save was tried with a date that waits for its tick */
+  const [dateTried, setDateTried] = useState(false)
+  const dateCheck = useEntryDateConfirm('pengeluaran', expenseDate)
+
+  /** SPEC 7.38: a zero too many; the draft of a chat message says it above its own tick (confirmAmount) */
+  const amountWarning = simple ? expenseAmountWarning(amount) : null
+  const amountCheck = useStayConfirm(amountWarning && !confirmAmount ? [amountWarning] : [])
+  const [amountTried, setAmountTried] = useState(false)
 
   const clearError = (field: keyof ExpenseFormErrors) =>
     setErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev))
@@ -187,7 +207,23 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
     const values = { expense_date: expenseDate, property, category, lease_id: isRefund ? leaseId : '', amount, description }
     const nextErrors = validateExpenseForm(values)
     setErrors(nextErrors)
-    if (Object.keys(nextErrors).length > 0 || amountUnconfirmed) return setConfirming(false)
+    setFailure(null)
+    if (Object.keys(nextErrors).length > 0 || amountUnconfirmed) {
+      setRefused((n) => n + 1)
+      return setConfirming(false)
+    }
+    if (!amountCheck.ok) {
+      setConfirming(false)
+      setAmountTried(true)
+      amountCheck.focus()
+      return
+    }
+    if (!dateCheck.ok) {
+      setConfirming(false)
+      setDateTried(true)
+      dateCheck.focus()
+      return
+    }
     if (simple && !confirmed) return setConfirming(true)
 
     if (!lock.take()) return
@@ -242,7 +278,9 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
       onSaved?.(draft.expense_date, draft)
       onClose()
     } catch (err) {
-      toast.error(saveErrorMessage(err, 'Gagal menyimpan pengeluaran.'))
+      const message = saveErrorMessage(err, 'Gagal menyimpan pengeluaran.')
+      toast.error(message)
+      setFailure(saveFailureText(message))
       setConfirming(false)
     } finally {
       lock.free()
@@ -250,12 +288,14 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
     }
   }
 
+  /** what the form still refuses, said beside "Simpan" (the message stands by its field too) */
+  const missing = Object.values(errors).find(Boolean)
   const splitParts = canSplit && split ? splitEvenly(amount, properties.length) : null
   const buttons = (
     <>
-      <Button variant="ghost" onClick={onClose} disabled={saving}>
+      <CancelButton onClick={onClose} disabled={saving}>
         Batal
-      </Button>
+      </CancelButton>
       <Button type="submit" form="expense-form" loading={saving || preparingPhoto}>
         {isEdit ? 'Simpan perubahan' : simple ? 'Simpan pengeluaran' : 'Simpan'}
       </Button>
@@ -268,11 +308,17 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
       open
       onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
       title={confirming ? 'Sudah benar?' : title}
+      alert={simple && !confirming ? (failure ?? (missing ? `Belum bisa disimpan: ${missing}` : undefined)) : undefined}
       footer={
         confirming ? (
           <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void save(true)} saving={saving} />
         ) : confirmAmount && amount > 0 ? (
           <div className="flex w-full flex-col gap-2">
+            {amountWarning && (
+              <p className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm font-medium text-amber-900" data-testid="expense-amount-warning">
+                {amountWarning}
+              </p>
+            )}
             <label className="flex items-start gap-2 text-sm font-medium text-slate-900">
               <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-brand-700" checked={!amountUnconfirmed} onChange={(e) => setConfirmedAmount(e.target.checked ? amount : null)} />
               {`Pengeluaran ${formatRupiah(amount)} sudah benar`}
@@ -359,6 +405,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
                 clearError('expense_date')
               }}
             />
+            <StayConfirm state={dateCheck} showError={dateTried} />
           </div>
           <Select
             label="Kos"
@@ -445,6 +492,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
           error={errors.amount}
           min={0}
         />
+        <StayConfirm state={amountCheck} showError={amountTried} />
 
         {canSplit && (
           <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700">

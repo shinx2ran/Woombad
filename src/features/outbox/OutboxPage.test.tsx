@@ -10,9 +10,9 @@ import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { ORG, advance, expense, makeDevice, payment, setOnline } from '../../lib/offline/outbox.testkit'
 import { bindOrg } from '../../lib/repo/types'
 
-const ctx: { isLocalMode: boolean; repo: ReturnType<typeof bindOrg> | null } = { isLocalMode: false, repo: null }
+const ctx: { isLocalMode: boolean; inputOnly: boolean; repo: ReturnType<typeof bindOrg> | null } = { isLocalMode: false, inputOnly: false, repo: null }
 vi.mock('../../hooks/useOrg', () => ({
-  useOrg: () => ({ isLocalMode: ctx.isLocalMode, org: { id: ORG, name: 'Kos' }, repo: ctx.repo }),
+  useOrg: () => ({ isLocalMode: ctx.isLocalMode, inputOnly: ctx.inputOnly, org: { id: ORG, name: 'Kos' }, repo: ctx.repo }),
 }))
 
 import { OFFLINE_SYNC_NOTE, OutboxPage } from './OutboxPage'
@@ -22,6 +22,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-19T03:00:00Z'))
   setOnline(true)
   ctx.isLocalMode = false
+  ctx.inputOnly = false
 })
 afterEach(() => {
   cleanup()
@@ -128,6 +129,27 @@ describe('Belum terkirim', () => {
     await screen.findByText('Tidak ada catatan yang belum terkirim')
     expect(await outbox.entries()).toEqual([])
     expect(await server.list('payments')).toHaveLength(1)
+    stop()
+  })
+
+  it('a "Hanya input" member is not offered "Buang": her record may hold money that is nowhere else (SPEC 7.38)', async () => {
+    ctx.inputOnly = true
+    const { repo, ctl, stop } = await setup()
+    setOnline(false)
+    await repo.insert('expenses', expense(7_000, { description: 'Lampu' }))
+    ctl.errors.push({ key: 'insert:expenses', error: new Error('Kamar tidak ditemukan.') })
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = row(/^1\. Pengeluaran Rp 7\.000/)
+      expect(within(li).getByText('Ditahan')).toBeTruthy()
+      return li
+    })
+    expect(within(item).queryByRole('button', { name: 'Buang' })).toBeNull()
+    expect(within(item).getByRole('button', { name: 'Kirim ulang' })).toBeTruthy()
+    expect(item.textContent).toContain('Jangan dibuang. Tunjukkan HP ini ke pemilik.')
+    // the one way past a record that will always be refused is on the card for the owner to read
+    expect(within(item).getByTestId('outbox-owner-steps').textContent).toMatch(/matikan “Hanya input”.*tombol “Buang” muncul.*nyalakan lagi/s)
     stop()
   })
 

@@ -58,6 +58,21 @@ describe('LocalRepo.cancelMistakenCheckin', () => {
     expect(after).toMatchObject({ status: 'cancelled', end_date: '2026-11-27', notes: 'Titip kunci\nCheck-in dibatalkan karena salah input (28 Nov 2026)' })
   })
 
+  it('the money it reports is what was received and not given back; a deposit deduction is not counted twice', async () => {
+    await stay()
+    await repo.insert('invoices', bill('I1', '2026-11-26', '2026-11-28', 'paid') as never)
+    const pay = { property_id: 'P1', invoice_id: 'I1', lease_id: 'L1', paid_at: '2026-11-26', method: 'cash', kind: 'rent', notes: null }
+    await repo.insert('payments', { ...pay, amount: 400_000 } as never)
+    await repo.insert('payments', { ...pay, amount: 50_000, method: 'deposit' } as never)
+    await repo.insert('payments', { ...pay, amount: 200_000, invoice_id: null, kind: 'deposit' } as never)
+    const spent = { property_id: 'P1', lease_id: 'L1', expense_date: '2026-11-27', description: 'x', vendor: null, receipt_path: null }
+    await repo.insert('expenses', { ...spent, category: 'deposit_refund', amount: 150_000 } as never)
+    await repo.insert('expenses', { ...spent, category: 'rent_refund', amount: 100_000 } as never)
+    await repo.insert('expenses', { ...spent, category: 'supplies', amount: 30_000 } as never)
+    // 400.000 + 200.000 received, 250.000 given back
+    await expect(repo.cancelMistakenCheckin('L1', '2026-11-26')).resolves.toEqual({ payments_kept: 3, amount_kept: 350_000, invoices_voided: 0 })
+  })
+
   it('a stay that has not started keeps at least its first night', async () => {
     await stay({ start_date: '2026-12-05', end_date: '2026-12-07', notes: null })
     await expect(repo.cancelMistakenCheckin('L1', '2026-12-05')).resolves.toEqual({ payments_kept: 0, amount_kept: 0, invoices_voided: 0 })

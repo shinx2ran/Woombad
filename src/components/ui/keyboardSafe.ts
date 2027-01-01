@@ -28,6 +28,11 @@ export function visibleArea(vv: ViewportLike | null | undefined): VisibleArea | 
  * leave almost no room for the field, so the whole sheet scrolls as one instead (`data-compact` on the overlay).
  */
 export const COMPACT_HEIGHT = 320
+/**
+ * The same for a "Hanya input" member (SPEC 7.38): with the large type and buttons, the fixed title and button rows of
+ * an upright phone with the keyboard open left 33-58px for the fields.
+ */
+export const SIMPLE_COMPACT_HEIGHT = 600
 
 interface Span {
   top: number
@@ -86,7 +91,7 @@ export function revealFocusedField(root: HTMLElement): void {
  * `data-compact` when that part is short, and keeps the focused field in view whenever the area changes size,
  * i.e. when the keyboard opens or closes. Returns the function that stops it.
  */
-export function fitToVisibleArea(overlay: HTMLElement, vv: VisualViewport | null | undefined = window.visualViewport): () => void {
+export function fitToVisibleArea(overlay: HTMLElement, vv: VisualViewport | null | undefined = window.visualViewport, compactBelow: number = COMPACT_HEIGHT): () => void {
   if (!vv) return () => {}
   let lastHeight = -1
   const fit = () => {
@@ -94,7 +99,7 @@ export function fitToVisibleArea(overlay: HTMLElement, vv: VisualViewport | null
     overlay.style.top = area ? `${area.top}px` : ''
     overlay.style.height = area ? `${area.height}px` : ''
     overlay.style.bottom = area ? 'auto' : ''
-    overlay.toggleAttribute('data-compact', !!area && area.height < COMPACT_HEIGHT)
+    overlay.toggleAttribute('data-compact', !!area && area.height < compactBelow)
     // only on a size change: panning the page must not pull the sheet's scroll position around
     const height = area?.height ?? -1
     if (height !== lastHeight) {

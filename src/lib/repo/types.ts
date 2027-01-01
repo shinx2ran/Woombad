@@ -1,5 +1,7 @@
 import type { Insert, OrgInsert, OrgTableName, Row, TableName, Update } from '../../types/db'
-import type { MemberRole } from '../../types/db'
+import type { MemberRole, Payment } from '../../types/db'
+import { addDaysISO } from '../../domain/period'
+import { toDateISO } from '../format'
 
 export type RepoMode = 'supabase' | 'local'
 
@@ -71,12 +73,34 @@ export const REVISE_CHECKOUT_NOT_ENDED_MESSAGE = 'Hanya sewa yang sudah check-ou
 export const REVISE_CHECKOUT_STALE_MESSAGE = 'Tanggal check-out sewa ini baru saja diubah dari perangkat lain. Periksa data terbaru di layar, lalu coba lagi.'
 export const REVISE_CHECKOUT_SAME_DATE_MESSAGE = 'Tanggal check-out sama dengan sebelumnya.'
 export const REVISE_CHECKOUT_BEFORE_START_MESSAGE = 'Tanggal check-out tidak boleh sebelum tanggal mulai sewa.'
+export const REVISE_CHECKOUT_FUTURE_MESSAGE = 'Tanggal check-out tidak boleh setelah hari ini: penyewanya sudah keluar.'
 
 // Batalkan check-in yang salah input: the same texts as public.cancel_mistaken_checkin in supabase/schema.sql.
 export const CANCEL_CHECKIN_STAFF_MESSAGE = 'Hanya pemilik/admin yang dapat membatalkan check-in.'
 export const CANCEL_CHECKIN_INCOMPLETE_MESSAGE = 'Data pembatalan check-in tidak lengkap.'
 export const CANCEL_CHECKIN_NOT_ACTIVE_MESSAGE = 'Sewa ini sudah selesai atau sudah dibatalkan.'
+/** staff with can_correct: a check-in that started, or was entered, longer ago than this is the owner's (v_max_days) */
+export const CANCEL_CHECKIN_MAX_DAYS = 7
+/** the line public.cancel_mistaken_checkin writes in the stay's notes (before the day): tells it from an owner's cancel */
+export const CANCEL_CHECKIN_NOTE = 'Check-in dibatalkan karena salah input'
+export const CANCEL_CHECKIN_TOO_OLD_MESSAGE = `Check-in ini sudah lebih dari ${CANCEL_CHECKIN_MAX_DAYS} hari yang lalu. Minta pemilik/admin yang membatalkannya.`
 export const CANCEL_CHECKIN_STALE_MESSAGE = 'Tanggal masuk sewa ini baru saja diubah dari perangkat lain. Periksa data terbaru di layar, lalu coba lagi.'
+
+// Who is no owner/admin: the same texts as leases_terms_guard and payments_correction_guard in supabase/schema.sql.
+export const LEASE_CANCELLED_STAFF_MESSAGE = 'Sewa ini sudah dibatalkan. Hanya pemilik/admin yang dapat mengubahnya lagi.'
+/** cancelling takes what the stay still owes out of the figures: cancelMistakenCheckin is the only way for staff */
+export const LEASE_CANCEL_STAFF_MESSAGE = 'Hanya pemilik/admin yang dapat membatalkan sewa.'
+export const LEASE_ENTRY_DAY_STAFF_MESSAGE = 'Hanya pemilik/admin yang dapat mengubah tanggal pencatatan sewa.'
+/** a payment's day is not moved back to more than this many days before the day it was entered (v_max_days) */
+export const PAYMENT_DATE_MAX_DAYS_BEFORE_ENTRY = 180
+export const PAYMENT_DATE_TOO_OLD_MESSAGE = 'Tanggal bayar terlalu lama sebelum hari pembayaran ini dicatat. Periksa tahunnya.'
+
+export function paymentDateTooOld(payment: Pick<Payment, 'paid_at' | 'created_at'>, paidAt: string): boolean {
+  return paidAt < payment.paid_at && paidAt < addDaysISO(toDateISO(new Date(payment.created_at)), -PAYMENT_DATE_MAX_DAYS_BEFORE_ENTRY)
+}
+
+/** money received is dated at most one day after today by who is no owner/admin (payments_proof_insert); forms refuse any later day */
+export const PAYMENT_DATE_FUTURE_MESSAGE = 'Tanggal bayar tidak boleh setelah hari ini.'
 
 /** What public.cancel_mistaken_checkin answers: the money already recorded is kept, never deleted. */
 export interface CancelCheckinResult {

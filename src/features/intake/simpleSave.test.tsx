@@ -16,7 +16,8 @@ import type { Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
 import { ExpenseFormModal } from '../expenses/ExpenseFormModal'
 import { ChargeModal } from '../leases/ChargeModal'
 import { CorrectionModal } from '../leases/CorrectionModal'
-import { NextInvoiceModal } from '../leases/InvoiceFormModal'
+import { EditPaymentModal } from '../leases/EditPaymentModal'
+import { EditInvoiceModal, NextInvoiceModal } from '../leases/InvoiceFormModal'
 import { CheckoutModal } from '../leases/LifecycleModals'
 import { DepositModal, PaymentModal } from '../leases/PaymentModal'
 import type { LeaseActions } from '../leases/useLeaseActions'
@@ -117,7 +118,7 @@ const sentence = async () => (await screen.findByTestId('confirm-sentence')).tex
 /** "Simpan" under the sentence takes a tap after a moment; then two in a row */
 async function doubleTapSimpan() {
   const save = screen.getByRole('button', { name: 'Simpan' }) as HTMLButtonElement
-  await waitFor(() => expect(save.disabled).toBe(false), { timeout: 2000 })
+  await waitFor(() => expect(save.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 })
   fireEvent.click(save)
   fireEvent.click(save)
 }
@@ -209,13 +210,81 @@ describe('a double tap on "Simpan" saves once', () => {
     expect(correctLease).toHaveBeenCalledTimes(1)
   })
 
+  it('correction of a deposit: the sentence and "Tersimpan" name what was really received', async () => {
+    const money = { moneyText: 'Tidak ada selisih uang sewa', depositText: 'Deposit: disepakati Rp 200.000, yang tercatat diterima Rp 100.000.' }
+    const correctLease = slow({ plan: money })
+    const got = { ...paid, id: 'DEP1', invoice_id: null, kind: 'deposit', amount: 100_000 } as Payment
+    show(correction(leaseActions({ correctLease }), [paid, got]))
+    type('Deposit disepakati', '200000')
+    press('Simpan koreksi')
+    const text = await sentence()
+    expect(text).toMatch(/Tidak ada selisih uang sewa\. Deposit: disepakati Rp\s?200\.000, yang tercatat diterima Rp\s?100\.000\.$/)
+    await doubleTapSimpan()
+    expect(await saved()).toContain(money.depositText)
+  })
+
+  const editPayment = (updatePayment: unknown) => (
+    <EditPaymentModal payment={paid} onClose={() => {}} lease={lease} invoices={[invoice('paid')]} payments={[paid]} expenses={[]} actions={leaseActions({ updatePayment })} roomName="D2" tenantName="Tamu Contoh" />
+  )
+
+  it('"Ubah pembayaran": a question for a large change, then the sentence, then one save', async () => {
+    const updatePayment = slow(undefined)
+    show(editPayment(updatePayment))
+    type(/^Jumlah/, '45000')
+    press('Simpan')
+    expect(screen.queryByTestId('confirm-sentence')).toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Saya sudah periksa, tetap simpan' }))
+    press('Simpan')
+    const text = await sentence()
+    expect(text).toContain('Ubah pembayaran kamar D2, atas nama Tamu Contoh')
+    expect(text).toContain('empat puluh lima ribu rupiah')
+    expect(text).toMatch(/Sebelumnya Rp\s?450\.000/)
+    expect(updatePayment).not.toHaveBeenCalled()
+    await doubleTapSimpan()
+    expect(await saved()).toContain('Pembayaran diperbarui')
+    expect(updatePayment).toHaveBeenCalledTimes(1)
+  })
+
+  it('"Ubah pembayaran": no day ahead, and no "Lainnya" that leaves the cash count', () => {
+    show(editPayment(vi.fn()))
+    const date = screen.getByLabelText(/^Tanggal bayar/) as HTMLInputElement
+    expect(date.max).toBe('2026-10-18')
+    fireEvent.change(date, { target: { value: '2026-10-19' } })
+    expect(screen.getByRole('alert').textContent).toBe('Tanggal bayar tidak boleh setelah hari ini.')
+    expect(screen.queryByRole('option', { name: 'Lainnya' })).toBeNull()
+  })
+
+  it.each([
+    ['a rent bill', invoice('issued'), /^Harga sewa \(tagihan ini\)/, '500000', /Rp\s?500\.000 \(lima ratus ribu rupiah\)/],
+    ['a charge', { ...invoice('issued'), invoice_type: 'charge', base_amount: 0, extra_amount: 450_000, notes: 'Kunci hilang' } as Invoice, /^Jumlah/, '500000', /lima ratus ribu rupiah/],
+  ])('"Ubah" on %s: the sentence first, one save', async (_what, row, label, value, words) => {
+    const updateInvoice = slow(undefined)
+    show(<EditInvoiceModal open onClose={() => {}} invoice={row} payments={[]} actions={leaseActions({ updateInvoice })} roomName="D2" tenantName="Tamu Contoh" />)
+    type(label, value)
+    press('Simpan')
+    const text = await sentence()
+    expect(text).toContain('Ubah tagihan INV-202610-0001 kamar D2')
+    expect(text).toMatch(words)
+    expect(updateInvoice).not.toHaveBeenCalled()
+    await doubleTapSimpan()
+    expect(await saved()).toContain('INV-202610-0001')
+    expect(updateInvoice).toHaveBeenCalledTimes(1)
+  })
+
+  it('"Ubah" on a rent bill: a total of 0 would read as paid, so it is refused beside the field', () => {
+    show(<EditInvoiceModal open onClose={() => {}} invoice={invoice('issued')} payments={[]} actions={leaseActions({ updateInvoice: vi.fn() })} />)
+    type(/^Harga sewa \(tagihan ini\)/, '0')
+    expect(screen.getByText('Hanya pemilik/admin yang dapat membuat total tagihan menjadi Rp 0.')).toBeTruthy()
+    expect((screen.getByRole('button', { name: 'Simpan' }) as HTMLButtonElement).disabled).toBe(true)
+  })
+
   it('"Batalkan check-in ini" says what stays recorded', async () => {
     const cancelMistakenCheckin = slow({ payments_kept: 1, amount_kept: 450_000, invoices_voided: 0 })
     show(correction(leaseActions({ correctLease: vi.fn(), cancelMistakenCheckin })))
     press('Batalkan check-in ini')
     expect(screen.getByTestId('batal-checkin').textContent).toContain('Batalkan check-in kamar D2 atas nama Tamu Contoh?')
     const yes = screen.getByRole('button', { name: 'Ya, batalkan check-in' }) as HTMLButtonElement
-    await waitFor(() => expect(yes.disabled).toBe(false), { timeout: 2000 })
+    await waitFor(() => expect(yes.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 })
     fireEvent.click(yes)
     fireEvent.click(yes)
     expect(await saved()).toMatch(/Sewa dibatalkan\. Uang Rp\s?450\.000 yang sudah tercatat tetap ada; pemilik akan memeriksanya\./)
@@ -244,6 +313,14 @@ describe('a double tap on "Simpan" saves once', () => {
     await doubleTapSimpan()
     expect(await saved()).toContain('kamar D2')
     expect(recordRentPayment.mock.calls.length + recordPayment.mock.calls.length).toBe(1)
+  })
+
+  it('a payment that is too small: giving up the rest is not offered', () => {
+    show(
+      <PaymentModal open onClose={() => {}} lease={lease} invoices={[invoice('issued')]} payments={[]} expenses={[]} property={undefined} room={room} tenant={tenant} actions={leaseActions({ canUpdateInvoices: true })} />,
+    )
+    type(/^Jumlah dibayar/, '300000')
+    expect(screen.queryByText('Anggap lunas')).toBeNull()
   })
 
   it('deposit', async () => {
@@ -295,6 +372,35 @@ describe('a double tap on "Simpan" saves once', () => {
     expect(recordRentPayment).toHaveBeenCalledTimes(1)
   })
 
+  it('next bill as another rent type: the sentence names the lasting price and the deposit', async () => {
+    show(
+      <NextInvoiceModal
+        open
+        onClose={() => {}}
+        lease={{ ...lease, deposit_amount: 0 }}
+        room={{ ...room, price_monthly: 1_500_000 }}
+        addons={[]}
+        leaseInvoices={[invoice('paid')]}
+        orgInvoices={[invoice('paid')]}
+        actions={leaseActions({ canEditLeaseTerms: true, canWriteInvoiceStatus: true })}
+        payNow
+        tenantName="Tamu Contoh"
+      />,
+    )
+    fireEvent.click(screen.getByRole('radio', { name: /^Bulanan/ }))
+    type(/^Uang jaminan/, '500000')
+    type('Metode deposit', 'transfer')
+    press('Simpan & perpanjang')
+    let text = await sentence()
+    expect(text).toMatch(/Harga sewa seterusnya menjadi Rp\s?1\.500\.000 per bulan\./)
+    expect(text).toMatch(/Deposit diterima Rp\s?500\.000 \(lima ratus ribu rupiah\), transfer\.$/)
+    press('Ubah')
+    fireEvent.click(screen.getByRole('checkbox', { name: /Deposit .*sudah diterima/ }))
+    press('Simpan & perpanjang')
+    text = await sentence()
+    expect(text).toMatch(/Deposit Rp\s?500\.000 \(lima ratus ribu rupiah\) belum diterima\.$/)
+  })
+
   it('chat message', async () => {
     show(<IntakePage />)
     type('Pesan', 'beli sabun 25rb')
@@ -307,3 +413,156 @@ describe('a double tap on "Simpan" saves once', () => {
     expect((await repo.list('intake_messages')).filter((m) => m.role === 'user')).toHaveLength(1)
   })
 })
+
+/** SPEC 7.38: what is missing or went wrong is said where she is looking, beside "Simpan", and stays there. */
+/** A cheap phone kills the app in the background: what was typed must be there when she opens it again. */
+describe('a half-filled check-in survives the app being closed', () => {
+  const field = (label: RegExp) => screen.getByLabelText(label) as HTMLInputElement
+  const open = async () => {
+    show(<QuickCheckInModal room={room} onClose={() => {}} onSaved={() => {}} />)
+    await screen.findByLabelText(/^Total bayar/)
+  }
+
+  it('comes back for the same room, without the photo; "Buang isian" empties it for good', async () => {
+    await open()
+    expect(screen.queryByTestId('draft-restored')).toBeNull()
+    type(/^Nama penyewa/, 'Tamu Contoh')
+    type(/^Total bayar/, '200000')
+    cleanup()
+    await open()
+    expect(field(/^Nama penyewa/).value).toBe('Tamu Contoh')
+    expect(field(/^Total bayar/).value).toBe('200.000')
+    expect(screen.getByTestId('draft-restored')).toBeTruthy()
+    press('Buang isian')
+    await waitFor(() => expect(field(/^Nama penyewa/).value).toBe(''))
+    cleanup()
+    await open()
+    expect(field(/^Nama penyewa/).value).toBe('')
+  })
+
+  it('is gone after the check-in is saved', async () => {
+    await open()
+    type(/^Nama penyewa/, 'Tamu Contoh')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Sudah dibayar lunas' }))
+    press('Simpan check-in')
+    await sentence()
+    await doubleTapSimpan()
+    await waitFor(async () => expect(await repo.list('leases')).toHaveLength(1))
+    await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith('woombad.draft.'))).toEqual([]))
+  })
+})
+
+describe('a save that cannot happen says so beside "Simpan"', () => {
+  const box = () => document.querySelector('.modal-alert')?.textContent ?? ''
+  const failing = () => vi.fn(async () => Promise.reject(new Error('Kamar sedang diisi.')))
+
+  it('check-in: what is missing, and the first field with an error takes the focus', async () => {
+    show(<QuickCheckInModal room={room} onClose={() => {}} onSaved={() => {}} />)
+    await screen.findByLabelText(/^Total bayar/)
+    expect(box()).toBe('')
+    press('Simpan check-in')
+    expect(box()).toMatch(/^Belum bisa disimpan: .*[Nn]ama/)
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Nama penyewa/)))
+    // the name given, the photo is what is left: said by the button, and the photo's field takes the focus
+    type(/^Nama penyewa/, 'Tamu Contoh')
+    press('Simpan check-in')
+    expect(box()).toMatch(/foto/i)
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Foto bukti bayar')))
+  })
+
+  it('check-in: a refused save stays said, with everything typed', async () => {
+    const insert = vi.spyOn(repo, 'insert').mockRejectedValue(new Error('Tidak ada sinyal.'))
+    show(<QuickCheckInModal room={room} onClose={() => {}} onSaved={() => {}} />)
+    await screen.findByLabelText(/^Total bayar/)
+    type(/^Nama penyewa/, 'Tamu Contoh')
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Sudah dibayar lunas' }))
+    press('Simpan check-in')
+    await sentence()
+    const save = screen.getByRole('button', { name: 'Simpan' })
+    await waitFor(() => expect(save.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 })
+    fireEvent.click(save)
+    await waitFor(() => expect(box()).toBe('Belum tersimpan: Tidak ada sinyal.'))
+    expect((screen.getByLabelText(/^Nama penyewa/) as HTMLInputElement).value).toBe('Tamu Contoh')
+    insert.mockRestore()
+  })
+
+  it('expense: what is missing, then a failed save', async () => {
+    const insert = vi.spyOn(repo, 'insert').mockRejectedValue(new Error('Tidak ada sinyal.'))
+    show(
+      <ExpenseFormModal
+        mode="create"
+        title="Catat pengeluaran"
+        onClose={() => {}}
+        initial={{ amount: 0, description: '', expense_date: '2026-10-18', property_id: 'P1', lease_id: null, category: 'supplies', vendor: null, receipt_path: null }}
+      />,
+    )
+    press('Simpan pengeluaran')
+    expect(box()).toMatch(/^Belum bisa disimpan: /)
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Jumlah/)))
+    type(/^Jumlah/, '25000')
+    type(/^Deskripsi/, 'Beli sabun')
+    press('Simpan pengeluaran')
+    const save = await screen.findByRole('button', { name: 'Simpan' })
+    await waitFor(() => expect(save.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 })
+    fireEvent.click(save)
+    await waitFor(() => expect(box()).toMatch(/^Belum tersimpan: /))
+    insert.mockRestore()
+  })
+
+  it.each([
+    ['check-out', () => <CheckoutModal open onClose={() => {}} lease={lease} invoices={[invoice('paid')]} payments={[paid]} expenses={[]} actions={leaseActions({ checkout: failing() })} roomName="D2" />, 'Selesaikan checkout'],
+    ['correction', () => correctionWith({ correctLease: failing() }), 'Simpan koreksi'],
+    ['deposit', () => <DepositModal open onClose={() => {}} lease={lease} payments={[]} expenses={[]} actions={leaseActions({ recordDeposit: failing() })} roomName="D2" />, 'Simpan deposit'],
+  ])('%s: the failure', async (what, sheet, button) => {
+    show(sheet())
+    if (what === 'correction') type('Deposit disepakati', '200000')
+    press(button)
+    const save = await screen.findByRole('button', { name: 'Simpan' })
+    await waitFor(() => expect(save.getAttribute('aria-disabled')).toBeNull(), { timeout: 2000 })
+    fireEvent.click(save)
+    await waitFor(() => expect(box()).toBe('Belum tersimpan: Kamar sedang diisi.'))
+  })
+
+  it('a correction that cannot be saved says why beside the greyed button', () => {
+    show(correctionWith({ correctLease: vi.fn() }))
+    type('Total sewa', '300000')
+    expect(box()).toContain('Belum bisa disimpan')
+    expect(box()).toContain('Uang sewa diterima')
+  })
+})
+
+/** SPEC 7.38: one year or month off is easy to pick on a phone's calendar, and the money then sits in the wrong month. */
+describe('a date far from today waits for a tick (today is 18 Okt 2026)', () => {
+  const tick = () => fireEvent.click(screen.getByRole('checkbox', { name: 'Saya sudah periksa, tetap simpan' }))
+
+  it('check-out dated next year', async () => {
+    show(<CheckoutModal open onClose={() => {}} lease={lease} invoices={[invoice('paid')]} payments={[paid]} expenses={[]} actions={leaseActions({ checkout: vi.fn() })} roomName="D2" />)
+    expect(screen.queryByTestId('stay-confirm')).toBeNull()
+    type(/^Tanggal checkout/, '2027-10-18')
+    expect(screen.getByTestId('stay-confirm').textContent).toContain('18 Okt 2027 masih 365 hari lagi')
+    press('Selesaikan checkout')
+    expect(screen.queryByTestId('confirm-sentence')).toBeNull()
+    tick()
+    press('Selesaikan checkout')
+    expect(await sentence()).toContain('Senin 18 Okt 2027')
+  })
+
+  it.each([
+    ['expense', () => <ExpenseFormModal mode="create" title="Catat pengeluaran" onClose={() => {}} initial={{ amount: 25_000, description: 'Sabun', expense_date: '2026-10-18', property_id: 'P1', lease_id: null, category: 'supplies' as const, vendor: null, receipt_path: null }} />, /^Tanggal/, 'Simpan pengeluaran'],
+    ['deposit', () => <DepositModal open onClose={() => {}} lease={lease} payments={[]} expenses={[]} actions={leaseActions({ recordDeposit: vi.fn() })} roomName="D2" />, /^Tanggal/, 'Simpan deposit'],
+    ['payment', () => <PaymentModal open onClose={() => {}} lease={lease} invoices={[invoice('issued')]} payments={[]} expenses={[]} property={undefined} room={room} tenant={tenant} actions={leaseActions({})} />, /^Tanggal bayar/, 'Simpan pembayaran'],
+  ])('%s dated a year ago', async (_what, sheet, label, button) => {
+    show(sheet())
+    type(label, '2025-10-18')
+    expect(screen.getByTestId('stay-confirm').textContent).toContain('sudah 365 hari yang lalu')
+    press(button)
+    expect(screen.queryByTestId('confirm-sentence')).toBeNull()
+    tick()
+    press(button)
+    expect(await sentence()).toContain('2025')
+  })
+})
+
+const correctionWith = (actions: Record<string, unknown>) => (
+  <CorrectionModal onClose={() => {}} lease={lease} invoices={[invoice('paid')]} payments={[paid]} leases={[]} tenants={[tenant]} room={room} actions={leaseActions(actions)} />
+)

@@ -5,16 +5,17 @@ import { ToastProvider } from '../../components/ui'
 import { ScanRequestError } from '../expenses/scanNota'
 import { DEMO_KTP_SCAN_RESULT, interpretClaudeScan } from './claudeScan'
 import { NO_SIGNAL_MESSAGE, plainScanFailure } from './failure'
-import type { DocumentScanResult } from './ocr'
+import { recognizeDocument, type DocumentScanResult } from './ocr'
 import type { ScanEngineContext } from './useScanEngine'
 
-// A locked reader (engineLock, always for a "Hanya input" member): Claude or nothing. './ocr' is the real module here,
-// so that any use of the on-device reader would import tesseract.js and be seen.
+// A locked reader (engineLock, always for a "Hanya input" member): Claude or nothing. The on-device reader's entry point
+// is watched (`recognizeDocument`), and tesseract.js too in case another path ever loads it.
 const tesseract = vi.hoisted(() => ({ loaded: 0 }))
 vi.mock('tesseract.js', () => {
   tesseract.loaded += 1
   return { createWorker: vi.fn() }
 })
+vi.mock('./ocr', async (importOriginal) => ({ ...(await importOriginal<typeof import('./ocr')>()), recognizeDocument: vi.fn() }))
 vi.mock('./claudeScan', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./claudeScan')>()
   return { ...actual, recognizeDocumentWithClaude: vi.fn() }
@@ -36,6 +37,12 @@ import { KtpScanButton } from './KtpScanButton'
 import { ktpScanValues } from './ktpScanValues'
 
 const claude = vi.mocked(recognizeDocumentWithClaude)
+const onDevice = vi.mocked(recognizeDocument)
+/** neither the on-device reader nor its library was touched */
+const noOnDeviceReader = () => {
+  expect(onDevice).not.toHaveBeenCalled()
+  expect(tesseract.loaded).toBe(0)
+}
 
 function claudeResult(over: Partial<DocumentScanResult> = {}): DocumentScanResult {
   const read = interpretClaudeScan(DEMO_KTP_SCAN_RESULT)
@@ -52,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   claude.mockReset()
+  onDevice.mockReset()
   Object.assign(engine, { defaultEngine: 'tesseract', isLocalMode: false, online: true, inputOnly: true })
   vi.unstubAllGlobals()
 })
@@ -70,7 +78,7 @@ describe('DocumentScanner with a locked reader', () => {
     expect(claude).toHaveBeenCalledTimes(1)
     fireEvent.click(screen.getByRole('button', { name: 'Pakai data ini' }))
     expect(onApply.mock.calls[0][0]).toMatchObject({ nik: '3273012505900002', full_name: 'Budi Santoso' })
-    expect(tesseract.loaded).toBe(0)
+    noOnDeviceReader()
   })
 
   it('a "Hanya input" member is locked even when the caller passes nothing; others keep the switch', () => {
@@ -93,7 +101,7 @@ describe('DocumentScanner with a locked reader', () => {
     fireEvent.click(screen.getByRole('button'))
     expect(onCancel).toHaveBeenCalledTimes(1)
     expect(claude).not.toHaveBeenCalled()
-    expect(tesseract.loaded).toBe(0)
+    noOnDeviceReader()
   })
 
   it('a failed read says what to do; "Coba lagi" sends the same photo once more, then asks for a new one', async () => {
@@ -111,7 +119,7 @@ describe('DocumentScanner with a locked reader', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Coba lagi' }))
     expect(screen.getByRole('button', { name: 'Foto KTP' })).toBeTruthy()
     expect(claude).toHaveBeenCalledTimes(2)
-    expect(tesseract.loaded).toBe(0)
+    noOnDeviceReader()
   })
 
   it('an unrecognised document is a failed read too', async () => {

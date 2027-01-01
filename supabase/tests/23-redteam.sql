@@ -85,7 +85,7 @@ begin
   perform zz.chk('E-staff', 'E16 promote self to owner', '^err:42501', zz.att(s, format('update public.organization_members set role = ''owner'' where user_id = %L', s), true));
   perform zz.eq('E-staff', 'E17 rename the organisation', 'ok:0', zz.att(s, 'update public.organizations set name = ''pwned''', true));
   perform zz.chk('E-staff', 'E18 invite an accomplice', 'Hanya pemilik/admin', zz.att(s, format('select code from public.create_invitation(%L, %L, null)', org, 'staff'), true));
-  perform zz.eq('E-staff-allowed', 'E19 cancel the lease (status only)', 'ok:1', zz.att(s, format('update public.leases set status = ''cancelled'' where id = %L', zz.id('lease'))));
+  perform zz.chk('E-staff', 'E19 cancel the lease (status only): its debt would leave the figures', 'Hanya pemilik/admin yang dapat membatalkan sewa', zz.att(s, format('update public.leases set status = ''cancelled'' where id = %L', zz.id('lease'))));
   perform zz.chk('E-staff', 'E20 read the history to see what was noticed', '^val:0$', zz.val(s, 'select count(*) from public.audit_log'));
 end $$;
 do $$

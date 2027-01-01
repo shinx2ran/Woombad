@@ -19,6 +19,7 @@ import {
   PageHeader,
   StatCard,
   useSimpleUi,
+  passNextBack,
   useToast,
   type Column,
 } from '../../components/ui'
@@ -84,6 +85,8 @@ export function LeaseDetailPage() {
   const leaveToList = () => {
     if (!simple || !fromList.current) return
     fromList.current = false
+    // the sheet that was just saved is still on screen: this step back is the app's own
+    passNextBack()
     navigate(-1)
   }
   const isAdmin = actions.isAdmin
@@ -128,8 +131,8 @@ export function LeaseDetailPage() {
   useEffect(() => {
     const action = params.get('action')
     if (!action || !lease) return
-    if (action === 'bayar') setModal('pay')
-    else if (action === 'tagih') {
+    if (action === 'bayar' && lease.status !== 'cancelled') setModal('pay')
+    else if (action === 'tagih' && lease.status !== 'cancelled') {
       setPayNow(false)
       setModal('invoice')
     } else if (action === 'bayar-perpanjang' && lease.status === 'active') {
@@ -170,7 +173,10 @@ export function LeaseDetailPage() {
   const plannedBadge = planned ? plannedCheckoutBadge(planned, today) : null
   // SPEC 5.4: the room's current rate for the lease's type is the 'harga standar'.
   const standardPrice = roomPriceFor(room, lease.period_type)
-  const openInvoices = openInvoicesSorted(lease.id, leaseInvoices, data.payments)
+  // SPEC 7.38.5: a cancelled stay owes nothing, also not the rest of a part-paid bill (its money stays recorded)
+  const isCancelled = lease.status === 'cancelled'
+  const restOf = (inv: Invoice) => (isCancelled ? 0 : outstandingFor(inv, data.payments))
+  const openInvoices = isCancelled ? [] : openInvoicesSorted(lease.id, leaseInvoices, data.payments)
   // SPEC 7.31: what the tenant still owes = rent + open charges (the summary keeps charges apart)
   const owed = summary.outstanding + summary.chargesOutstanding
   // SPEC 7.33.5: an active lease that still owes something: recording the payment is the main action, the next bill the second
@@ -239,7 +245,7 @@ export function LeaseDetailPage() {
     menuItems.push(chargeItem)
     // SPEC 7.26: also for a lease made without a deposit (a daily or weekly check-in whose guest pays one after all)
     menuItems.push({ label: 'Catat deposit diterima', icon: <PiggyBank className="h-4 w-4" />, onClick: () => setModal('deposit') })
-    menuItems.push({ label: 'Pindah kamar', hint: 'Juga pindah sambil ganti harian/mingguan/bulanan', icon: <ArrowLeftRight className="h-4 w-4" />, onClick: () => setModal('move') })
+    menuItems.push({ label: 'Pindah kamar', hint: simple ? 'Harga sewa tetap' : 'Juga pindah sambil ganti harian/mingguan/bulanan', icon: <ArrowLeftRight className="h-4 w-4" />, onClick: () => setModal('move') })
     // SPEC 7.8: a monthly tenant rolls on until he says he leaves; front-desk work, so staff may record it too
     if (lease.period_type === 'monthly' || planned) {
       menuItems.push({
@@ -257,7 +263,8 @@ export function LeaseDetailPage() {
       onClick: () => setModal('plate'),
     })
     // SPEC 7.6: moves the whole billing schedule; a correction (the hook and the database refuse other staff too)
-    if (actions.canEditLeaseTerms) {
+    // a "Hanya input" member does this in "Ubah check-in", which says it back in one sentence first (SPEC 7.38)
+    if (actions.canEditLeaseTerms && !simple) {
       menuItems.push({
         label: 'Ubah tanggal mulai',
         hint: 'Salah input tanggal mulai? Semua periode tagihan ikut digeser',
@@ -273,7 +280,7 @@ export function LeaseDetailPage() {
 
   const invoiceMenu = (inv: Invoice): MenuItem[] => {
     const paid = paidAmountFor(inv.id, data.payments)
-    const payable = inv.status !== 'void' && outstandingFor(inv, data.payments) > 0
+    const payable = inv.status !== 'void' && restOf(inv) > 0
     const items: MenuItem[] = [{ label: 'Bayar', icon: <Wallet className="h-4 w-4" />, disabled: !payable, onClick: () => openPay(inv.id) }]
     if (inv.status !== 'void') {
       items.push({ label: 'Kirim tagihan', hint: 'Gambar tagihan ke WhatsApp', icon: <Share2 className="h-4 w-4" />, onClick: () => setShareInvoice(inv) })
@@ -336,7 +343,7 @@ export function LeaseDetailPage() {
       header: 'Sisa',
       align: 'right',
       render: (inv) => {
-        const rest = outstandingFor(inv, data.payments)
+        const rest = restOf(inv)
         return <span className={clsx(rest > 0 && 'font-medium text-red-700')}>{formatRupiah(rest)}</span>
       },
     },
@@ -396,7 +403,7 @@ export function LeaseDetailPage() {
           <>
             {waLink && (
               <a href={waLink} target="_blank" rel="noreferrer" className="inline-flex h-10 items-center gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 text-sm font-medium text-emerald-800 hover:bg-emerald-100" title="Kirim pengingat via WhatsApp">
-                <MessageCircle className="h-4 w-4" /> <span className="hidden sm:inline">Pengingat WA</span>
+                <MessageCircle className="h-4 w-4" /> <span className={simple ? undefined : 'hidden sm:inline'}>Pengingat WA</span>
               </a>
             )}
             {/* nothing open to pay: the tenant pays the next period (SPEC 7.13) instead of a greyed-out button */}
@@ -540,7 +547,7 @@ export function LeaseDetailPage() {
           <ul className="divide-y divide-slate-100 lg:hidden">
             {leaseInvoices.length === 0 && <li className="px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan untuk sewa ini.</li>}
             {leaseInvoices.map((inv) => {
-              const rest = outstandingFor(inv, data.payments)
+              const rest = restOf(inv)
               return (
                 <li key={inv.id} className="flex items-start gap-2 px-4 py-2.5">
                   <div className="min-w-0 flex-1">
@@ -564,7 +571,7 @@ export function LeaseDetailPage() {
                     <p className="mt-0.5 text-sm tabular-nums">
                       <span className="text-slate-800">{formatRupiah(inv.total_amount)}</span>
                       {inv.status !== 'void' && (
-                        <span className={clsx('ml-2', rest > 0 ? 'font-medium text-red-700' : 'text-emerald-700')}>{rest > 0 ? `sisa ${formatRupiah(rest)}` : 'lunas'}</span>
+                        <span className={clsx('ml-2', rest > 0 ? 'font-medium text-red-700' : 'text-emerald-700')}>{rest > 0 ? `sisa ${formatRupiah(rest)}` : isCancelled && inv.status !== 'paid' ? 'tidak ditagih lagi' : 'lunas'}</span>
                       )}
                     </p>
                   </div>
@@ -606,7 +613,8 @@ export function LeaseDetailPage() {
             ) : (
               <ul className="divide-y divide-slate-100">
                 {shownPayments.map((p) => (
-                  <li key={p.id} className="flex items-center gap-3 px-4 py-2.5 text-sm">
+                  // SPEC 7.38: for "Hanya input" one thing under the other; side by side, large text left the words no room
+                  <li key={p.id} className={clsx('flex gap-3 px-4 py-2.5 text-sm', inputOnly ? 'flex-col' : 'items-center')}>
                     <div className="min-w-0 flex-1">
                       <p className="flex flex-wrap items-center gap-x-2 text-slate-900">
                         <span className="font-medium">{formatDate(p.paid_at)}</span>
@@ -615,7 +623,7 @@ export function LeaseDetailPage() {
                         </span>
                         <span className={clsx('rounded-full px-1.5 py-0.5 text-xs', p.method === 'deposit' ? 'bg-violet-100 text-violet-800' : 'bg-slate-100 text-slate-700')}>{PAYMENT_METHOD_LABEL[p.method]}</span>
                       </p>
-                      <p className="truncate text-xs text-slate-500">
+                      <p className={clsx('text-xs text-slate-500', inputOnly ? 'break-words' : 'truncate')}>
                         {[invoiceNumber(p.invoice_id), p.notes].filter(Boolean).join(' · ') || '—'}
                       </p>
                       <PaymentProof
@@ -628,11 +636,16 @@ export function LeaseDetailPage() {
                       />
                     </div>
                     <span className={clsx('shrink-0 tabular-nums font-semibold', p.kind === 'deposit' ? 'text-slate-700' : 'text-emerald-700')}>{formatRupiah(p.amount)}</span>
-                    {actions.canUpdatePayments && (
-                      <button type="button" aria-label="Ubah pembayaran" onClick={() => setEditPayment(p)} className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-brand-700">
-                        <Pencil className="h-4 w-4" />
-                      </button>
-                    )}
+                    {actions.canUpdatePayments &&
+                      (inputOnly ? (
+                        <Button variant="secondary" className="w-full" icon={<Pencil className="h-5 w-5" />} onClick={() => setEditPayment(p)}>
+                          Ubah pembayaran
+                        </Button>
+                      ) : (
+                        <button type="button" aria-label="Ubah pembayaran" onClick={() => setEditPayment(p)} className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-brand-700">
+                          <Pencil className="h-4 w-4" />
+                        </button>
+                      ))}
                     {isAdmin && (
                       <button type="button" aria-label="Hapus pembayaran" onClick={() => setConfirm({ kind: 'delete-payment', payment: p })} className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600">
                         <Trash2 className="h-4 w-4" />
@@ -650,7 +663,8 @@ export function LeaseDetailPage() {
             title={`Add-on (${addons.length})`}
             subtitle="Berlaku untuk tagihan berikutnya."
             action={
-              isActive ? (
+              // not for a "Hanya input" member: the price goes into every later bill, and she cannot take it back (SPEC 7.38)
+              isActive && !inputOnly ? (
                 <Button size="sm" variant="outline" icon={<Plus className="h-4 w-4" />} onClick={() => setModal('addon')}>
                   Tambah
                 </Button>
@@ -762,7 +776,7 @@ export function LeaseDetailPage() {
           leaseAddons={addons}
         />
       )}
-      <EditInvoiceModal open={modal === 'edit'} onClose={() => setModal(null)} invoice={editInvoice} payments={data.payments} actions={actions} />
+      <EditInvoiceModal open={modal === 'edit'} onClose={() => setModal(null)} invoice={editInvoice} payments={data.payments} actions={actions} roomName={room?.name} tenantName={tenant?.full_name} />
       <EditPaymentModal
         payment={editPayment}
         onClose={() => setEditPayment(null)}
@@ -771,6 +785,8 @@ export function LeaseDetailPage() {
         payments={data.payments}
         expenses={data.expenses}
         actions={actions}
+        roomName={room?.name}
+        tenantName={tenant?.full_name}
       />
       <CheckoutModal
         open={modal === 'checkout'}
@@ -845,10 +861,12 @@ export function LeaseDetailPage() {
         rooms={data.rooms}
         leases={data.leases}
         currentRoom={room}
+        tenantName={tenant?.full_name}
         actions={actions}
         invoices={leaseInvoices}
         payments={data.payments}
-        onChangeType={async (move) => {
+        // not for a "Hanya input" member: its second step is the "Sewa baru" wizard, which is closed to them
+        onChangeType={simple ? undefined : async (move) => {
           // SPEC 7.24 "Pakai dulu": the tenant changes rooms now on this lease and uses up the paid nights there; the
           // check-out that follows is dated the day after the last paid night
           if (move.mode === 'useFirst') {
@@ -892,6 +910,7 @@ export function LeaseDetailPage() {
           lease={lease}
           invoices={leaseInvoices}
           payments={data.payments}
+          expenses={data.expenses}
           leases={data.leases}
           tenants={data.tenants}
           room={room}

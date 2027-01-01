@@ -20,6 +20,7 @@ import {
 } from './types'
 import type { MemberRole } from '../../types/db'
 import { isAlreadyStored, isNewOnlyFile, isProofFile } from './proofFiles'
+import { SLOW_SERVER_MESSAGE, SLOW_SERVER_RE } from '../networkError'
 
 /** The parts of a PostgREST/Postgres error worth reading (Postgres puts "still referenced" in details). */
 export interface DbError {
@@ -57,6 +58,8 @@ export function translateDbError(error: string | DbError): string {
   // Scan KTP (SPEC 7.19): the reader column is not on the server yet, or a value breaks its CHECK
   if (/ktp_scan_engine/.test(message) && (code === 'PGRST204' || /schema cache|does not exist/i.test(message))) return KTP_SCAN_ENGINE_NOT_DEPLOYED_MESSAGE
   if (/organizations_ktp_scan_engine_check/.test(message)) return 'Pembaca Scan KTP tidak dikenal.'
+  // before the next line: a write given up on is a "Failed to fetch" too, but it may have arrived
+  if (SLOW_SERVER_RE.test(message)) return SLOW_SERVER_MESSAGE
   if (/Failed to fetch|Load failed|NetworkError|network/i.test(message)) return 'Tidak dapat terhubung ke server. Periksa koneksi internet.'
   if (/Signups not allowed|signup.*disabled/i.test(message)) return 'Pendaftaran akun baru sedang ditutup. Minta pemilik kos membuatkan akun.'
   return message

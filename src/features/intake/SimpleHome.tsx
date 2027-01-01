@@ -2,20 +2,48 @@
  * The first screen of a "Hanya input" member (SPEC 7.38): at most five large buttons, and the two lists behind
  * "Check-out" and "Ubah check-in". One screen, one task; "Kembali" top-left.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ArrowLeft, Clock, DoorClosed, DoorOpen, Pencil, Wallet } from 'lucide-react'
 import { Input } from '../../components/ui'
 import { formatCheckout, formatRupiah, formatStay } from '../../lib/format'
 import type { Invoice, Lease, Room, Tenant } from '../../types/db'
 import { correctionBase } from '../leases/correctionModel'
 import { filterStays, type StayListKind, type StayRow } from './simpleStays'
+import { useSettled } from '../../components/ui/useSettled'
 
 const HOME_BUTTON =
   'flex min-h-16 w-full items-center gap-4 rounded-xl border-2 px-5 py-3 text-left text-xl font-semibold disabled:opacity-60 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-brand-400'
 const SECOND = `${HOME_BUTTON} border-brand-800 bg-white text-brand-900`
 
+/** how long "Memuat data…" stands alone before "Coba lagi" is offered */
+export const SLOW_LOAD_MS = 5000
+
+/** SPEC 7.38: why the buttons are still grey, in words, and a way to try again */
+function LoadNote({ failed, onRetry }: { failed: boolean; onRetry: () => void }) {
+  const [slow, setSlow] = useState(false)
+  useEffect(() => {
+    if (failed) return
+    const timer = window.setTimeout(() => setSlow(true), SLOW_LOAD_MS)
+    return () => window.clearTimeout(timer)
+  }, [failed])
+  return (
+    <div className="space-y-3 rounded-xl border-2 border-amber-700 bg-amber-50 p-4 text-lg font-semibold text-slate-900" role="status" data-testid="home-loading">
+      <p>
+        {failed ? 'Data belum bisa dimuat. Periksa sinyal, lalu tekan Coba lagi.' : slow ? 'Sinyal lambat. Data masih dimuat, tunggu sebentar.' : 'Memuat data…'}
+      </p>
+      {(failed || slow) && (
+        <button type="button" onClick={onRetry} className="min-h-14 w-full rounded-lg bg-brand-800 px-4 text-xl font-semibold text-white">
+          Coba lagi
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function SimpleHome({
   ready,
+  failed = false,
+  onRetry = () => {},
   canCorrect,
   waiting,
   onCheckIn,
@@ -26,6 +54,9 @@ export function SimpleHome({
 }: {
   /** the rooms and stays are loaded */
   ready: boolean
+  /** reading them failed */
+  failed?: boolean
+  onRetry?: () => void
   canCorrect: boolean
   /** daftar tunggu entries still waiting, null while unknown */
   waiting: number | null
@@ -37,6 +68,7 @@ export function SimpleHome({
 }) {
   return (
     <div className="flex flex-col gap-3" data-testid="simple-home">
+      {!ready && <LoadNote failed={failed} onRetry={onRetry} />}
       <button type="button" className={`${HOME_BUTTON} border-brand-800 bg-brand-800 text-white`} disabled={!ready} onClick={onCheckIn}>
         <DoorOpen className="h-7 w-7 shrink-0" aria-hidden /> Check-in baru
       </button>
@@ -86,6 +118,8 @@ export function SimpleStayList({
   onPick: (leaseId: string) => void
 }) {
   const [search, setSearch] = useState('')
+  // SPEC 7.38: the cards stand where the first screen's buttons were: the second tap of a double tap opens nothing
+  const settled = useSettled(kind)
   const shown = filterStays(rows, search)
   const totalOf = (lease: Lease) => correctionBase(lease, invoices, []).invoice?.total_amount ?? null
   return (
@@ -100,7 +134,7 @@ export function SimpleStayList({
       ) : shown.length === 0 ? (
         <p className="rounded-lg bg-white p-4 text-lg text-slate-900">Tidak ada yang cocok. Periksa ejaannya.</p>
       ) : (
-        <ul className="space-y-3">
+        <ul className="space-y-3" inert={!settled}>
           {shown.map(({ lease, room, tenant, lastNight }) => {
             const total = kind === 'ubah' ? totalOf(lease) : null
             return (

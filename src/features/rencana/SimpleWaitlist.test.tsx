@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { ToastProvider } from '../../components/ui'
@@ -46,6 +46,7 @@ vi.mock('../scanner/KtpScanButton', () => ({
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2027, 0, 1, 9, 0, 0))
+  localStorage.clear()
   ctx.inputOnly = true
   repo = bindOrg(new LocalRepo(emptyLocalDb()), ORG)
   await repo.insert('properties', { id: 'P1', name: 'Kos Contoh', address: null, notes: null, payment_info: null } as never)
@@ -143,6 +144,68 @@ describe('the list', () => {
   })
 })
 
+describe('taps and the phone’s back button (SPEC 7.38)', () => {
+  it('every screen takes no tap for a moment: a double tap on "Batalkan" must not confirm on the next screen', async () => {
+    await add({ name: 'Nanti' })
+    show()
+    await waitFor(() => expect(entries()).toHaveLength(1))
+    const page = () => screen.getByTestId('waitlist-simple')
+    await waitFor(() => expect(page().hasAttribute('data-settling')).toBe(false), { timeout: 2000 })
+    click('Batalkan')
+    expect(screen.getByRole('button', { name: 'Ya, batalkan' }).closest('[data-settling]')).not.toBeNull()
+    await waitFor(() => expect(page().hasAttribute('data-settling')).toBe(false), { timeout: 2000 })
+  })
+
+  it('"Kembali" on a filled-in form asks before it throws the entry away; an untouched form just closes', async () => {
+    show()
+    await openForm()
+    click('Kembali')
+    expect(screen.getByRole('button', { name: 'Tambah daftar tunggu' })).toBeTruthy()
+    await openForm()
+    type('Nama', 'Tamu Contoh')
+    click('Kembali')
+    expect(screen.getByText('Buang isian?')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Tetap mengisi' }))
+    expect((screen.getByLabelText('Nama') as HTMLInputElement).value).toBe('Tamu Contoh')
+    click('Kembali')
+    fireEvent.click(screen.getByRole('button', { name: 'Buang isian' }))
+    expect(screen.queryByTestId('waitlist-simple-form')).toBeNull()
+  })
+})
+
+describe('a half-filled entry survives the app being closed', () => {
+  const name = () => (screen.getByLabelText('Nama') as HTMLInputElement).value
+
+  it('comes back when the form is opened again; "Buang isian" empties it for good', async () => {
+    show()
+    await openForm()
+    type('Nama', 'Tamu Contoh')
+    pick('Besok')
+    cleanup()
+    // opened the next morning, "Besok" still means the day after
+    show()
+    await openForm()
+    expect(name()).toBe('Tamu Contoh')
+    expect((screen.getByRole('radio', { name: 'Besok' }) as HTMLElement).getAttribute('aria-checked')).toBe('true')
+    click('Buang isian')
+    expect(name()).toBe('')
+    cleanup()
+    show()
+    await openForm()
+    expect(name()).toBe('')
+  })
+
+  it('is gone once the entry is saved', async () => {
+    show()
+    await openForm()
+    type('Nama', 'Tamu Contoh')
+    pick('Besok')
+    save()
+    await waitFor(async () => expect(await all()).toHaveLength(1))
+    await waitFor(() => expect(Object.keys(localStorage).filter((k) => k.startsWith('woombad.draft.'))).toEqual([]))
+  })
+})
+
 describe('the form', () => {
   it('asks for a name and for the day; nothing is assumed', async () => {
     show()
@@ -197,6 +260,9 @@ describe('the form', () => {
     type(/^Harga paling tinggi/, '750000')
     expect((screen.getByLabelText(/^Harga paling tinggi/) as HTMLInputElement).value).toBe('750.000')
     expect(screen.getByText('tujuh ratus lima puluh ribu rupiah')).toBeTruthy()
+    // a key held down: a number longer than any amount of this kos is not taken, what was typed stays
+    type(/^Harga paling tinggi/, '150000150000150000')
+    expect((screen.getByLabelText(/^Harga paling tinggi/) as HTMLInputElement).value).toBe('750.000')
     save()
     await waitFor(async () => expect(await all()).toHaveLength(1))
     expect((await all())[0]).toMatchObject({ nik: NIK, wanted_from: null, max_price: 750_000, tenant_prefill: { id_type: 'ktp', nik: NIK, address: 'Jl. Contoh 1' } })
@@ -294,6 +360,63 @@ describe('Jadikan check-in', () => {
     expect(await repo.list('leases')).toHaveLength(0)
   })
 
+  // SPEC 7.38.3: another person turned up; the first one's NIK and card must not go with the new name
+  it.each([
+    ['whose NIK is a tenant already', true],
+    ['who is nobody yet', false],
+  ])('a different name typed over the entry %s drops its NIK and card, and says so', async (_case, known) => {
+    if (known) await repo.insert('tenants', { property_id: 'P1', full_name: 'Tamu Nanti', nik: NIK, id_type: 'ktp', phone: null } as never)
+    await add({ ...entry, tenant_prefill: { id_type: 'ktp', full_name: 'Tamu Nanti', nik: NIK, address: 'Jl. Contoh 9' } })
+    show()
+    await waitFor(() => expect(entries()).toHaveLength(1))
+    click('Jadikan check-in')
+    fireEvent.click(await screen.findByRole('button', { name: /Pilih kamar A3/ }))
+    const dialog = within(await screen.findByRole('dialog'))
+    const name = (await dialog.findByLabelText(/^Nama penyewa/)) as HTMLInputElement
+    const nik = () => (dialog.getByLabelText(/NIK/) as HTMLInputElement).value
+    // a first name, or one letter misread, is still that person
+    fireEvent.change(name, { target: { value: 'Tamu' } })
+    expect(nik()).toBe(NIK)
+    // the name emptied to type it again keeps them too
+    fireEvent.change(name, { target: { value: '' } })
+    expect(nik()).toBe(NIK)
+    fireEvent.change(name, { target: { value: 'Orang Baru' } })
+    expect(nik()).toBe('')
+    expect(dialog.getByTestId('quick-checkin-other-name').textContent).toMatch(/tidak dipakai/)
+    // back to the first name: they come back
+    fireEvent.change(name, { target: { value: 'Tamu Nanti' } })
+    expect(nik()).toBe(NIK)
+    expect(dialog.queryByTestId('quick-checkin-other-name')).toBeNull()
+    fireEvent.change(name, { target: { value: 'Orang Baru' } })
+    await waitFor(() => expect((dialog.getByRole('button', { name: 'Simpan check-in' }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(dialog.getByRole('button', { name: 'Simpan check-in' }))
+    expect(await screen.findByText('Check-in kamar A3 untuk Orang Baru tersimpan.')).toBeTruthy()
+    const [lease] = await repo.list('leases')
+    const tenant = await repo.get('tenants', lease.tenant_id)
+    expect(tenant).toMatchObject({ full_name: 'Orang Baru' })
+    expect(tenant!.nik ?? null).toBeNull()
+    expect(tenant!.address ?? null).toBeNull()
+  })
+
+  it('changing an entry: a different name does not keep the first person’s NIK and card', async () => {
+    const e = await add({ name: 'Tamu Nanti', nik: NIK, tenant_prefill: { id_type: 'ktp', full_name: 'Tamu Nanti', nik: NIK, address: 'Jl. Contoh 9' } })
+    show()
+    await waitFor(() => expect(entries()).toHaveLength(1))
+    click('Ubah data')
+    const nik = () => (screen.getByLabelText(/^NIK/) as HTMLInputElement).value
+    type(/^Nama/, 'Orang Baru')
+    expect(nik()).toBe('')
+    expect(screen.getByTestId('wl-other-name').textContent).toMatch(/tidak dipakai/)
+    type(/^Nama/, 'Tamu Nanti')
+    expect(nik()).toBe(NIK)
+    type(/^Nama/, 'Orang Baru')
+    save()
+    expect(await screen.findByText('Data Orang Baru sudah diubah.')).toBeTruthy()
+    const stored = (await repo.get('waitlist', e.id))!
+    expect(stored.nik ?? null).toBeNull()
+    expect(stored.tenant_prefill ?? null).toBeNull()
+  })
+
   it('says so when no room is free', async () => {
     await repo.update('rooms', 'R1', { status: 'maintenance' })
     await add(entry)
@@ -301,5 +424,39 @@ describe('Jadikan check-in', () => {
     await waitFor(() => expect(entries()).toHaveLength(1))
     click('Jadikan check-in')
     expect(await screen.findByText('Tidak ada kamar kosong untuk tanggal itu.')).toBeTruthy()
+  })
+})
+
+describe('the card that is read is another person’s', () => {
+  const card = { id_type: 'ktp' as const, full_name: 'Orang Lain', nik: '6171000000000999', address: 'Jl. Lain 9' }
+  it('nothing of it is taken, and it is said', async () => {
+    show()
+    await openForm()
+    click('Foto KTP')
+    // the second photo: other values than the form holds start unticked, what was empty is ticked (the address)
+    act(() => void scan.props!.onResult({ fullName: '', nik: '', prefill: { id_type: 'ktp', address: 'Jl. Lain 9' } }, null, card))
+    expect(screen.getByTestId('wl-other-card').textContent).toContain('Orang Lain')
+    expect((screen.getByLabelText(/^Nama/) as HTMLInputElement).value).toBe('Tamu Scan')
+    pick('Secepatnya')
+    save()
+    await waitFor(async () => expect(await all()).toHaveLength(1))
+    expect((await all())[0]).toMatchObject({ name: 'Tamu Scan', nik: NIK, tenant_prefill: { address: 'Jl. Contoh 1' } })
+  })
+})
+
+describe('"Besok" in a kept entry', () => {
+  it('stays the day she meant when the app is opened the next day', async () => {
+    show()
+    await openForm()
+    type(/^Nama/, 'Tamu Contoh')
+    pick('Besok')
+    cleanup()
+    vi.setSystemTime(new Date(2027, 0, 2, 7, 0, 0))
+    show()
+    await openForm()
+    expect(screen.getByRole('radio', { name: 'Hari ini' }).getAttribute('aria-checked')).toBe('true')
+    save()
+    await waitFor(async () => expect(await all()).toHaveLength(1))
+    expect((await all())[0]).toMatchObject({ wanted_from: '2027-01-02' })
   })
 })

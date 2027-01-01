@@ -111,11 +111,11 @@ export function useReportData(range: DateRange, preset: ReportPreset, granularit
     const visibleProperties = properties.filter((p) => propertyFilterIds.includes(p.id))
     const visibleRooms = rooms.data.filter((r) => propertyFilterIds.includes(r.property_id))
 
-    const summary = summarizeFinance(pay, exp, inv, range, financePropertyIds, today, his)
+    const summary = summarizeFinance(pay, exp, inv, range, financePropertyIds, today, his, lea)
     const rangePreset: RangePreset | undefined = preset === 'custom' ? undefined : preset
     const cmp = comparableRanges(range, today, rangePreset)
-    const currentCmp = cmp.isPartial ? summarizeFinance(pay, exp, inv, cmp.current, financePropertyIds, today, his) : summary
-    const previousSummary = summarizeFinance(pay, exp, inv, cmp.previous, financePropertyIds, today, his)
+    const currentCmp = cmp.isPartial ? summarizeFinance(pay, exp, inv, cmp.current, financePropertyIds, today, his, lea) : summary
+    const previousSummary = summarizeFinance(pay, exp, inv, cmp.previous, financePropertyIds, today, his, lea)
     const comparison = comparePeriods(currentCmp, previousSummary)
 
     const byProperty = profitByProperty(pay, exp, visibleProperties, range, his).filter(

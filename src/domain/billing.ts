@@ -599,6 +599,8 @@ export function summarizeLeaseBilling(
   graceDays = 3,
 ): LeaseBillingSummary {
   const own = invoices.filter((inv) => inv.lease_id === lease.id && inv.status !== 'void')
+  // SPEC 7.38.5: a cancelled stay never took place, so what its part-paid bill has left is not owed
+  const owes = lease.status !== 'cancelled'
   // SPEC 7.31: one-off charges are owed money, never rent coverage
   const active = rentInvoices(own)
   let chargesOutstanding = 0
@@ -650,8 +652,8 @@ export function summarizeLeaseBilling(
     leaseId: lease.id,
     coveredThrough,
     paidThrough,
-    outstanding,
-    chargesOutstanding,
+    outstanding: owes ? outstanding : 0,
+    chargesOutstanding: owes ? chargesOutstanding : 0,
     nextDueDate,
     daysUntilDue,
     state,

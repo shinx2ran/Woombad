@@ -32,6 +32,17 @@ describe('SimpleUiProvider', () => {
     expect(screen.queryByTestId('saved-screen')).toBeNull()
   })
 
+  // "Kembali ke awal" lies over the bottom tabs: the second tap of a double tap must not open "Sewa"
+  it('for a moment after "Kembali ke awal" nothing under it takes a tap', () => {
+    show({ simple: true })
+    // one left over from a test before goes first
+    document.querySelector('[data-tap-shield]')?.remove()
+    fireEvent.click(screen.getByRole('button', { name: 'Simpan' }))
+    expect(document.querySelector('[data-tap-shield]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Kembali ke awal' }))
+    expect(document.querySelector('[data-tap-shield]')).not.toBeNull()
+  })
+
   it('says when a record still waits for signal', () => {
     show({ simple: true, unsent: 1 })
     fireEvent.click(screen.getByRole('button', { name: 'Simpan' }))

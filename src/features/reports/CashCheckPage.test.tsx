@@ -107,6 +107,20 @@ describe('CashCheckPage', () => {
     expect(screen.queryByText(/masih tercatat/)).toBeNull()
   })
 
+  it('lists money out typed in that day for an older day, and marks it on that day', () => {
+    const late = { id: 'e2', property_id: 'kos-a', lease_id: null, category: 'supplies', amount: 250_000, expense_date: '2027-01-04', description: 'Cat tembok', created_by: 's1', created_at: `${DAY}T05:00:00.000Z` }
+    rows.expenses = [...rows.expenses, late]
+    open()
+    const line = screen.getByTestId('other-day-expense').textContent
+    expect(line).toContain('Cat tembok')
+    expect(line).toContain('Rp 250.000')
+    expect(line).toContain('Bertanggal 4 Jan 2027')
+    expect(line).toContain('staf@kos.id')
+    cleanup()
+    open('/laporan/cek-uang?tanggal=2027-01-04')
+    expect(screen.getByTestId('cash-expense').textContent).toContain('dicatat belakangan (5 Jan)')
+  })
+
   it('shows a cancellation and an expense change by staff, and flags the money a cancelled stay still has', () => {
     rows.leases = [{ id: 'l1', room_id: 'r1', tenant_id: 't1', status: 'cancelled' }]
     rows.audit_log = [
@@ -127,7 +141,7 @@ describe('CashCheckPage', () => {
     expect(corrections[0].textContent).toContain('dibatalkan, uang Rp 1.700.009 masih tercatat')
     expect(corrections[1].textContent).toContain('Sabun')
     const opts = calls.find((c) => c.table === 'audit_log')!.opts!
-    expect(opts.where).toMatchObject({ table_name: ['leases', 'invoices', 'payments', 'expenses'] })
+    expect(opts.where).toMatchObject({ table_name: ['leases', 'invoices', 'payments', 'expenses', 'lease_addons'] })
   })
 
   it('"Tandai sudah dicek" uses the owner action with every payment, so a shared photo is marked too', () => {

@@ -5,6 +5,7 @@ import {
   IN_USE_MESSAGE,
   LEASE_OVERLAP_MESSAGE,
   REVISE_CHECKOUT_BEFORE_START_MESSAGE,
+  REVISE_CHECKOUT_FUTURE_MESSAGE,
   REVISE_CHECKOUT_INCOMPLETE_MESSAGE,
   REVISE_CHECKOUT_NOT_ENDED_MESSAGE,
   REVISE_CHECKOUT_SAME_DATE_MESSAGE,
@@ -190,6 +191,18 @@ describe('LocalRepo.reviseCheckout (mirrors public.revise_checkout)', () => {
     // past the billed nights: the void October bill does not count
     await repo.reviseCheckout('L1', '2026-09-25', '2026-10-10')
     expect(await lease()).toMatchObject({ checkout_date: '2026-10-10', end_date: '2026-09-30' })
+  })
+
+  it('never to a day that has not come, unless the saved one is later still', async () => {
+    const { repo, lease } = await seed()
+    const before = await lease()
+    // today is 23 Okt
+    await expect(repo.reviseCheckout('L1', '2026-09-20', '2026-10-24')).rejects.toThrow(REVISE_CHECKOUT_FUTURE_MESSAGE)
+    expect(await lease()).toEqual(before)
+    await repo.reviseCheckout('L1', '2026-09-20', '2026-10-23')
+    const ahead = await seed({ checkout_date: '2026-10-27' })
+    await ahead.repo.reviseCheckout('L1', '2026-10-27', '2026-10-25')
+    expect(await ahead.lease()).toMatchObject({ checkout_date: '2026-10-25' })
   })
 
   it('the start day keeps the last night on the start date', async () => {

@@ -38,10 +38,15 @@ describe('implausiblePrice', () => {
     expect(implausiblePrice(150_000, 180_000, 'malam')).toBeNull()
   })
 
-  it('without a room rate only the floor applies: no "too high" question can be asked', () => {
-    expect(implausiblePrice(90_000_000, null, 'bulan')).toBeNull()
-    expect(implausiblePrice(90_000_000, 0, 'bulan')).toBeNull()
-    expect(implausiblePrice(90_000_000, undefined, 'bulan')).toBeNull()
+  it('without a room rate a zero too few or too many is still questioned, per period type', () => {
+    const kind = (price: number, unit: string) => implausiblePrice(price, null, unit)?.kind ?? null
+    expect([180_000, 1_800_000, 18_000_000].map((p) => kind(p, 'bulan'))).toEqual(['low', null, 'high'])
+    expect([90_000, 900_000, 9_000_000].map((p) => kind(p, 'minggu'))).toEqual(['low', null, 'high'])
+    expect([18_000, 180_000, 1_800_000].map((p) => kind(p, 'malam'))).toEqual(['low', null, 'high'])
+    for (const standard of [null, 0, undefined]) expect(implausiblePrice(18_000_000, standard, 'bulan')?.message).toBe('Harga Rp 18.000.000 / bulan sangat besar. Kelebihan angka nol?')
+    // the edges pass; with a rate the rate decides
+    expect([400_000, 10_000_000].map((p) => kind(p, 'bulan'))).toEqual([null, null])
+    expect(implausiblePrice(380_000, 500_000, 'bulan')).toBeNull()
   })
 
   it('0 or less (and not a number) is left to the forms\' own "harus lebih dari 0" check', () => {

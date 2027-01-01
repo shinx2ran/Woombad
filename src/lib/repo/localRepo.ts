@@ -4,6 +4,12 @@ import { newId } from '../ids'
 import { applyListOptions } from './listOptions'
 import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
+  LEASE_CANCELLED_STAFF_MESSAGE,
+  LEASE_CANCEL_STAFF_MESSAGE,
+  PAYMENT_DATE_FUTURE_MESSAGE,
+  LEASE_ENTRY_DAY_STAFF_MESSAGE,
+  PAYMENT_DATE_TOO_OLD_MESSAGE,
+  paymentDateTooOld,
   CODE_ALPHABET,
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
@@ -17,12 +23,14 @@ import {
   REDATE_OVERLAP_MESSAGE,
   REDATE_SAME_DATE_MESSAGE,
   REVISE_CHECKOUT_BEFORE_START_MESSAGE,
+  REVISE_CHECKOUT_FUTURE_MESSAGE,
   REVISE_CHECKOUT_INCOMPLETE_MESSAGE,
   REVISE_CHECKOUT_NOT_ENDED_MESSAGE,
   REVISE_CHECKOUT_SAME_DATE_MESSAGE,
   REVISE_CHECKOUT_STALE_MESSAGE,
   StaleWriteError,
   CANCEL_CHECKIN_INCOMPLETE_MESSAGE,
+  CANCEL_CHECKIN_NOTE,
   CANCEL_CHECKIN_NOT_ACTIVE_MESSAGE,
   CANCEL_CHECKIN_STALE_MESSAGE,
   UPDATE_DENIED_MESSAGE,
@@ -30,7 +38,7 @@ import {
   formatCode,
   CHARGE_SHAPE_MESSAGE,
 } from './types'
-import type { Lease, MemberRole, WaitlistEntry } from '../../types/db'
+import type { Lease, MemberRole, Payment, WaitlistEntry } from '../../types/db'
 import { HISTORY_INCOME_STATUSES, PERIOD_TYPES, SCAN_OUTCOMES, WAITLIST_STATUSES } from '../../types/db'
 import { guardedNights, leaseOverlaps, overlappingLease } from '../../domain/occupancy'
 import { formatDate, todayISO } from '../format'
@@ -182,6 +190,7 @@ export class LocalRepo implements Repo {
       if (hasUpdatedAt(table)) full.updated_at = (row as { updated_at?: string }).updated_at ?? now
       // payments_proof_insert: a new payment with a proof photo waits to be checked, whatever the caller claimed
       if (table === 'payments' && full.proof_path) Object.assign(full, { proof_status: 'pending', proof_note: null, proof_checked_at: null })
+      if (table === 'payments' || table === 'expenses') this.guardNewMoneyOfStaff(table, full, now)
       if (table === 'waitlist') return withWaitlistDefaults(full) as unknown as Row<T>
       return full as unknown as Row<T>
     })
@@ -213,7 +222,9 @@ export class LocalRepo implements Repo {
       throw new Error(VOID_PAID_INVOICE_MESSAGE)
     }
     const next = { ...rows[idx], ...patch } as Record<string, unknown>
+    if (table === 'payments') this.guardPayment(rows[idx] as unknown as Payment, next as unknown as Payment)
     if (table === 'leases') {
+      this.guardLeaseForStaff(rows[idx] as unknown as Lease, next as unknown as Lease)
       assertLeaseRow(next as unknown as Lease)
       this.assertNoDoubleBooking(rows[idx] as unknown as Lease, next as unknown as Lease, this.db.leases)
     }
@@ -259,11 +270,51 @@ export class LocalRepo implements Repo {
     this.save()
   }
 
+  /** Mode Demo has one member, the first of the org (useOrg); nobody there yet counts as the owner */
+  private isStaff(orgId: string): boolean {
+    return this.db.organization_members.find((m) => m.org_id === orgId)?.role === 'staff'
+  }
+
+  /** public.payments_proof_insert and public.expenses_entry_time: no payment dated ahead, and the entry time is not the caller's */
+  private guardNewMoneyOfStaff(table: 'payments' | 'expenses', row: Record<string, unknown>, now: string): void {
+    if (!this.isStaff(String(row.org_id))) return
+    if (table === 'payments' && row.method !== 'deposit' && String(row.paid_at).slice(0, 10) > addDaysISO(this.today(), 1)) throw new Error(PAYMENT_DATE_FUTURE_MESSAGE)
+    row.created_at = now
+  }
+
+  /** public.leases_terms_guard (SPEC 7.37.2): staff never cancel a lease with a plain write, a cancelled lease stays as it is, and so does the day a lease was entered */
+  private guardLeaseForStaff(before: Lease, after: Lease): void {
+    if (!this.isStaff(before.org_id)) return
+    if (after.status === 'cancelled' && before.status !== 'cancelled') throw new Error(LEASE_CANCEL_STAFF_MESSAGE)
+    const keys = ['status', 'checkout_date', 'end_date'] as const
+    if (before.status === 'cancelled' && keys.some((k) => (after[k] ?? null) !== (before[k] ?? null))) throw new Error(LEASE_CANCELLED_STAFF_MESSAGE)
+    if (after.created_at !== before.created_at) throw new Error(LEASE_ENTRY_DAY_STAFF_MESSAGE)
+  }
+
+  /** public.payments_correction_guard (the lower limit of paid_at) and payments_proof_guard (when a result is taken back) */
+  private guardPayment(before: Payment, after: Payment): void {
+    const staff = this.isStaff(before.org_id)
+    if (staff && paymentDateTooOld(before, after.paid_at)) throw new Error(PAYMENT_DATE_TOO_OLD_MESSAGE)
+    const moved = after.method !== before.method || after.paid_at !== before.paid_at
+    if ((after.amount !== before.amount || (staff && before.proof_status === 'match' && moved)) && after.proof_path && after.proof_status === before.proof_status) {
+      Object.assign(after, { proof_status: 'pending', proof_note: null, proof_checked_at: null })
+    }
+  }
+
   /**
    * public.leases_overlap_guard (SPEC 7.7) with the device's today: a new active lease, or an extension of one, must not
    * take a future night another lease of the room already holds. `others` are the leases to check against.
+   * For staff a lease made active again is a new one, and a moved start follows the rule of redateLease.
    */
   private assertNoDoubleBooking(before: Lease | null, after: Lease, others: readonly Lease[]): void {
+    if (before && after.status === 'active' && this.isStaff(after.org_id)) {
+      if (before.status !== 'active') return this.assertNoDoubleBooking(null, after, others)
+      if (after.start_date !== before.start_date) {
+        const history = (o: Lease) => after.room_id === before.room_id && leaseOverlaps([o], before.room_id, before.start_date, before.end_date, before.id)
+        if (leaseOverlaps(others.filter((o) => !history(o)), after.room_id, after.start_date, after.end_date, after.id)) throw new Error(LEASE_OVERLAP_MESSAGE)
+        return
+      }
+    }
     const nights = guardedNights(before, after, this.today())
     if (nights && overlappingLease(others, after.room_id, nights.from, nights.to, after.id)) throw new Error(LEASE_OVERLAP_MESSAGE)
   }
@@ -466,7 +517,7 @@ export class LocalRepo implements Repo {
     })
     const today = this.today()
     const [year, month, day] = today.split('-').map(Number)
-    const note = `Check-in dibatalkan karena salah input (${day} ${SHORT_MONTHS[month - 1]} ${year})`
+    const note = `${CANCEL_CHECKIN_NOTE} (${day} ${SHORT_MONTHS[month - 1]} ${year})`
     const yesterday = addDaysISO(today, -1)
     let end = lease.end_date < yesterday ? lease.end_date : yesterday
     if (end < lease.start_date) end = lease.start_date
@@ -480,7 +531,10 @@ export class LocalRepo implements Repo {
       this.db.invoices = prevInvoices
       throw err
     }
-    return { payments_kept: kept.length, amount_kept: kept.reduce((sum, p) => sum + p.amount, 0), invoices_voided: voided }
+    // money received and not given back: a deposit deduction is the same money a second time
+    const received = kept.reduce((sum, p) => (p.method === 'deposit' ? sum : sum + p.amount), 0)
+    const refunded = this.db.expenses.reduce((sum, e) => (e.lease_id === lease.id && (e.category === 'deposit_refund' || e.category === 'rent_refund') ? sum + e.amount : sum), 0)
+    return { payments_kept: kept.length, amount_kept: Math.max(0, received - refunded), invoices_voided: voided }
   }
 
   /**
@@ -496,6 +550,7 @@ export class LocalRepo implements Repo {
     if (old !== expectedCheckout) throw new StaleWriteError(REVISE_CHECKOUT_STALE_MESSAGE)
     if (newCheckout === old) throw new Error(REVISE_CHECKOUT_SAME_DATE_MESSAGE)
     if (newCheckout < lease.start_date) throw new Error(REVISE_CHECKOUT_BEFORE_START_MESSAGE)
+    if (newCheckout > this.today() && newCheckout > old) throw new Error(REVISE_CHECKOUT_FUTURE_MESSAGE)
     const lastNight = addDaysISO(newCheckout, -1)
     if (newCheckout > old) {
       // the added nights [old checkout_date, new - 1]: every other non-cancelled lease of the room counts, past ones too

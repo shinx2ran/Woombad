@@ -15,6 +15,7 @@ import { forgetOtherPages } from './dirtyState'
 import { reportRenderedLocation } from './pageTransitions'
 import { INPUT_ONLY_HOME, WAITLIST_PATH } from './inputOnly'
 import { SimpleUiProvider } from './SimpleUiProvider'
+import { BackStepGuard } from './BackStepGuard'
 
 export interface NavItem {
   to: string
@@ -93,6 +94,8 @@ export function AppShell() {
     <SimpleUiProvider simple={inputOnly === true} unsent={unsent}>
       {/* a new page starts at the top, going back returns to where the list was scrolled (search-only changes keep it) */}
       <ScrollRestoration />
+      {/* SPEC 7.38: for "Hanya input" the phone's back button closes one step at a time */}
+      {inputOnly && <BackStepGuard />}
       {/* Sidebar (desktop); the sidebar, top bar and bottom tabs stay still while a page slides (app-chrome, index.css) */}
       {/* sticky: the menu stays in view while a long page scrolls (as on iPad), and stays put while a page slides */}
       <aside className="app-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col self-start overflow-y-auto border-r border-slate-200 bg-white md:flex">
@@ -154,7 +157,7 @@ export function AppShell() {
               <span className="hidden text-sm font-semibold text-slate-900 min-[430px]:inline">Woombad</span>
             </div>
             {/* min-w-0: a long kos name is cut short instead of pushing the logout button off the screen */}
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+            <div className="app-header-actions flex min-w-0 flex-1 items-center justify-end gap-2">
               <PropertySwitcher />
               {unsent > 0 && (
                 <NavLink

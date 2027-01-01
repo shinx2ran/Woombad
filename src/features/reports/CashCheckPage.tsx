@@ -6,7 +6,7 @@ import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
 import { formatDate, formatRupiah } from '../../lib/format'
 import { addDaysISO } from '../../domain/period'
-import { dayCashCheck, moneyStillRecorded, recordedForOtherDays } from '../../domain/cashCheck'
+import { dayCashCheck, expensesForOtherDays, moneyStillRecorded, recordedForOtherDays } from '../../domain/cashCheck'
 import type { Payment } from '../../types/db'
 import { useLeaseActions } from '../leases/useLeaseActions'
 import { wibTodayISO } from '../settings/audit/auditFilter'
@@ -174,7 +174,12 @@ function CashCheck() {
               ))
             )}
 
-            <OtherDaysCard payments={recordedForOtherDays(payments.data ?? [], day, financePropertyIds)} members={members.data} names={names} />
+            <OtherDaysCard
+              payments={recordedForOtherDays(payments.data ?? [], day, financePropertyIds)}
+              expenses={expensesForOtherDays(expenses.data ?? [], day, financePropertyIds)}
+              members={members.data}
+              names={names}
+            />
 
             <StaffCorrectionsCard day={day} members={members.data} resolve={names.resolve} leaseName={names.leaseName} cancelledMoney={names.cancelledMoney} />
           </>

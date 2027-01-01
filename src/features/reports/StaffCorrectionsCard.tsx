@@ -41,7 +41,7 @@ export function StaffCorrectionsCard({
   return (
     <section aria-label="Koreksi oleh staf">
       <Card>
-        <CardHeader title="Koreksi oleh staf" subtitle="Sewa, tagihan, pembayaran, dan pengeluaran yang diubah, dibatalkan, atau dihapus hari itu" />
+        <CardHeader title="Koreksi oleh staf" subtitle="Sewa, add-on, tagihan, pembayaran, dan pengeluaran yang diubah, dibatalkan, atau dihapus hari itu" />
         <CardBody>
           {log.isError && log.data === undefined ? (
             <p className="text-sm text-red-700">Riwayat koreksi belum dapat dimuat. Periksa koneksi, lalu buka lagi halaman ini.</p>

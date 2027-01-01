@@ -62,6 +62,8 @@ export const HOLD_MISSING_MESSAGE = 'Data ini sudah tidak ada di server.'
 export const HOLD_CHANGED_MESSAGE = 'Data ini sudah diubah dari perangkat lain.'
 export const HOLD_HIDDEN_MESSAGE = 'Data ini sudah ada di server tetapi tidak bisa dibaca. Periksa izin akun ini.'
 export const HOLD_PHOTO_LOST_MESSAGE = 'Foto bukti tidak ada lagi di perangkat ini. Buang catatan ini lalu catat ulang.'
+export const HOLD_LEASE_CANCELLED_MESSAGE = 'Sewa ini sudah dibatalkan, jadi uang jaminan ini belum dicatat. Periksa dengan pemilik apakah uangnya sudah dikembalikan.'
+export const HOLD_LEASE_CANCELLED_RENT_MESSAGE = 'Sewa ini sudah dibatalkan, jadi uang ini belum dicatat. Periksa dengan pemilik apakah uangnya sudah dikembalikan.'
 export const HOLD_INVOICE_GONE_MESSAGE = 'Tagihan ini sudah tidak ada atau dibatalkan di server.'
 export const holdOverpaidMessage = (left: number) => `Tagihan ini sudah dibayar dari perangkat lain. Sisa di server: ${formatRupiah(left)}.`
 export const HOLD_ROOM_MESSAGE = 'Kamar ini sudah dipesan dari perangkat lain untuk tanggal tersebut.'
@@ -444,6 +446,7 @@ export class OutboxSync {
    *  - a rent payment: the server's invoice (total_amount already has the discount in it) and its rent payments, this
    *    entry's own row left out (a repeat of a send whose answer was lost), decide. An invoice that is not on the server
    *    yet but is inserted earlier by the same action (`earlier`, the preflight) counts with the payments queued before.
+   *  - any payment (rent, deposit, other): not for a stay that was cancelled meanwhile.
    *  - a payment from the deposit (method 'deposit'): the deposit the server holds for the lease, from the server's
    *    payments and expenses (same function as the screen: depositBalance), this entry's own row left out, plus the
    *    payments and refunds the same action queues before it (`earlier`).
@@ -457,11 +460,14 @@ export class OutboxSync {
     const merge = <T extends { id: string }>(onServer: T[], queued: T[]): T[] => [...new Map([...onServer, ...queued].map((r) => [r.id, r])).values()].filter((r) => r.id !== entry.rowId)
 
     const invoiceId = row.invoice_id
+    /** the stay of the bill the payment names */
+    let billLeaseId: string | null = null
     if (typeof invoiceId === 'string' && row.kind === 'rent') {
       const remoteInvoice = (await this.remote.get('invoices', invoiceId)) as Invoice | null
       const queuedInvoice = queuedInserts('invoices').find((e) => e.rowId === invoiceId)
       const invoice = remoteInvoice ?? (queuedInvoice ? (queuedRow(queuedInvoice) as unknown as Invoice) : null)
       if (!invoice || invoice.status === 'void') return { reason: HOLD_INVOICE_GONE_MESSAGE, code: 'gone' }
+      billLeaseId = invoice.lease_id
       const onServer = remoteInvoice ? ((await this.remote.list('payments', { where: { invoice_id: invoiceId } as never })) as Payment[]) : []
       const queued = queuedInserts('payments').map((e) => queuedRow(e) as unknown as Payment).filter((p) => p.invoice_id === invoiceId)
       const left = outstandingFor(invoice, merge(onServer, queued))
@@ -469,6 +475,13 @@ export class OutboxSync {
     }
 
     const leaseId = row.lease_id
+    // SPEC 7.38.5: a cancelled stay takes no money. A part-paid bill of it stays in force, so the bill's check above does
+    // not see it; the stay is the payment's own, else its bill's.
+    const stayId = typeof leaseId === 'string' ? leaseId : billLeaseId
+    if (stayId !== null) {
+      const stay = (await this.remote.get('leases', stayId)) as Lease | null
+      if (stay?.status === 'cancelled') return { reason: row.kind === 'deposit' ? HOLD_LEASE_CANCELLED_MESSAGE : HOLD_LEASE_CANCELLED_RENT_MESSAGE, code: 'gone' }
+    }
     if (row.method === 'deposit' && row.kind !== 'deposit' && typeof leaseId === 'string') {
       const queuedLease = queuedInserts('leases').find((e) => e.rowId === leaseId)
       const lease = ((await this.remote.get('leases', leaseId)) as Lease | null) ?? (queuedLease ? (queuedRow(queuedLease) as unknown as Lease) : null)

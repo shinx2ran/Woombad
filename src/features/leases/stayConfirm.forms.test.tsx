@@ -15,12 +15,13 @@ import { NewLeasePage } from './NewLeasePage'
 const ORG = 'org-1'
 const TICK = 'Saya sudah periksa, tetap simpan'
 let repo: OrgRepo
+let role: 'owner' | 'staff' = 'owner'
 
 vi.mock('../../hooks/useOrg', () => ({
   useOrg: () => ({
     repo,
     org: { id: ORG, name: 'Kos' },
-    role: 'owner',
+    role,
     inputOnly: false,
     canCorrect: true,
     isLocalMode: true,
@@ -47,6 +48,7 @@ const room: Room = {
 }
 
 beforeEach(async () => {
+  role = 'owner'
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date(2026, 11, 31, 10, 0, 0))
   repo = bindOrg(new LocalRepo(emptyLocalDb()), ORG)
@@ -111,6 +113,33 @@ describe('Check-in cepat', () => {
     await waitFor(async () => expect(await repo.list('leases')).toHaveLength(1))
   })
 
+  it('a deposit with a zero too many or too few is asked about', async () => {
+    await open()
+    type(/^Uang jaminan/, '200000')
+    expect(block()).toBeNull()
+    type(/^Uang jaminan/, '2000000')
+    expect(block()?.textContent).toContain('Deposit Rp 2.000.000 besar sekali')
+    save()
+    await settle()
+    expect(await repo.list('leases')).toEqual([])
+    type(/^Uang jaminan/, '20000')
+    expect(block()?.textContent).toContain('Deposit Rp 20.000 sangat kecil')
+  })
+
+  it('a tap on another rent type and back keeps the total and the nights typed', async () => {
+    await open()
+    const total = () => screen.getByLabelText(/^Total bayar/) as HTMLInputElement
+    type(/^Jumlah malam/, '4')
+    type(/^Total bayar/, '720000')
+    fireEvent.click(screen.getByRole('radio', { name: 'Bulanan' }))
+    expect(total().value).toBe('2.000.000')
+    expect(screen.getByText(/Diisi ulang dari tarif kamar karena jenis sewa diganti/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('radio', { name: 'Harian' }))
+    expect(total().value).toBe('720.000')
+    expect((screen.getByLabelText(/^Jumlah malam/) as HTMLInputElement).value).toBe('4')
+    expect(screen.queryByText(/Diisi ulang dari tarif kamar/)).toBeNull()
+  })
+
   it('the price question and the other warnings share one block and one tick', async () => {
     await open()
     type(/^Total bayar/, '20000')
@@ -148,6 +177,30 @@ describe('Sewa baru', () => {
     fireEvent.click(tick())
     save()
     await waitFor(async () => expect(await repo.list('leases')).toHaveLength(1))
+  })
+
+  it('money dated ahead: staff are told before anything is saved (the database would refuse it after the stay); the owner may', async () => {
+    role = 'staff'
+    await open()
+    fireEvent.click(screen.getByRole('radio', { name: /^Lunas/ }))
+    type(/^Tanggal bayar/, '2027-01-05')
+    save()
+    await settle()
+    expect(screen.getByTestId('wizard-errors').textContent).toContain('Tanggal bayar tidak boleh setelah hari ini.')
+    expect(await repo.list('leases')).toEqual([])
+    cleanup()
+    role = 'owner'
+    await open()
+    fireEvent.click(screen.getByRole('radio', { name: /^Lunas/ }))
+    type(/^Tanggal bayar/, '2027-01-05')
+    save()
+    await waitFor(async () => expect(await repo.list('payments')).toHaveLength(1))
+  })
+
+  it('a deposit with a zero too many is asked about', async () => {
+    await open()
+    type(/^Deposit \(uang jaminan\)/, '20000000')
+    expect(block()?.textContent).toContain('Deposit Rp 20.000.000 besar sekali')
   })
 
   it('a price some way off the rate is asked about, and a new price asks again', async () => {

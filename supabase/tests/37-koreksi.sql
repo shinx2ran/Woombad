@@ -317,8 +317,9 @@ begin
   perform zz.chk('checkout', 'a cancelled lease', 'sudah check-out', zz.kr_out('owner', 'lc', '2026-01-18', '2026-01-17'));
   perform zz.chk('checkout', 'one night into the next tenant''s stay', '^err:WB003:Kamar sudah terisi', zz.kr_out('fixer', 'le', '2026-01-20', '2026-02-06'));
   perform zz.chk('checkout', 'past the whole of the next tenant''s stay', '^err:WB003', zz.kr_out('owner', 'le', '2026-01-20', '2026-03-01'));
-  perform zz.chk('checkout', 'into a future booking', '^err:WB003', zz.kr_out('fixer', 'lo', '2026-01-15', current_date + 11));
-  perform zz.eq('checkout', 'up to the day that booking starts (the cancelled lease holds nothing)', 'val:', zz.kr_out('fixer', 'lo', '2026-01-15', current_date + 10));
+  -- a guest who has left did not leave on a day that has not come (38-bibi: the day itself)
+  perform zz.chk('checkout', 'into a future booking', 'tidak boleh setelah hari ini', zz.kr_out('fixer', 'lo', '2026-01-15', current_date + 11));
+  perform zz.eq('checkout', 'up to today (the cancelled lease holds nothing)', 'val:', zz.kr_out('fixer', 'lo', '2026-01-15', (now() at time zone 'Asia/Jakarta')::date));
   perform zz.eq('checkout', 'nothing was written', le, zz.kr_lease('le'));
   perform zz.eq('checkout', 'no money moved', money, zz.kr_money());
 end $$;
@@ -362,8 +363,8 @@ select zz.dbl_open('p1', zz.id('owner'));
 select set_config('zz.pid', zz.dbl_open('p2', zz.id('fixer'))::text, false);
 select zz.dblink_exec('p1', 'begin');
 select zz.dblink_exec('p1', format('insert into public.leases (org_id, property_id, room_id, tenant_id, period_type, price_per_period, start_date, end_date) values (%L, %L, %L, %L, ''daily'', 100000, %L, %L)',
-  zz.id('org'), zz.id('prop'), zz.id('r2'), zz.id('tenant_b'), current_date + 3, current_date + 5));
-select zz.dblink_send_query('p2', format('select count(*)::text from public.revise_checkout(%L, %L, %L)', zz.id('ln'), '2026-02-10', current_date + 4));
+  zz.id('org'), zz.id('prop'), zz.id('r2'), zz.id('tenant_b'), (now() at time zone 'Asia/Jakarta')::date - 2, current_date + 5));
+select zz.dblink_send_query('p2', format('select count(*)::text from public.revise_checkout(%L, %L, %L)', zz.id('ln'), '2026-02-10', (now() at time zone 'Asia/Jakarta')::date));
 select zz.eq('race', 'the correction waits on the room lock', 'Lock', zz.wait_for_lock(current_setting('zz.pid')::int));
 select zz.dblink_exec('p1', 'commit');
 select count(*) from zz.dblink_get_result('p2', false) as t(r text);

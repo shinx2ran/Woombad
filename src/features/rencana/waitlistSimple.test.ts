@@ -160,3 +160,11 @@ describe('Mode Demo, import and change log', () => {
     expect(formatAuditValue('waitlist', 'nik', NIK)).toBe(NIK)
   })
 })
+
+describe('storedPrefill and a NIK typed over with another one', () => {
+  const card = { id_type: 'ktp', full_name: 'Tamu Scan', nik: '6171000000000001', address: 'Jl. Contoh 1' }
+  it('drops the card, keeps it when only a misread digit was corrected', () => {
+    expect(storedPrefill({ name: 'Tamu Scan', nik: '6171000000000999', tenantPrefill: card })).toBeNull()
+    expect(storedPrefill({ name: 'Tamu Scan', nik: '6171000000000007', tenantPrefill: card })).toMatchObject({ nik: '6171000000000007', address: 'Jl. Contoh 1' })
+  })
+})

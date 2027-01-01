@@ -71,7 +71,7 @@ function useNames(entries: readonly OutboxEntry[]) {
 }
 
 function OutboxList() {
-  const { repo } = useOrg()
+  const { repo, inputOnly } = useOrg()
   const toast = useToast()
   const qc = useQueryClient()
   const online = useOnline()
@@ -251,10 +251,24 @@ function OutboxList() {
                                 Kirim ulang
                               </Button>
                             )}
-                            <Button size="sm" variant="outline" icon={<Trash2 className="h-4 w-4" />} onClick={() => void askDiscard(entry)} disabled={busyId === entry.id}>
-                              Buang
-                            </Button>
+                            {/* SPEC 7.38: a "Hanya input" member never throws a record away: it can be money taken at the
+                                door that is nowhere else */}
+                            {!inputOnly && (
+                              <Button size="sm" variant="outline" icon={<Trash2 className="h-4 w-4" />} onClick={() => void askDiscard(entry)} disabled={busyId === entry.id}>
+                                Buang
+                              </Button>
+                            )}
                           </div>
+                          {inputOnly && (
+                            <div className="space-y-2 text-slate-900">
+                              <p className="font-semibold">Jangan dibuang. Tunjukkan HP ini ke pemilik.</p>
+                              {/* the only way past a record the server will always refuse: said here, not only in the SPEC */}
+                              <p data-testid="outbox-owner-steps">
+                                Untuk pemilik: foto dulu catatan ini. Di HP pemilik, buka Pengaturan dan matikan “Hanya input” untuk akun ini sebentar. Lalu di HP ini
+                                tutup dan buka lagi aplikasinya: tombol “Buang” muncul. Sesudah itu nyalakan lagi “Hanya input”, dan catat ulang yang perlu.
+                              </p>
+                            </div>
+                          )}
                         </>
                       )}
                     </CardBody>

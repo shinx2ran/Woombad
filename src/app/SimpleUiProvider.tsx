@@ -6,7 +6,9 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { CheckCircle2 } from 'lucide-react'
 import { SimpleUiContext } from '../components/ui/simpleUi'
+import { useBackStep } from '../components/ui/backSteps'
 import { useSettled } from '../components/ui/useSettled'
+import { shieldTaps } from '../components/ui/tapShield'
 import { INPUT_ONLY_HOME } from './inputOnly'
 
 export function SimpleUiProvider({
@@ -23,6 +25,14 @@ export function SimpleUiProvider({
   const [saved, setSaved] = useState<ReactNode>(null)
   // the button stands where "Simpan" stood: the second tap of a double tap must not skip past what was saved
   const settled = useSettled(saved)
+  const goHome = () => {
+    // the button lies over the bottom tabs: the second tap of a double tap must not open one
+    shieldTaps()
+    setSaved(null)
+    navigate(INPUT_ONLY_HOME, { replace: true })
+  }
+  // the phone's back button is "Kembali ke awal" here, not a way back into the form that was just saved
+  useBackStep(saved !== null, goHome)
   const value = useMemo(() => ({ simple, showSaved: (message: ReactNode) => simple && setSaved(message) }), [simple])
   return (
     <SimpleUiContext.Provider value={value}>
@@ -41,10 +51,7 @@ export function SimpleUiProvider({
           <button
             type="button"
             inert={!settled}
-            onClick={() => {
-              setSaved(null)
-              navigate(INPUT_ONLY_HOME, { replace: true })
-            }}
+            onClick={goHome}
             className="mx-auto min-h-16 w-full max-w-md shrink-0 rounded-lg bg-brand-800 px-4 text-xl font-semibold text-white"
           >
             Kembali ke awal

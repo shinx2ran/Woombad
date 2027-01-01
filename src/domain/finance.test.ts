@@ -281,6 +281,14 @@ describe('summarizeFinance', () => {
     expect(summarizeFinance([], [], [], MARCH)).toEqual(makeSummary())
   })
 
+  it('a part-paid bill of a cancelled stay owes nothing; its money still counts', () => {
+    const invoices = [makeInvoice({ id: 'dp', lease_id: 'gone', total_amount: 900_000, due_date: '2026-03-01', status: 'partial' })]
+    const payments = [makePayment({ invoice_id: 'dp', lease_id: 'gone', amount: 200_000, paid_at: '2026-03-01' })]
+    const sum = (status: Lease['status']) => summarizeFinance(payments, [], invoices, MARCH, undefined, '2026-03-20', [], [makeLease({ id: 'gone', status })])
+    expect(sum('cancelled')).toMatchObject({ outstanding: 0, overdue: 0, rentRevenue: 200_000 })
+    expect(sum('ended')).toMatchObject({ outstanding: 700_000, overdue: 700_000, rentRevenue: 200_000 })
+  })
+
   it('computes a full summary with concrete numbers', () => {
     const invoices = [
       makeInvoice({ id: 'inv-1', total_amount: 1_000_000, due_date: '2026-03-01', status: 'paid' }),

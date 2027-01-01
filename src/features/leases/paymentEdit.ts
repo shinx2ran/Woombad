@@ -1,10 +1,12 @@
 /**
  * Ubah pembayaran (SPEC 7.5): correct the amount, date, method or note of a payment that was recorded by mistake.
- * Owner/admin only (the database allows payment updates for admins only). The invoice it pays, and whether it is
+ * For owner/admin and who may correct (SPEC 7.37). The invoice it pays, and whether it is
  * rent, deposit or other income, stay as they are: a payment on the wrong invoice is deleted and recorded again.
  */
 import { depositBalance, outstandingFor } from '../../domain/billing'
-import { formatRupiah } from '../../lib/format'
+import { daysBetween } from '../../domain/period'
+import { formatDate, formatRupiah } from '../../lib/format'
+import { PAYMENT_DATE_FUTURE_MESSAGE, PAYMENT_DATE_TOO_OLD_MESSAGE, paymentDateTooOld } from '../../lib/repo/types'
 import type { Expense, Invoice, Lease, Payment, PaymentMethod } from '../../types/db'
 
 export interface PaymentEditPatch {
@@ -31,7 +33,16 @@ export interface PaymentEditContext {
   /** the lease, for deposit payments */
   lease: Lease | null
   expenses: Expense[]
+  /**
+   * today, set when the person is not owner/admin: they may not date a payment ahead or
+   * far before it was entered, nor turn it into 'Lainnya', where
+   * the owner's cash count and transfer check would not see it (payments_correction_guard)
+   */
+  staffToday?: string
 }
+
+export { PAYMENT_DATE_FUTURE_MESSAGE }
+export const PAYMENT_METHOD_OTHER_MESSAGE = 'Hanya pemilik/admin yang dapat mengubah metode pembayaran menjadi cara lain.'
 
 export function validatePaymentEdit(payment: Payment, patch: PaymentEditPatch, ctx: PaymentEditContext): string | null {
   if (!Number.isInteger(patch.amount) || patch.amount <= 0) return 'Jumlah pembayaran harus lebih dari 0.'
@@ -40,6 +51,12 @@ export function validatePaymentEdit(payment: Payment, patch: PaymentEditPatch, c
   if (locks.amount && patch.amount !== payment.amount) return 'Pembayaran dari jaminan tidak bisa diubah jumlahnya: hapus lalu catat ulang.'
   if (locks.method && patch.method !== payment.method) return 'Metode pembayaran dari jaminan tidak bisa diubah: hapus lalu catat ulang.'
   if (!locks.method && patch.method === 'deposit') return 'Potong jaminan dicatat lewat Bayar, bukan dengan mengubah pembayaran.'
+
+  if (ctx.staffToday !== undefined) {
+    if (patch.method === 'other' && payment.method !== 'other') return PAYMENT_METHOD_OTHER_MESSAGE
+    if (patch.paid_at !== payment.paid_at && patch.paid_at > ctx.staffToday) return PAYMENT_DATE_FUTURE_MESSAGE
+    if (paymentDateTooOld(payment, patch.paid_at)) return PAYMENT_DATE_TOO_OLD_MESSAGE
+  }
 
   // the edited payment counts with its new amount in every total below
   const others = ctx.payments.filter((p) => p.id !== payment.id)
@@ -55,6 +72,21 @@ export function validatePaymentEdit(payment: Payment, patch: PaymentEditPatch, c
     }
   }
   return null
+}
+
+/** a payment moved by more than this many days is questioned */
+export const PAYMENT_DATE_SHIFT_DAYS = 7
+
+/** What looks like a slip in the new amount or date; questions to tick, never a refusal. */
+export function paymentEditQuestions(payment: Payment, patch: PaymentEditPatch): string[] {
+  const questions: string[] = []
+  if (patch.amount > 0 && (patch.amount < payment.amount / 2 || patch.amount > payment.amount * 2)) {
+    questions.push(`Jumlah berubah dari ${formatRupiah(payment.amount)} menjadi ${formatRupiah(patch.amount)}. Sudah benar?`)
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(patch.paid_at) && Math.abs(daysBetween(payment.paid_at, patch.paid_at)) > PAYMENT_DATE_SHIFT_DAYS) {
+    questions.push(`Tanggal bayar berubah dari ${formatDate(payment.paid_at)} ke ${formatDate(patch.paid_at)}. Sudah benar?`)
+  }
+  return questions
 }
 
 /** True when nothing would change (Simpan stays off); a blank note equals no note. */

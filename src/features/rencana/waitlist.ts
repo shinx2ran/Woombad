@@ -6,6 +6,7 @@ import type { Lease, OrgInsert, PeriodType, Room, Update, WaitlistEntry, Waitlis
 import { PERIOD_UNIT_LABEL } from '../../types/db'
 import { formatCheckout, formatDate, formatRupiah, formatStay, normalizePhone } from '../../lib/format'
 import { isPlausiblePhone } from '../tenants/tenantUtils'
+import { isOtherNumber } from '../quick/quickCheckIn'
 import { findAvailability, type FreeRoom, type PlannedStay, type StayRequest, type TenantNames } from './availability'
 import { plannerSearch } from './rencanaParams'
 
@@ -201,7 +202,8 @@ const prefillBytes = (p: Record<string, string>) => new TextEncoder().encode(JSO
 /**
  * The scan values as they are stored: with the name and NIK the form holds now (she may have corrected a misread one),
  * and nothing at all once the name was changed without the card's NIK still there (another person was typed over it:
- * their address and birth date must not follow). Too big for the column: without the address, else nothing.
+ * their address and birth date must not follow); nothing either once the NIK is another one than the card's by more than
+ * a misread, whatever the name says. Too big for the column: without the address, else nothing.
  */
 export function storedPrefill(form: Pick<WaitlistForm, 'name' | 'nik' | 'tenantPrefill'>): Record<string, string> | null {
   const card = form.tenantPrefill
@@ -210,6 +212,7 @@ export function storedPrefill(form: Pick<WaitlistForm, 'name' | 'nik' | 'tenantP
   const nik = compactNik(form.nik)
   const sameNik = Boolean(card.nik) && card.nik === nik
   if (card.full_name && name && !sameName(card.full_name, name) && !sameNik) return null
+  if (/^\d{16}$/.test(card.nik ?? '') && /^\d{16}$/.test(nik) && isOtherNumber(card.nik, nik)) return null
   const next: Record<string, string> = { ...card }
   if (name) next.full_name = name
   if ((next.id_type ?? 'ktp') === 'ktp') {

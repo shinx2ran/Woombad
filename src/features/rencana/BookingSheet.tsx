@@ -7,7 +7,20 @@ import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '
 import type { Invoice, PaymentMethod, Property, Room, Tenant, WaitlistEntry } from '../../types/db'
 import { PAYMENT_METHOD_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { EMPTY_TENANT_FORM, validateTenantForm } from '../tenants/tenantUtils'
-import { perPeriodText, planStayBooking, QuickCheckInError, resolveTenantChoice, tenantsNamed } from '../quick/quickCheckIn'
+import {
+  perPeriodText,
+  planStayBooking,
+  QuickCheckInError,
+  resolveScanTenant,
+  sameNameCandidates,
+  scanFillsTenant,
+  scannedDocument,
+  stayIdentity,
+  tenantByDocument,
+  tenantsNamed,
+} from '../quick/quickCheckIn'
+import { toScanPrefill } from './waitlistSimple'
+import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { PlateInput } from '../leases/PlateInput'
 import { usePriceConfirm } from '../leases/usePriceConfirm'
 import { PriceConfirm } from '../leases/PriceConfirm'
@@ -19,6 +32,7 @@ import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, withProof, type Proof } from '../proof/proofUpload'
 
 const NEW_TENANT = 'baru'
+const sameTypedName = (a: string, b: string) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase()
 const DP_METHODS: PaymentMethod[] = ['cash', 'transfer', 'qris']
 
 export interface BookingSheetProps {
@@ -67,9 +81,20 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
   const [refusal, setRefusal] = useState<string | null>(null)
 
   const total = typedTotal ?? (rate ?? 0) * stay.quantity
-  const sameName = useMemo(() => tenantsNamed(tenants, name), [tenants, name])
-  const tenantId = resolveTenantChoice(sameName, tenantChoice, NEW_TENANT)
+  // SPEC 7.38.3: what the entry holds of the person's document goes to the stay, matched as in Check-in cepat (7.19, 7.30)
+  const scanned = useMemo(() => toScanPrefill(entry?.tenant_prefill), [entry])
+  const entryCard = useMemo(() => stayIdentity(scanned, (scanned && scanned.id_type !== 'ktp' ? scanned.id_number : entry?.nik) ?? '').prefill, [scanned, entry])
+  // another name typed over the entry's (and not the card's) is another person: the NIK and the card do not follow
+  const renamed = entry !== null && name.trim() !== '' && !sameTypedName(name, entry.name) && !sameTypedName(name, scanned?.full_name ?? '')
+  const card = renamed ? null : entryCard
+  const ownCard = renamed ? null : scanned
+  const byDocument = useMemo(() => tenantByDocument(tenants, card), [tenants, card])
+  const sameName = useMemo(() => sameNameCandidates(tenants, name, card), [tenants, name, card])
+  const typedIdType = card !== null && scannedDocument(card) !== null ? card.id_type : null
+  const tenantId = resolveScanTenant({ sameName, byDocument, choice: tenantChoice, newChoice: NEW_TENANT, scanned: ownCard, typedIdType, named: tenantsNamed(tenants, name) })
   const existing = tenantId ? tenantById.get(tenantId) ?? null : null
+  const offered = byDocument ? [byDocument] : sameName
+  const numberLabel = card?.id_type === 'ktp' ? 'NIK' : 'Nomor paspor'
   const plan = planStayBooking(stay.start, stay.periodType, stay.quantity, total)
 
   const errors: Partial<Record<'name' | 'phone' | 'total' | 'dp', string>> = {}
@@ -107,6 +132,7 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
         paidAmount: dp,
         method,
         tenantId: existing?.id ?? null,
+        tenantPrefill: card,
         name,
         phone,
         notes: notes.trim() || null,
@@ -116,6 +142,16 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
         today,
       })
       const { lease, invoice, waitlistError } = await (dp > 0 && photo ? withProof(repo, `Booking ${room.name}`, photo, book, () => invalidate('payments')) : book())
+      // the matched tenant gets what the record lacks; never failing the saved booking
+      const fill = existing && card ? scanFillsTenant(existing, card) : null
+      if (existing && fill && Object.keys(fill).length > 0) {
+        try {
+          await runAsOfflineAction('Penghuni', () => repo.update('tenants', existing.id, fill))
+          await invalidate('tenants')
+        } catch (err) {
+          toast.error(`Data penyewa lama gagal dilengkapi: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Pesanan tetap tersimpan.`)
+        }
+      }
       const noPhone = !existing && !phone.trim() ? ' HP penyewa belum diisi: lengkapi di halaman penyewa.' : ''
       const paid = dp <= 0 ? ' belum dibayar' : dp >= invoice.total_amount ? ' lunas' : ` DP ${formatRupiah(dp)}`
       toast.success(
@@ -186,13 +222,23 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
         )}
 
         <Input label="Nama penyewa" value={name} onChange={(e) => setName(e.target.value)} required autoComplete="off" error={touched ? errors.name : undefined} />
-        {sameName.length > 0 && (
+        {renamed && entryCard && (
+          <p className="text-sm text-amber-800" data-testid="booking-renamed">
+            Nama diganti dari “{entry?.name}”: NIK dan data KTP dari daftar tunggu tidak dipakai.
+          </p>
+        )}
+        {card && scannedDocument(card) && !byDocument && (
+          <p className="text-sm text-slate-600" data-testid="booking-identity">
+            {numberLabel} dari daftar tunggu: {scannedDocument(card)?.value}
+          </p>
+        )}
+        {offered.length > 0 && (
           <Select
-            label="Nama ini sudah ada"
+            label={byDocument ? `${numberLabel} ini milik penyewa lama` : 'Nama ini sudah ada'}
             value={tenantId ?? NEW_TENANT}
             onChange={(e) => setTenantChoice(e.target.value)}
             options={[
-              ...sameName.map((t) => ({ value: t.id, label: `Penyewa lama · ${t.phone ?? 'tanpa HP'}` })),
+              ...offered.map((t) => ({ value: t.id, label: `Penyewa lama · ${byDocument ? `${t.full_name} · ` : ''}${t.phone ?? 'tanpa HP'}` })),
               { value: NEW_TENANT, label: 'Orang lain (penyewa baru)' },
             ]}
             hint="Pilih penyewa lama supaya datanya tidak dobel."

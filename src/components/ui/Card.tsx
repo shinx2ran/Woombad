@@ -17,7 +17,7 @@ export function CardHeader({
   className?: string
 }) {
   return (
-    <div className={clsx('flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3', className)}>
+    <div data-card-header className={clsx('flex items-start justify-between gap-3 border-b border-slate-100 px-4 py-3', className)}>
       <div className="min-w-0">
         <h3 className="truncate text-sm font-semibold text-slate-900">{title}</h3>
         {subtitle && <p className="text-xs text-slate-500">{subtitle}</p>}

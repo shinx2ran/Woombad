@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { periodEnd } from './period'
 import { implausiblePrice } from './priceCheck'
 import {
+  chargeAmountWarning,
+  entryDateWarning,
+  paymentLowWarning,
   DATE_SHIFT_DAYS,
+  DEPOSIT_HIGH_PERIODS,
+  DEPOSIT_LOW,
   LONG_STAY_MAX,
   RATE_HIGH_MULTIPLE,
   RATE_LOW_SHARE,
@@ -10,6 +15,10 @@ import {
   START_PAST_DAYS,
   TOTAL_SHIFT_HIGH_MULTIPLE,
   TOTAL_SHIFT_LOW_SHARE,
+  depositReceivedWarning,
+  depositWarning,
+  expenseAmountWarning,
+  shiftWarning,
   stayWarnings,
   type StayCheckInput,
   type StayPrevious,
@@ -306,6 +315,75 @@ describe('price_shift', () => {
   })
 })
 
+describe('a one-off discount', () => {
+  it('belongs to the sum: 3 nights x 150.000 less 50.000 is 400.000', () => {
+    const stay = correction({ periodType: 'daily', quantity: 3, pricePerPeriod: 150_000, standardRate: 150_000, total: 400_000, discount: 50_000, previous: { ...saved, total: 400_000 } })
+    expect(codes(stay)).toEqual([])
+    expect(codes({ ...stay, discount: 0 })).toEqual(['total_mismatch'])
+    expect(message({ ...stay, total: 350_000 }, 'total_mismatch')).toBe('3 malam × Rp 150.000 dikurangi diskon Rp 50.000 = Rp 400.000, Anda mengisi Rp 350.000.')
+  })
+})
+
+describe('partial_period', () => {
+  const partial = (patch: Partial<StayCheckInput> = {}) => correction({ endDate: '2027-01-03', quantity: 1, partial: { periods: 1, days: 3, moved: true }, ...patch })
+  it('a stay that became a month and some days at the same total is asked about, without a sum that means nothing', () => {
+    expect(codes(partial())).toEqual(['partial_period'])
+    expect(message(partial(), 'partial_period')).toBe('Lama menginap di tagihan menjadi 1 bulan 3 hari, tetapi totalnya masih Rp 1.800.000. Sudah benar?')
+    expect(message(partial({ partial: { periods: 0, days: 20, moved: true } }), 'partial_period')).toContain('menjadi 20 hari, tetapi')
+  })
+  it('not with a new total, nor when the dates stay', () => {
+    expect(codes(partial({ total: 2_000_000 }))).toEqual([])
+    expect(codes(partial({ partial: { periods: 1, days: 3, moved: false } }))).toEqual([])
+    expect(codes(partial({ total: 20_000_000 }))).toEqual(['price_shift'])
+  })
+})
+
+describe('deposit', () => {
+  it.each(['daily', 'weekly', 'monthly'] as const)('%s: a zero too many is asked about, the edge passes', (type) => {
+    const max = 1_000_000 * DEPOSIT_HIGH_PERIODS[type]
+    expect(depositWarning(max, 1_000_000, type)).toBeNull()
+    expect(depositWarning(max + 1, 1_000_000, type)?.code).toBe('deposit_high')
+  })
+  it('a zero too few; none at all is no question', () => {
+    expect(depositWarning(DEPOSIT_LOW - 1, 150_000, 'daily')?.code).toBe('deposit_low')
+    expect(depositWarning(DEPOSIT_LOW, 150_000, 'daily')).toBeNull()
+    expect([0, null, undefined, Number.NaN].map((d) => depositWarning(d, 150_000, 'daily'))).toEqual([null, null, null, null])
+  })
+  it('the usual Rp 500.000 typed as Rp 50.000 is asked about for a week or a month; for one night it is ordinary', () => {
+    expect(depositWarning(50_000, 1_700_000, 'monthly')?.message).toBe('Deposit Rp 50.000 sangat kecil. Kurang angka nol?')
+    expect(depositWarning(50_000, 900_000, 'weekly')?.code).toBe('deposit_low')
+    expect(depositWarning(50_001, 1_700_000, 'monthly')).toBeNull()
+  })
+  it('received: more than agreed or under half of what is missing is asked about, what was agreed is not', () => {
+    const got = (amount: number, agreed = 500_000, received = 0) => depositReceivedWarning({ amount, agreed, received, pricePerPeriod: 1_700_000, periodType: 'monthly' })
+    expect(got(500_000)).toBeNull()
+    expect(got(250_000)).toBeNull()
+    expect(got(5_000_000)).toBe('Deposit yang disepakati Rp 500.000, tetapi yang diterima menjadi Rp 5.000.000. Kelebihan angka nol?')
+    expect(got(50_000)).toBe('Deposit yang belum diterima Rp 500.000, Anda mengisi Rp 50.000. Kurang angka nol?')
+    // the rest of a deposit received in parts
+    expect(got(200_000, 500_000, 300_000)).toBeNull()
+    expect(got(500_000, 500_000, 500_000)).toBe('Deposit yang disepakati Rp 500.000, tetapi yang diterima menjadi Rp 1.000.000. Kelebihan angka nol?')
+    // nothing agreed: against the rent, as at the check-in
+    expect(got(500_000, 0)).toBeNull()
+    expect(got(5_000_000, 0)).toContain('besar sekali dibanding harga sewa Rp 1.700.000 / bulan')
+    expect(got(0)).toBeNull()
+  })
+  it('an expense above Rp 5.000.000 is asked about', () => {
+    expect(expenseAmountWarning(5_000_000)).toBeNull()
+    expect(expenseAmountWarning(7_500_000)).toBe('Pengeluaran Rp 7.500.000 besar sekali. Kelebihan angka nol?')
+  })
+  it('is part of the questions of a check-in', () => {
+    expect(codes(checkin({ deposit: 200_000 }))).toEqual([])
+    expect(codes(checkin({ deposit: 2_000_000 }))).toEqual(['deposit_high'])
+    expect(message(checkin({ deposit: 2_000_000 }), 'deposit_high')).toBe('Deposit Rp 2.000.000 besar sekali dibanding harga sewa Rp 200.000 / malam. Kelebihan angka nol?')
+  })
+  it('a corrected amount far from the saved one', () => {
+    expect(shiftWarning('received_shift', 'Uang sewa diterima', 450_000, 45_000)?.message).toBe('Uang sewa diterima berubah dari Rp 450.000 menjadi Rp 45.000. Sudah benar?')
+    expect([225_000, 900_000, 0].map((n) => shiftWarning('received_shift', 'x', 450_000, n))).toEqual([null, null, null])
+    expect(shiftWarning('deposit_shift', 'Deposit', 0, 200_000)).toBeNull()
+  })
+})
+
 describe('order', () => {
   it('lists the warnings of a check-in in a fixed order', () => {
     const input = checkin({ startDate: '2026-12-01', endDate: '2026-12-20', pricePerPeriod: 100_000, total: 500_000 })
@@ -315,5 +393,43 @@ describe('order', () => {
   it('lists the warnings of a correction in a fixed order, each once', () => {
     const input = correction({ periodType: 'daily', startDate: '2026-12-20', endDate: '2027-01-10', pricePerPeriod: 100_000, total: 500_000, standardRate: 200_000, leaseStatus: 'ended' })
     expect(codes(input)).toEqual(['price_vs_rate', 'total_mismatch', 'long_stay', 'date_shift', 'checkout_future', 'price_shift'])
+  })
+})
+
+describe('entryDateWarning: a check-out, payment or expense date that looks mistyped (SPEC 7.38)', () => {
+  it('nothing for today, a few days ahead or a couple of months back', () => {
+    for (const date of ['2026-10-22', '2026-10-25', '2026-08-23']) expect(entryDateWarning('check-out', date, '2026-10-22'), date).toBeNull()
+  })
+
+  it('a year typed one off is asked about, named with its year', () => {
+    expect(entryDateWarning('check-out', '2027-10-22', '2026-10-22')).toBe('Tanggal check-out 22 Okt 2027 masih 365 hari lagi. Sudah benar?')
+    expect(entryDateWarning('bayar', '2025-10-22', '2026-10-22')).toBe('Tanggal bayar 22 Okt 2025 sudah 365 hari yang lalu. Sudah benar?')
+    expect(entryDateWarning('pengeluaran', '2026-10-26', '2026-10-22')).toContain('4 hari lagi')
+    expect(entryDateWarning('pengeluaran', '2026-08-22', '2026-10-22')).toContain('61 hari yang lalu')
+  })
+
+  it('a payment one month off is asked about; a week back is not', () => {
+    expect(entryDateWarning('bayar', '2026-09-22', '2026-10-22')).toBe('Tanggal bayar 22 Sep 2026 sudah 30 hari yang lalu. Sudah benar?')
+    expect(entryDateWarning('bayar', '2026-10-15', '2026-10-22')).toBeNull()
+    expect(entryDateWarning('bayar', '2026-10-14', '2026-10-22')).toContain('8 hari yang lalu')
+  })
+
+  it('an empty or half-typed date raises nothing', () => {
+    expect(entryDateWarning('bayar', '', '2026-10-22')).toBeNull()
+  })
+})
+
+describe('a slip of a zero in a charge or a payment (SPEC 7.38)', () => {
+  it('a charge of Rp 50.000 typed with one zero too many is asked about', () => {
+    expect(chargeAmountWarning(50_000)).toBeNull()
+    expect(chargeAmountWarning(499_000)).toBeNull()
+    expect(chargeAmountWarning(500_000)).toBe('Biaya tambahan Rp 500.000 besar sekali. Kelebihan angka nol?')
+  })
+
+  it('a payment of a tenth of the rest of the bill, or less, is asked about', () => {
+    expect(paymentLowWarning(54_000, 540_000)).toBe('Sisa tagihan Rp 540.000, Anda mengisi Rp 54.000. Kurang angka nol?')
+    expect(paymentLowWarning(55_000, 540_000)).toBeNull()
+    expect(paymentLowWarning(540_000, 540_000)).toBeNull()
+    expect(paymentLowWarning(0, 540_000)).toBeNull()
   })
 })

@@ -4,11 +4,15 @@ import { Button } from '../../components/ui'
 import { DocumentScanner } from './DocumentScanner'
 import type { EngineLock } from './engine'
 import { ktpScanValues, type KtpScanValues } from './ktpScanValues'
+import type { ScanPrefill } from './types'
 import { useScanEngine } from './useScanEngine'
 
 export interface KtpScanButtonProps {
-  /** the accepted values of one scan; `image` is the photo that was read, for forms that keep it */
-  onResult: (values: KtpScanValues, image: Blob | null) => void
+  /**
+   * the accepted values of one scan; `image` is the photo that was read, for forms that keep it; `read` is everything the
+   * reader saw (also what was left unticked). false = the form used nothing of it (DocumentScanner `onApply`)
+   */
+  onResult: (values: KtpScanValues, image: Blob | null, read?: ScanPrefill) => void | false
   /** what the form holds now: a differing value starts unticked in the review, so typing is never overwritten silently */
   current?: { fullName?: string; nik?: string }
   /** passed to DocumentScanner: no reader switch, no on-device fallback (a "Hanya input" member always has this) */
@@ -32,9 +36,9 @@ export function KtpScanButton({ onResult, current, engineLock, label = 'Foto KTP
         autoStart
         engineLock={engineLock}
         current={{ id_type: 'ktp', full_name: current?.fullName?.trim() || undefined, nik: current?.nik?.trim() || undefined }}
-        onApply={(prefill, image) => {
+        onApply={(prefill, image, read) => {
           setOpen(false)
-          onResult(ktpScanValues(prefill), image)
+          return onResult(ktpScanValues(prefill), image, read)
         }}
         onCancel={() => setOpen(false)}
       />

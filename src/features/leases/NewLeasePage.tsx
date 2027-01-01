@@ -17,7 +17,8 @@ import { nextReservation } from '../../domain/occupancy'
 import { DocumentScanner } from '../scanner/DocumentScanner'
 import { ktpPhotoName } from '../scanner/ktpPhoto'
 import type { ScanPrefill } from '../scanner/types'
-import { sameDocument, scanFillsTenant, scannedDocument, stayIdentity, tenantByDocument } from '../quick/quickCheckIn'
+import { PAYMENT_DATE_FUTURE_MESSAGE } from '../../lib/repo/types'
+import { isOtherPersonCard, otherCardMessage, sameDocument, scanFillsTenant, scannedDocument, stayIdentity, tenantByDocument } from '../quick/quickCheckIn'
 import {
   EMPTY_TENANT_FORM,
   applyScanPrefill,
@@ -180,7 +181,7 @@ export function NewLeasePage() {
   const typedNumber = form.id_type === 'ktp' ? form.nik : form.id_number
   const identityOf = (values: ScanPrefill | null, idType: TenantFormValues['id_type'], number: string) =>
     stayIdentity(values ? { ...values, id_type: idType } : idType === 'ktp' ? null : { id_type: idType }, number)
-  const card = identityOf(scanned, form.id_type, typedNumber).prefill
+  const { prefill: card, otherCard } = identityOf(scanned, form.id_type, typedNumber)
   const byDocument = tenantMode === 'new' ? tenantByDocument(data.tenants, card) : null
   const matched = byDocument && !sameDocument(refusedFor, scannedDocument(card)) ? byDocument : null
   const tenant = tenantMode === 'existing' ? data.tenantById.get(tenantId) : (matched ?? undefined)
@@ -240,7 +241,7 @@ export function NewLeasePage() {
   const priceWarning = room ? implausiblePrice(price, roomPriceFor(room, periodType), PERIOD_UNIT_LABEL[periodType]) : null
   // the smaller slips (a wrong date, a long stay, a price some way off the rate) share that tick; no typed total here
   const slips = periodPreview
-    ? stayWarnings({ mode: 'checkin', periodType, startDate, endDate: periodPreview.end, quantity: qty, pricePerPeriod: price, total: null, standardRate: roomPriceFor(room, periodType), today })
+    ? stayWarnings({ mode: 'checkin', periodType, startDate, endDate: periodPreview.end, quantity: qty, pricePerPeriod: price, total: null, deposit, standardRate: roomPriceFor(room, periodType), today })
     : []
   const stayConfirm = useStayConfirm([...(priceWarning ? [priceWarning.message] : []), ...slips.map((w) => w.message)])
   const payAmount = payMode === 'lunas' ? total : payMode === 'dp' ? dpAmount : 0
@@ -294,6 +295,8 @@ export function NewLeasePage() {
   else if (depositNow && depositAmount <= 0) errors.deposit = 'Jumlah deposit harus lebih dari 0.'
   /** a payment row is written with this stay */
   const collects = (payMode !== 'none' && payAmount > 0) || (depositNow && deposit > 0 && depositAmount > 0)
+  // refused by the database after the stay is saved (payments_proof_insert): ask before
+  if (collects && !actions.isAdmin && payDate > today) errors.payDate = PAYMENT_DATE_FUTURE_MESSAGE
   if (collects && inputOnly && !photo) errors.proof = PROOF_REQUIRED_MESSAGE
   const hasErrors = Object.keys(errors).length > 0
 
@@ -302,8 +305,16 @@ export function NewLeasePage() {
     setScanAutoStart(true)
     setTenantMode('scan')
   }
-  const applyScan = (prefill: ScanPrefill, image: Blob | null) => {
+  const applyScan = (prefill: ScanPrefill, image: Blob | null, detected?: ScanPrefill) => {
     const next = applyScanPrefill(form, prefill)
+    // SPEC 7.38.3: another person's card than the form holds, judged on what the reader saw: nothing of it is used
+    const typed = { idType: form.id_type, number: form.id_type === 'ktp' ? form.nik : form.id_number, name: form.full_name }
+    const accepted = { number: (prefill.id_type === 'ktp' ? prefill.nik : prefill.id_number) ?? '', name: prefill.full_name ?? '' }
+    if (detected && isOtherPersonCard(detected, typed, accepted)) {
+      toast.error(otherCardMessage(detected), { durationMs: 12_000 })
+      setTenantMode('new')
+      return false
+    }
     setForm(next)
     setScanned(prefill)
     setScanImage(image)
@@ -327,7 +338,7 @@ export function NewLeasePage() {
         toast.error(`Data penyewa lama gagal dilengkapi: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Sewa tetap tersimpan.`)
       }
     }
-    if (scanImage && !isLocalMode && !existing.ktp_image_path) await uploadKtpPhoto(existing.id)
+    if (scanImage && !otherCard && !isLocalMode && !existing.ktp_image_path) await uploadKtpPhoto(existing.id)
   }
   const uploadKtpPhoto = async (id: string) => {
     if (!scanImage) return
@@ -367,7 +378,7 @@ export function NewLeasePage() {
       if (isNewTenant) {
         createdTenant = await repo.insert('tenants', formToTenantPayload({ ...form, property_id: propertyId }))
         finalTenantId = createdTenant.id
-        if (scanImage && !isLocalMode) await uploadKtpPhoto(createdTenant.id)
+        if (scanImage && !otherCard && !isLocalMode) await uploadKtpPhoto(createdTenant.id)
       }
       lease = await repo.insert('leases', {
         property_id: propertyId,

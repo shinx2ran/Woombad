@@ -44,7 +44,7 @@ export function ProofPhotoField({ value, onChange, required, error }: ProofPhoto
   const shownError = problem ?? (value ? null : error)
 
   return (
-    <div className="space-y-1.5" data-testid="proof-photo-field">
+    <div className="space-y-1.5" data-testid="proof-photo-field" data-invalid={shownError ? '' : undefined}>
       <p className="text-sm font-medium text-slate-700">
         Foto bukti bayar{required ? <span className="text-red-600"> *</span> : <span className="font-normal text-slate-500"> (opsional)</span>}
       </p>

@@ -155,7 +155,7 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
   for (let back = months - 1; back >= 0; back--) {
     const start = addPeriods(thisMonth.start, 'monthly', -back)
     const range = monthRange(start)
-    const s = summarizeFinance(input.payments, input.expenses, input.invoices, range, ids, today, input.history)
+    const s = summarizeFinance(input.payments, input.expenses, input.invoices, range, ids, today, input.history, input.leases)
     ringkasan_bulanan.push({
       bulan: start.slice(0, 7),
       ...(back === 0 ? { catatan: `bulan berjalan, sampai ${today}` } : {}),
@@ -192,7 +192,7 @@ export function buildAiSnapshot(input: AiSnapshotInput) {
   if (cut && firstYear) firstYear.catatan = `hanya sebagian tahun: data sebelum ${firstYear.bulan_tercakup.slice(0, 7)} tidak dikirim`
   const lastYear = ringkasan_tahunan.at(-1)
   if (lastYear) lastYear.catatan = `tahun berjalan, sampai ${today}`
-  const monthNow = summarizeFinance(input.payments, input.expenses, input.invoices, thisMonth, ids, today, input.history)
+  const monthNow = summarizeFinance(input.payments, input.expenses, input.invoices, thisMonth, ids, today, input.history, input.leases)
 
   // ---- rooms as they are today ----
   const occupancy = roomOccupancy(rooms, leases, today)

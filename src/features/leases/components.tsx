@@ -24,6 +24,7 @@ import {
   type LeaseListItem,
   type TimelineSegment,
 } from './leaseUtils'
+import { useSimpleUi } from '../../components/ui/simpleUi'
 
 // ---------- negotiated price (SPEC 5.4) ----------
 
@@ -333,6 +334,7 @@ export function LeaseRow({
   plate?: string | null
 }) {
   const navigate = useNavigate()
+  const { simple } = useSimpleUi()
   const { lease, summary, room, tenant, propertyName } = item
   const isActive = lease.status === 'active'
   const remaining = isActive ? remainingDays(lease, summary, today) : null
@@ -353,6 +355,59 @@ export function LeaseRow({
   }
   if (tenant && showTenantProfile) items.push({ label: 'Profil penyewa', icon: <User className="h-4 w-4" />, onClick: () => navigate(`/penyewa/${tenant.id}`) })
 
+  const amountText = owes ? `sisa ${formatRupiah(summary.outstanding)}` : summary.paidThrough ? `lunas s/d ${formatCheckout(summary.paidThrough, 'd MMM')}` : 'belum ditagih'
+
+  // SPEC 7.38: one fact per line and nothing cut short, also with large system text; the amount is never clipped
+  if (simple) {
+    return (
+      <li data-testid="lease-row" data-room={room?.name} data-tenant={tenant?.full_name} data-days={remaining?.days} className="flex flex-wrap items-start justify-end gap-y-3">
+        <Link to={`/sewa/${lease.id}`} className="block min-w-0 basis-full px-3 pt-3 text-slate-900">
+          <span className="block text-xl font-bold break-words">Kamar {roomName}</span>
+          <span data-testid="lease-tenant" className="block text-lg break-words">{tenant?.full_name ?? 'Penyewa tidak ditemukan'}</span>
+          <span data-testid="lease-amount" className={clsx('block text-lg font-semibold break-words', owes && 'text-red-700')}>
+            {amountText}
+          </span>
+          <span className="block text-base break-words">
+            {isActive ? (
+              remaining && (
+                <span className={clsx('font-semibold', REMAINING_TONE_CLASS[remaining.tone])}>
+                  {remaining.value} {remaining.caption}
+                </span>
+              )
+            ) : (
+              <>
+                <LeaseStatusBadge status={lease.status} /> {end.label} {end.date}
+              </>
+            )}
+          </span>
+          <span className="block text-base break-words">
+            {PERIOD_TYPE_LABEL[lease.period_type]}
+            {showKos && ` · ${propertyName}`}
+          </span>
+          {plannedBadge && (
+            <span data-testid="lease-planned-checkout" className={clsx('block text-base font-medium break-words', plannedBadge.overdue ? 'text-red-700' : 'text-amber-800')}>
+              {plannedBadge.text}
+            </span>
+          )}
+          {plate && (
+            <span data-testid="lease-plate" className="block text-base break-words">
+              {plate}
+            </span>
+          )}
+        </Link>
+        <span className="flex shrink-0 items-center px-1 pb-3">
+          <ActionMenu
+            items={items}
+            label={`Aksi sewa ${roomName}`}
+            trigger={
+              <span className="flex h-14 min-w-14 items-center justify-center rounded-lg border-2 border-slate-400 px-3 text-base font-semibold text-slate-900">Lainnya</span>
+            }
+          />
+        </span>
+      </li>
+    )
+  }
+
   return (
     <li data-testid="lease-row" data-room={room?.name} data-tenant={tenant?.full_name} data-days={remaining?.days} className="group flex items-stretch">
       <Link
@@ -365,7 +420,7 @@ export function LeaseRow({
           {/* the amount never shrinks; on a phone only the tail (period type, kos name) is cut short */}
           <span className="flex min-w-0 overflow-hidden text-xs text-slate-500">
             <span data-testid="lease-amount" className={clsx('shrink-0 whitespace-nowrap', owes && 'font-medium text-red-700')}>
-              {owes ? `sisa ${formatRupiah(summary.outstanding)}` : summary.paidThrough ? `lunas s/d ${formatCheckout(summary.paidThrough, 'd MMM')}` : 'belum ditagih'}
+              {amountText}
             </span>
             <span className="min-w-0 truncate">
               {`\u00a0· ${PERIOD_TYPE_LABEL[lease.period_type]}`}
@@ -549,7 +604,7 @@ export function DepositSettlementForm({
 /** Label/value row used in summary lists. */
 export function Row({ label, value, strong }: { label: ReactNode; value: ReactNode; strong?: boolean }) {
   return (
-    <div className="flex items-center justify-between gap-3 text-sm">
+    <div data-kv="" className="flex items-center justify-between gap-3 text-sm">
       <span className="text-slate-600">{label}</span>
       <span className={clsx('tabular-nums text-right', strong ? 'font-semibold text-slate-900' : 'text-slate-800')}>{value}</span>
     </div>

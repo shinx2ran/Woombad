@@ -18,6 +18,9 @@ export const CHARGE_DESCRIPTION_MAX = 200
 /** note written on a payment made together with the charge */
 export const CHARGE_PAYMENT_NOTE = 'Biaya tambahan'
 
+/** SPEC 7.38: a "Hanya input" member's charge that is paid now */
+export const CHARGE_DATE_FUTURE_MESSAGE = 'Biaya yang dibayar sekarang tidak boleh bertanggal setelah hari ini.'
+
 /** How the charge is settled when it is saved: paid now in cash/transfer/QRIS, from the held deposit, or later (null). */
 export type ChargePayWith = Extract<PaymentMethod, 'cash' | 'transfer' | 'qris' | 'deposit'> | null
 export const CHARGE_CASH_METHODS = ['cash', 'transfer', 'qris'] as const satisfies readonly PaymentMethod[]

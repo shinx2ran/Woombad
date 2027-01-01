@@ -74,7 +74,7 @@ export const uploadKey = (entryId: string) => `outbox:file:${entryId}`
  * Why an entry is held, for the screen (machine-readable next to the text): 'changed' = the row was changed from another
  * device (the user may choose to write over it), 'missing' = the row is gone, 'room' = the room was booked elsewhere,
  * 'overpaid' / 'deposit' = the server's payments or deposit no longer cover it, 'gone' = its invoice is gone or void,
- * 'hidden' = it is on the server but cannot be read, 'other' = the server refused it (the text is the server's).
+ * or its stay was cancelled, 'hidden' = it is on the server but cannot be read, 'other' = the server refused it (the text is the server's).
  */
 export type HoldCode = 'changed' | 'missing' | 'room' | 'overpaid' | 'deposit' | 'gone' | 'hidden' | 'other'
 /** pending = waits for its turn; held = the server refused it (or the row changed elsewhere): needs a decision */

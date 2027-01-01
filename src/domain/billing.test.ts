@@ -861,6 +861,8 @@ describe('summarizeLeaseBilling', () => {
     expect(s.state).toBe('inactive')
     expect(s.outstanding).toBe(1_500_000)
     expect(summarizeLeaseBilling(makeLease({ status: 'cancelled' }), [], [], '2026-01-10').state).toBe('inactive')
+    // a cancelled stay never took place: the rest of its part-paid bill is not owed
+    expect(summarizeLeaseBilling({ ...ended, status: 'cancelled' }, [inv], [], '2026-03-10').outstanding).toBe(0)
   })
 
   it('daily lease at its end_date, fully paid: due_soon on the last night, overdue after, inactive once checked out', () => {

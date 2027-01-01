@@ -937,7 +937,8 @@ declare
   paid bigint;
 begin
   if p_invoice is null then return; end if;
-  select id, org_id, total_amount, status into inv from public.invoices where id = p_invoice;
+  -- locked: a total being corrected on another phone is waited for, else this would compare with the old one
+  select id, org_id, total_amount, status into inv from public.invoices where id = p_invoice for no key update;
   if not found then return; end if;
   -- callable through RPC too, so guard it (auth.uid() is null only for the operator)
   if auth.uid() is not null and not public.is_org_member(inv.org_id) then
@@ -1059,6 +1060,27 @@ begin
     end if;
     raise exception 'Hanya pemilik/admin yang dapat mengubah tanggal check-out.';
   end if;
+  -- cancelling takes what the lease still owes out of the figures: that is the owner's/admin's 'Batalkan sewa', or
+  -- cancel_mistaken_checkin (below) with its own limits, whose security definer body runs as the owner of the table. A
+  -- client always writes as the role authenticated, so it cannot reach that exception itself.
+  if auth.uid() is not null and new.status = 'cancelled' and old.status <> 'cancelled'
+     and not public.is_org_admin(old.org_id)
+     and current_user <> (select pg_get_userbyid(c.relowner) from pg_class c where c.oid = tg_relid) then
+    raise exception 'Hanya pemilik/admin yang dapat membatalkan sewa.';
+  end if;
+  -- a cancelled lease stays cancelled: a phone that still shows it running would check it out (and record a refund) or
+  -- bring it back into a room that is booked again (leases_overlap_guard looks at active leases only)
+  if auth.uid() is not null and old.status = 'cancelled'
+     and (new.status is distinct from old.status
+       or new.checkout_date is distinct from old.checkout_date
+       or new.end_date is distinct from old.end_date)
+     and not public.is_org_admin(old.org_id) then
+    raise exception 'Sewa ini sudah dibatalkan. Hanya pemilik/admin yang dapat mengubahnya lagi.';
+  end if;
+  -- the day it was entered limits cancel_mistaken_checkin (below)
+  if auth.uid() is not null and new.created_at is distinct from old.created_at and not public.is_org_admin(old.org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat mengubah tanggal pencatatan sewa.';
+  end if;
   return new;
 end $$;
 
@@ -1070,9 +1092,15 @@ create trigger leases_terms_guard
 -- Bukti bayar (SPEC 7.36): the result of checking a proof photo is never the client's to claim. A new row with a photo
 -- is 'pending' whatever was sent; afterwards the photo cannot be swapped, and only owners/admins may change the result
 -- (they mark it checked with proof_status = 'match'). check-proof writes it with the secret key (auth.uid() is null).
--- A result belongs to the amount it was compared with: a new amount is 'pending' again.
+-- A result belongs to what was compared with the photo: a new amount is 'pending' again, and a 'match' also after another day
+-- or another way of paying, unless an owner/admin (who does the checking) sets it. 'mismatch' and 'unreadable' stay then: they
+-- are what the owner is asked to look at.
 -- created_at is the server's clock for everyone but owners/admins (who import and restore): a payment dated far ahead
 -- would never turn up among the unchecked proofs.
+-- paid_at: money dated ahead is missing from the count of the day it was handed over, so the same people cannot enter it
+-- (a correction to such a day is refused by payments_correction_guard). One day of margin: a phone in WIT, or with a clock
+-- a little ahead, has tomorrow's date already, and a payment it queued offline must not be held for that. A deduction from
+-- the deposit moves no money and is dated as its check-out, which may be planned for a later day.
 create or replace function public.payments_proof_insert()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 begin
@@ -1082,10 +1110,29 @@ begin
     new.proof_checked_at := null;
     if not public.is_org_admin(new.org_id) then
       new.created_at := now();
+      if new.method <> 'deposit' and new.paid_at > (now() at time zone 'Asia/Jakarta')::date + 1 then
+        raise exception 'Tanggal bayar tidak boleh setelah hari ini.';
+      end if;
     end if;
   end if;
   return new;
 end $$;
+
+-- The same for money out: "Cek uang" finds an expense entered today for an earlier day by created_at, so that is the
+-- server's clock too. Only owners/admins may update an expense (policies below), so only the insert needs it.
+create or replace function public.expenses_entry_time()
+returns trigger language plpgsql set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is not null and not public.is_org_admin(new.org_id) then
+    new.created_at := now();
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists expenses_entry_time on public.expenses;
+create trigger expenses_entry_time
+  before insert on public.expenses
+  for each row execute function public.expenses_entry_time();
 
 create or replace function public.payments_proof_guard()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
@@ -1109,7 +1156,11 @@ begin
   end if;
   -- another amount has not been compared with the photo, whoever changed it; unless the same update sets the result
   -- (only owners/admins and the operator get here with a changed one)
-  if new.amount is distinct from old.amount and new.proof_path is not null and new.proof_status is not distinct from old.proof_status then
+  if (new.amount is distinct from old.amount
+       or (auth.uid() is not null and old.proof_status = 'match'
+           and (new.method is distinct from old.method or new.paid_at is distinct from old.paid_at)
+           and not public.is_org_admin(old.org_id)))
+     and new.proof_path is not null and new.proof_status is not distinct from old.proof_status then
     new.proof_status := 'pending';
     new.proof_note := null;
     new.proof_checked_at := null;
@@ -1132,12 +1183,16 @@ create trigger payments_proof_guard
 -- column added later is guarded until it is listed. They compare whole rows, so the firing order does not matter: what
 -- other triggers set (updated_at, the proof columns, the derived invoice status) is left out of the comparison.
 -- Payments: amount, paid_at, method and notes. The proof columns are payments_proof_guard's (above), which also turns a
--- checked proof back to 'pending' when the amount changes. The method never moves to or from 'deposit': cash turned into a
--- deposit deduction (or back) would show in neither the cash count nor the bank statement.
+-- checked proof back to 'pending' when one of them changes. Money may not leave what the owner counts (the cash) and matches
+-- (the transfers): the method never moves to or from 'deposit', the amount of a deposit deduction stays, the method never
+-- becomes 'other', and paid_at never becomes a day that has not come (WIB), nor moves back to more than v_max_days before the
+-- day the payment was entered (a year typed wrong; the app's PAYMENT_DATE_MAX_DAYS_BEFORE_ENTRY). A move forward is never
+-- too old.
 create or replace function public.payments_correction_guard()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
   free constant text[] := array['amount', 'paid_at', 'method', 'notes', 'proof_path', 'proof_status', 'proof_note', 'proof_checked_at'];
+  v_max_days constant int := 180;
 begin
   if auth.uid() is not null and not public.is_org_admin(old.org_id)
      and (to_jsonb(new) - free) is distinct from (to_jsonb(old) - free) then
@@ -1146,6 +1201,20 @@ begin
   if auth.uid() is not null and not public.is_org_admin(old.org_id)
      and (new.method = 'deposit') is distinct from (old.method = 'deposit') then
     raise exception 'Hanya pemilik/admin yang dapat mengubah metode pembayaran dari atau ke potong jaminan.';
+  end if;
+  if auth.uid() is not null and not public.is_org_admin(old.org_id) then
+    if old.method = 'deposit' and new.amount is distinct from old.amount then
+      raise exception 'Hanya pemilik/admin yang dapat mengubah jumlah potong jaminan.';
+    end if;
+    if new.method = 'other' and old.method is distinct from 'other' then
+      raise exception 'Hanya pemilik/admin yang dapat mengubah metode pembayaran menjadi cara lain.';
+    end if;
+    if new.paid_at is distinct from old.paid_at and new.paid_at > (now() at time zone 'Asia/Jakarta')::date then
+      raise exception 'Tanggal bayar tidak boleh setelah hari ini.';
+    end if;
+    if new.paid_at < old.paid_at and new.paid_at < (old.created_at at time zone 'Asia/Jakarta')::date - v_max_days then
+      raise exception 'Tanggal bayar terlalu lama sebelum hari pembayaran ini dicatat. Periksa tahunnya.';
+    end if;
   end if;
   return new;
 end $$;
@@ -1159,7 +1228,8 @@ create trigger payments_correction_guard
 -- the payments (invoices_recalc, and recalc_invoice_status when any member records a payment), so a change between
 -- unpaid/partial/paid passes: whatever the client sent is recomputed. Voiding an invoice, or bringing a void one back, stays with owners/admins; the one exception
 -- is cancel_mistaken_checkin (below), whose security definer body runs as the owner of the table. A client always writes
--- as the role authenticated, so it can never reach that branch itself.
+-- as the role authenticated, so it can never reach that branch itself. Nor may they bring a total down to 0: it reads as
+-- paid, so the debt would be gone without a payment and without voiding.
 create or replace function public.invoices_correction_guard()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
@@ -1175,6 +1245,9 @@ begin
   end if;
   if (to_jsonb(new) - free) is distinct from (to_jsonb(old) - free) then
     raise exception 'Hanya jumlah, tanggal, dan catatan tagihan yang dapat dikoreksi.';
+  end if;
+  if new.total_amount <= 0 and old.total_amount > 0 then
+    raise exception 'Hanya pemilik/admin yang dapat membuat total tagihan menjadi Rp 0.';
   end if;
   return new;
 end $$;
@@ -1292,6 +1365,7 @@ end $$;
 -- day the last billed night is read back from the rent invoices that still stand.
 -- leases_overlap_guard only looks at active leases, so a later day is checked here: same lock, same rule and same
 -- SQLSTATE (WB003). Every added night counts, past ones too: the next tenant's stay is a fact as well.
+-- The guest has left, so the day is never later than today (WIB): a later one would hold the room for nobody.
 create or replace function public.revise_checkout(p_lease_id uuid, p_expected_checkout date, p_new_checkout date)
 returns void language plpgsql security invoker set search_path = public, pg_temp as $$
 declare
@@ -1322,6 +1396,9 @@ begin
   end if;
   if p_new_checkout < l.start_date then
     raise exception 'Tanggal check-out tidak boleh sebelum tanggal mulai sewa.';
+  end if;
+  if p_new_checkout > v_today and p_new_checkout > l.checkout_date then
+    raise exception 'Tanggal check-out tidak boleh setelah hari ini: penyewanya sudah keluar.';
   end if;
   if p_new_checkout > l.checkout_date then
     perform pg_advisory_xact_lock(hashtextextended('leases_overlap_guard:' || l.room_id::text, 0));
@@ -1360,7 +1437,10 @@ end $$;
 -- 'cancelled' and end_date = min(end_date, yesterday), never before start_date (today = the day in WIB); checkout_date stays
 -- as it is, and a line is added to the notes. Invoices without any payment are voided. An invoice with a payment, and every
 -- payment (the deposit too), stays exactly as it is: money is never erased, the owner settles it. Returns
--- { payments_kept, amount_kept, invoices_voided } for the screen.
+-- { payments_kept, amount_kept, invoices_voided } for the screen; amount_kept is the money received and not given back
+-- (a deposit deduction is the same money a second time, refunds are out of the drawer already).
+-- "By mistake" means just entered: for anyone but an owner/admin the check-in day and the day it was entered may be at most
+-- v_max_days ago (the app's CANCEL_CHECKIN_MAX_DAYS). Cancelling an old tenancy would void what it still owes.
 -- Security definer, unlike redate_lease and revise_checkout: a corrector may not void invoices, and this function is the
 -- only way through that rule (invoices_correction_guard). Row-level security therefore does not apply here, so the caller is
 -- checked against the lease's own organisation before anything is read or locked; someone who is no member is told the
@@ -1374,6 +1454,8 @@ declare
   v_payments int;
   v_amount bigint;
   v_voided int;
+  v_refunded bigint;
+  v_max_days constant int := 7;
   v_note text;
   v_months constant text[] := array['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'];
   v_today constant date := (now() at time zone 'Asia/Jakarta')::date;
@@ -1398,6 +1480,10 @@ begin
   if l.start_date <> p_expected_start then
     raise exception using errcode = 'WB002', message = 'Tanggal masuk sewa ini baru saja diubah dari perangkat lain. Periksa data terbaru di layar, lalu coba lagi.';
   end if;
+  if auth.uid() is not null and not public.is_org_admin(v_org)
+     and least(l.start_date, (l.created_at at time zone 'Asia/Jakarta')::date) < v_today - v_max_days then
+    raise exception 'Check-in ini sudah lebih dari % hari yang lalu. Minta pemilik/admin yang membatalkannya.', v_max_days;
+  end if;
   -- a payment being saved on another phone holds its invoice: wait for it, so the statements below see it
   perform 1 from public.invoices where lease_id = l.id for update;
 
@@ -1405,8 +1491,10 @@ begin
    where i.lease_id = l.id and i.status <> 'void'
      and not exists (select 1 from public.payments p where p.invoice_id = i.id);
   get diagnostics v_voided = row_count;
-  select count(*), coalesce(sum(p.amount), 0) into v_payments, v_amount from public.payments p
+  select count(*), coalesce(sum(p.amount) filter (where p.method <> 'deposit'), 0) into v_payments, v_amount from public.payments p
    where p.lease_id = l.id or p.invoice_id in (select i.id from public.invoices i where i.lease_id = l.id);
+  select coalesce(sum(e.amount), 0) into v_refunded from public.expenses e
+   where e.lease_id = l.id and e.category in ('deposit_refund', 'rent_refund');
 
   -- e.g. 'Check-in dibatalkan karena salah input (1 Jan 2027)'
   v_note := 'Check-in dibatalkan karena salah input (' || extract(day from v_today) || ' ' || v_months[extract(month from v_today)::int]
@@ -1419,7 +1507,7 @@ begin
            else btrim(notes, E' \t\r\n') || E'\n' || v_note
          end
    where id = l.id;
-  return jsonb_build_object('payments_kept', v_payments, 'amount_kept', v_amount, 'invoices_voided', v_voided);
+  return jsonb_build_object('payments_kept', v_payments, 'amount_kept', greatest(0, v_amount - v_refunded), 'invoices_voided', v_voided);
 end $$;
 
 -- ---------- double booking (SPEC 2b.8, 7.7) ----------
@@ -1432,8 +1520,12 @@ end $$;
 --  * INSERT of an active lease: [greatest(start_date, today), end_date]; ended/cancelled rows (history, imports) pass;
 --  * UPDATE keeping room, start_date and status active while end_date grows (Perpanjang / Tagih):
 --    [greatest(old end_date + 1, today), new end_date];
---  * not checked: room moves (the app checks them, SPEC 2b.9), start-date corrections (redate_lease checks itself),
---    shorter ends, checkouts and cancels; a corrected check-out day of an ended lease (revise_checkout checks itself).
+--  * UPDATE by who is no owner/admin that makes a lease active again: as an INSERT;
+--  * UPDATE by who is no owner/admin that moves the start of an active lease: the whole new span, without the leases that
+--    already overlapped the old one (room history). That is exactly the rule of redate_lease, which passes through here;
+--  * not checked: room moves (the app checks them, SPEC 2b.9), what an owner/admin does to the start or the status of a
+--    lease (imports, repairs; redate_lease checks itself), shorter ends, checkouts and cancels; a corrected check-out day
+--    of an ended lease (revise_checkout checks itself).
 -- "Today" is the kos's day in WIB (the server runs in UTC): the app and Mode Demo use the phone's date, and WIB is the
 -- westernmost Indonesian zone, so the guard never starts later than the app's own check. A caller who may not write the
 -- row (not a member of its organisation, or a room of another organisation) is left to row-level security and the
@@ -1443,11 +1535,25 @@ create or replace function public.leases_overlap_guard()
 returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   v_from date;
+  -- the span a moved start date leaves: who already overlapped it stays as he is; null otherwise
+  v_old_start date;
+  v_old_end date;
   v_today constant date := (now() at time zone 'Asia/Jakarta')::date;
 begin
   if tg_op = 'INSERT' then
     if new.status <> 'active' then return new; end if;
     v_from := greatest(new.start_date, v_today);
+  elsif new.status = 'active' and (old.status <> 'active' or new.start_date is distinct from old.start_date)
+        and auth.uid() is not null and not public.is_org_admin(new.org_id) then
+    if old.status <> 'active' then
+      v_from := greatest(new.start_date, v_today);
+    else
+      v_from := new.start_date;
+      if new.room_id = old.room_id then
+        v_old_start := old.start_date;
+        v_old_end := old.end_date;
+      end if;
+    end if;
   else
     if new.room_id is distinct from old.room_id or new.start_date is distinct from old.start_date
        or old.status <> 'active' or new.status <> 'active' or new.end_date <= old.end_date then
@@ -1467,7 +1573,8 @@ begin
         from public.leases o
        where o.room_id = new.room_id and o.id <> new.id and o.status <> 'cancelled'
     ) h
-     where h.last_night >= h.first_night and h.first_night <= new.end_date and h.last_night >= v_from) then
+     where h.last_night >= h.first_night and h.first_night <= new.end_date and h.last_night >= v_from
+       and (v_old_start is null or h.first_night > v_old_end or h.last_night < v_old_start)) then
     raise exception using errcode = 'WB003', message = 'Kamar sudah terisi atau dipesan pada tanggal itu.';
   end if;
   return new;

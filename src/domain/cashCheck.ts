@@ -28,6 +28,11 @@ export function recordedLate(payment: Pick<Payment, 'paid_at' | 'created_at'>): 
   return wibDay(payment.created_at) > payment.paid_at.slice(0, 10)
 }
 
+/** The same for money out. */
+export function expenseRecordedLate(expense: Pick<Expense, 'expense_date' | 'created_at'>): boolean {
+  return wibDay(expense.created_at) > expense.expense_date.slice(0, 10)
+}
+
 export interface CashLine {
   payment: Payment
   late: boolean
@@ -165,6 +170,13 @@ export function recordedForOtherDays(payments: readonly Payment[], day: string, 
     .sort(byRecorded)
 }
 
+/** Money out typed in on `day` (WIB) but dated another day: an old day's "harus disetor" became smaller today. */
+export function expensesForOtherDays(expenses: readonly Expense[], day: string, propertyIds?: string[]): Expense[] {
+  return expenses
+    .filter((e) => wibDay(e.created_at) === day && e.expense_date.slice(0, 10) !== day && matchesProperty(e.property_id, propertyIds))
+    .sort(byRecorded)
+}
+
 /**
  * The money a stay still has on record: what was received for it (not a settlement out of the deposit, which moves no
  * money) less what was recorded as refunded. Shown next to a cancelled stay, so the owner looks at it.
@@ -177,7 +189,7 @@ export function moneyStillRecorded(leaseId: string, payments: readonly Payment[]
 
 // ---------- corrections by staff ----------
 
-export const CORRECTION_TABLES = ['leases', 'invoices', 'payments', 'expenses'] as const
+export const CORRECTION_TABLES = ['leases', 'invoices', 'payments', 'expenses', 'lease_addons'] as const
 
 /**
  * The columns whose change counts as a correction: money, dates, and what moves money elsewhere (method, kind, room,
@@ -188,6 +200,8 @@ const CORRECTION_COLUMNS: Record<string, readonly string[]> = {
   invoices: ['total_amount', 'base_amount', 'addons_amount', 'extra_amount', 'discount_amount', 'period_start', 'period_end', 'due_date'],
   payments: ['amount', 'paid_at', 'method', 'kind', 'lease_id'],
   expenses: ['amount', 'expense_date', 'category', 'property_id', 'lease_id', 'description'],
+  // the price of an add-on goes into every later bill of its stay
+  lease_addons: ['amount', 'billing', 'name'],
 }
 
 type Data = Record<string, unknown>
@@ -195,7 +209,8 @@ type Data = Record<string, unknown>
 const differs = (a: unknown, b: unknown) => String(a ?? '') !== String(b ?? '')
 
 function inProperties(entry: AuditLogEntry, propertyIds: string[] | undefined): boolean {
-  if (propertyIds === undefined) return true
+  // an add-on names only its stay, not the kos: shown under every filter rather than under none
+  if (propertyIds === undefined || entry.table_name === 'lease_addons') return true
   return [entry.old_data, entry.new_data].some((d) => typeof d?.property_id === 'string' && matchesProperty(d.property_id, propertyIds))
 }
 
@@ -213,7 +228,7 @@ function correctionOnly(entry: AuditLogEntry): AuditLogEntry | null {
 }
 
 /**
- * Updates and deletes of leases (a cancellation is one), invoices, payments and expenses made on `day` (WIB) by someone who is not an owner or admin
+ * Updates and deletes of leases (a cancellation is one) and their add-ons, invoices, payments and expenses made on `day` (WIB) by someone who is not an owner or admin
  * (a member since removed counts; a change without a signed-in user does not), newest first.
  */
 export function staffCorrections(entries: readonly AuditLogEntry[], members: readonly Member[], day: string, propertyIds?: string[]): AuditLogEntry[] {

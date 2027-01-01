@@ -2,7 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { ToastProvider } from '../../components/ui'
-import type { Invoice, Lease, Payment, Room } from '../../types/db'
+import { SimpleUiContext } from '../../components/ui/simpleUi'
+import type { Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
 import { CorrectionModal } from './CorrectionModal'
 import { CorrectionPartialError, type LeaseActions } from './useLeaseActions'
 
@@ -133,9 +134,41 @@ describe('CorrectionModal (SPEC 7.37)', () => {
   it('an ended lease: the check-in is read-only, the check-out day is the recorded one', () => {
     open({ lease: { status: 'ended', checkout_date: '2026-10-19' } })
     expect(field('Tanggal masuk').disabled).toBe(true)
-    expect(screen.getByText('Sewa sudah selesai: tanggal masuk hanya bisa diubah oleh pemilik.')).toBeTruthy()
+    expect(screen.getByText('Sewa sudah selesai: tanggal masuk tidak bisa diubah lagi. Kalau salah, beri tahu pemilik.')).toBeTruthy()
     expect(field('Tanggal keluar').disabled).toBe(false)
     expect(field('Tanggal keluar').value).toBe('2026-10-19')
+  })
+
+  it('an ended lease: no day ahead can be picked', () => {
+    open({ lease: { status: 'ended', checkout_date: '2026-10-18' } })
+    expect(field('Tanggal keluar').max).toBe('2026-10-18')
+    cleanup()
+    open()
+    expect(field('Tanggal keluar').max).toBe('')
+  })
+
+  it('a deposit typed wrong: both the agreed and the received amount are corrected here', async () => {
+    const got = { ...pay('D1', 1_000_000), invoice_id: null, kind: 'deposit' } as Payment
+    open({ lease: { deposit_amount: 1_000_000 }, payments: [pay('P1', 450_000), got] })
+    type('Deposit disepakati', '100000')
+    expect(screen.getByTestId('koreksi-money').textContent).toBe('Tidak ada selisih uang sewa')
+    expect(screen.getByTestId('koreksi-deposit').textContent).toMatch(/disepakati Rp\s?100\.000, yang tercatat diterima Rp\s?1\.000\.000/)
+    type('Deposit diterima', '100000')
+    expect(screen.queryByTestId('koreksi-deposit')).toBeNull()
+    expect(screen.getByTestId('koreksi-changes').textContent).toContain('Deposit diterima')
+    if (tick()) fireEvent.click(tick()!)
+    fireEvent.click(save())
+    await waitFor(() => expect(correctLease).toHaveBeenCalled())
+    expect(correctLease).toHaveBeenCalledWith(expect.objectContaining({ form: expect.objectContaining({ deposit: 100_000, depositReceived: 100_000 }) }))
+  })
+
+  it('"Batalkan check-in ini" is only for a fresh check-in', () => {
+    open()
+    expect(screen.getByRole('button', { name: 'Batalkan check-in ini' })).toBeTruthy()
+    cleanup()
+    open({ lease: { start_date: '2026-10-09', created_at: '2026-10-09T00:00:00Z' } })
+    expect(screen.queryByRole('button', { name: 'Batalkan check-in ini' })).toBeNull()
+    expect(screen.getByTestId('batal-checkin-lama').textContent).toContain('lebih dari 7 hari yang lalu')
   })
 
   it('an active lease: both dates can be changed', () => {
@@ -177,5 +210,63 @@ describe('CorrectionModal (SPEC 7.37)', () => {
     expect(dialog.getAllByRole('button', { name: 'Tutup' })).toHaveLength(2)
     expect(dialog.queryByRole('button', { name: 'Batal' })).toBeNull()
     expect(onClose).not.toHaveBeenCalled()
+  })
+})
+
+describe('"Ubah check-in" of a "Hanya input" member (SPEC 7.38)', () => {
+  const openSimple = (payments: Payment[] = [pay('P1', 450_000)]) =>
+    render(
+      <SimpleUiContext.Provider value={{ simple: true, showSaved: () => {} }}>
+        <ToastProvider>
+          <CorrectionModal
+            onClose={onClose}
+            lease={lease}
+            invoices={[invoice]}
+            payments={payments}
+            leases={[]}
+            tenants={[{ id: 'T1', full_name: 'Tamu Contoh' } as Tenant]}
+            room={room}
+            actions={{ correctLease } as unknown as LeaseActions}
+          />
+        </ToastProvider>
+      </SimpleUiContext.Provider>,
+    )
+
+  it('"Batalkan check-in ini" with money recorded: entering it again counts the money twice, and is said before', () => {
+    openSimple()
+    fireEvent.click(screen.getByRole('button', { name: 'Batalkan check-in ini' }))
+    expect(screen.getByTestId('batal-checkin').textContent).toContain('Kalau check-in ini dimasukkan lagi, beri tahu pemilik: uangnya akan tercatat dua kali.')
+    cleanup()
+    openSimple([])
+    fireEvent.click(screen.getByRole('button', { name: 'Batalkan check-in ini' }))
+    expect(screen.getByTestId('batal-checkin').textContent).not.toContain('dua kali')
+  })
+
+  it('a deposit typed with a minus sign is the amount itself', () => {
+    openSimple()
+    type('Deposit disepakati', '-200000')
+    expect(field('Deposit disepakati').value).toBe('200.000')
+  })
+
+  it('with no money recorded it names the button she has: "Terima pembayaran"', () => {
+    openSimple([])
+    expect(screen.getByTestId('koreksi-payments').textContent).toContain('Catat lewat tombol “Terima pembayaran”.')
+    cleanup()
+    open({ payments: [] })
+    expect(screen.getByTestId('koreksi-payments').textContent).toContain('Catat lewat tombol “Catat pembayaran”.')
+  })
+
+  it('the sheet names the room and the person', () => {
+    openSimple()
+    expect(screen.getByRole('heading', { name: 'Ubah check-in · Kamar A1 · Tamu Contoh' })).toBeTruthy()
+  })
+
+  it('each date has its shortcuts right under it, before the words; no "Besok" for the check-in', () => {
+    openSimple()
+    const groups = ['Tanggal masuk', 'Tanggal keluar'].map((label) => field(label).closest('.space-y-1') as HTMLElement)
+    expect(within(groups[0]).getAllByRole('button').map((b) => b.textContent)).toEqual(['Hari ini'])
+    expect(within(groups[1]).getAllByRole('button').map((b) => b.textContent)).toEqual(['Hari ini', 'Besok'])
+    const hint = within(groups[0]).getByText(/tanggal keluar ikut bergeser/)
+    expect(within(groups[0]).getByRole('button').compareDocumentPosition(hint) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 })

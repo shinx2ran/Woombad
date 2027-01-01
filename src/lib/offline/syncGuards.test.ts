@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Invoice } from '../../types/db'
 import { formatRupiah } from '../format'
 import { advance, expense, makeDevice, payment, setOnline, sent } from './outbox.testkit'
-import { HOLD_CHANGED_MESSAGE, HOLD_INVOICE_GONE_MESSAGE, holdOverpaidMessage } from './sync'
+import { HOLD_CHANGED_MESSAGE, HOLD_INVOICE_GONE_MESSAGE, HOLD_LEASE_CANCELLED_MESSAGE, HOLD_LEASE_CANCELLED_RENT_MESSAGE, holdOverpaidMessage } from './sync'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -183,6 +183,40 @@ describe('a rent payment is not delivered on top of payments from another device
     setOnline(true)
     expect(await sync.run()).toMatchObject({ outcome: 'done', sent: 1 })
     expect(ctl.log.filter((l) => l.startsWith('get:invoices')).length).toBe(0)
+  })
+
+  it('a deposit for a stay cancelled on another phone is held, not recorded as received', async () => {
+    const { repo, server, sync, outbox, ctl } = await makeDevice()
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 300_000, { kind: 'deposit', invoice_id: null }))
+    await server.update('leases', 'L1', { status: 'cancelled' })
+    setOnline(true)
+    await sync.run()
+    expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdCode: 'gone', holdReason: HOLD_LEASE_CANCELLED_MESSAGE })
+    expect(sent(ctl, 'insert:payments')).toEqual([])
+  })
+
+  it('rent for the part-paid bill of a stay cancelled on another phone is held too (that bill is not void)', async () => {
+    const { repo, server, sync, outbox, ctl } = await makeDevice()
+    await server.insert('payments', payment('I1', 100_000))
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 500_000))
+    await server.update('leases', 'L1', { status: 'cancelled' })
+    setOnline(true)
+    await sync.run()
+    expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdCode: 'gone', holdReason: HOLD_LEASE_CANCELLED_RENT_MESSAGE })
+    expect(sent(ctl, 'insert:payments')).toEqual([])
+  })
+
+  it('also when the payment names no stay of its own: the stay is found through its bill', async () => {
+    const { repo, server, sync, outbox, ctl } = await makeDevice()
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 500_000, { lease_id: null }))
+    await server.update('leases', 'L1', { status: 'cancelled' })
+    setOnline(true)
+    await sync.run()
+    expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdReason: HOLD_LEASE_CANCELLED_RENT_MESSAGE })
+    expect(sent(ctl, 'insert:payments')).toEqual([])
   })
 
   it('a failed fetch during the check stops the run quietly: nothing held, nothing sent, tried again later', async () => {

@@ -324,6 +324,8 @@ describe('actions that are not on the routine list queue nothing', () => {
       const dev = await setup()
       const { lease, invoice } = await dev.read()
       const future = (await dev.server.get('invoices', 'I2')) as Invoice
+      // a check-out only gives back a deposit that is held
+      await dev.server.insert('payments', { org_id: ORG, property_id: 'P1', invoice_id: null, lease_id: 'L1', amount: 100_000, paid_at: '2026-12-01', method: 'cash', kind: 'deposit', notes: null } as never)
       // the future invoice is voided first (reaches the server), then the refund is the next queueable write
       drop(dev.ctl, 'insert:expenses')
       await expect(

@@ -183,6 +183,13 @@ describe('staffCorrections', () => {
     expect(result.find((e) => e.id === 'method')!.new_data).toEqual({ method: 'transfer', notes: 'a' })
   })
 
+  it('the price of an add-on, changed or removed, under every kos filter (the row names only its stay)', () => {
+    const addon = (after: object | null, id: string) =>
+      audit({ id, table_name: 'lease_addons', action: after ? 'update' : 'delete', old_data: { lease_id: 'l1', name: 'Parkir', amount: 50_000, billing: 'per_period' }, new_data: after as never })
+    const cheaper = addon({ lease_id: 'l1', name: 'Parkir', amount: 1, billing: 'per_period' }, 'cheaper')
+    expect(ids([cheaper, addon(null, 'removed')], ['kos-a']).sort()).toEqual(['cheaper', 'removed'])
+  })
+
   it('follows the kos filter', () => {
     const b = audit({ id: 'b', old_data: { property_id: 'kos-b', amount: 1 }, new_data: { property_id: 'kos-b', amount: 2 } })
     expect(ids([audit({ id: 'a' }), b], ['kos-a'])).toEqual(['a'])

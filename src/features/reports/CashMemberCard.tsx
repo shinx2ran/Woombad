@@ -3,7 +3,7 @@ import { Link } from 'react-router'
 import { Badge, Card } from '../../components/ui'
 import { formatDate, formatRupiah } from '../../lib/format'
 import { paymentKindLabel } from '../../domain/billing'
-import { wibDay, type CashGroup, type CashLine, type MemberSection } from '../../domain/cashCheck'
+import { expenseRecordedLate, wibDay, type CashGroup, type CashLine, type MemberSection } from '../../domain/cashCheck'
 import { EXPENSE_CATEGORY_LABEL, type Expense, type Invoice, type Payment } from '../../types/db'
 import { PaymentProof } from '../proof/PaymentProof'
 
@@ -73,6 +73,7 @@ function ExpenseLine({ expense, names }: { expense: Expense; names: LeaseNames }
       <div className="min-w-0">
         <p className="text-base text-slate-900">{EXPENSE_CATEGORY_LABEL[expense.category]}</p>
         <p className="break-words text-sm text-slate-500">{[names.leaseName(expense.lease_id), expense.description].filter(Boolean).join(' · ')}</p>
+        {expenseRecordedLate(expense) && <Badge tone="warning">dicatat belakangan ({formatDate(wibDay(expense.created_at), 'd MMM')})</Badge>}
       </div>
       <span className="shrink-0 text-base font-semibold tabular-nums text-slate-900">{formatRupiah(expense.amount)}</span>
     </li>

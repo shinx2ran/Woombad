@@ -13,7 +13,8 @@ interface FieldProps {
 
 export function Field({ label, hint, error, required, className, children, htmlFor }: FieldProps) {
   return (
-    <div className={clsx('flex min-w-0 flex-col gap-1', className)}>
+    // data-invalid: where a refused save sends the focus (focusError.ts)
+    <div className={clsx('flex min-w-0 flex-col gap-1', className)} data-invalid={error ? '' : undefined}>
       {label && (
         <label htmlFor={htmlFor} className="text-sm font-medium text-slate-700">
           {label}

@@ -322,13 +322,18 @@ input[type="number"]::-webkit-inner-spin-button {
   --color-brand-700: #115e59;
   --color-brand-800: #134e4a;
   --color-red-600: #9f0712;
-  --color-red-700: #9f0712;
+  /* dark enough on the pale chips too ("Terlambat", "Belum Bayar") */
+  --color-red-700: #82181a;
+  --color-red-800: #82181a;
   --color-emerald-600: #065f46;
-  --color-emerald-700: #065f46;
+  /* the "Aktif" / "Lunas" chips: 7:1 on their pale green */
+  --color-emerald-700: #064e3b;
+  --color-emerald-800: #064e3b;
   --color-amber-600: #7b3306;
   --color-amber-700: #7b3306;
   --color-amber-800: #7b3306;
   --color-violet-800: #4c1d95;
+  --color-sky-700: #0c4a6e;
   --color-sky-800: #0c4a6e;
   font-size: 1.125rem;
   line-height: 1.45;
@@ -337,6 +342,15 @@ input[type="number"]::-webkit-inner-spin-button {
 [data-input-only] :is(h2, h3) {
   font-size: 1.375rem;
   line-height: 1.35;
+}
+
+/* the amounts and dates of the stat cards ("Lihat rincian"): 22px at least, one card under the other so they fit */
+[data-input-only] [data-testid='stat-value'] {
+  font-size: 1.375rem;
+  line-height: 1.35;
+}
+[data-input-only] .grid:has(> * > [data-testid='stat-value']) {
+  grid-template-columns: minmax(0, 1fr);
 }
 [data-input-only] :is(.text-\[10px\], .text-\[11px\]) {
   font-size: 1rem;
@@ -388,6 +402,14 @@ input[type="number"]::-webkit-inner-spin-button {
 }
 [data-input-only] .modal-panel [role='radiogroup'].grid {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+/* choices side by side or in rows: at least 12px apart, so a thumb does not take the one beside it */
+[data-input-only] :is(.grid, .flex-wrap):is(.gap-1, .gap-1\.5, .gap-2) {
+  gap: 0.75rem;
+}
+[data-input-only] [role='radiogroup']:not(.grid) > :not(:last-child) {
+  margin-block-end: 0.75rem;
 }
 [data-input-only] .page-actions {
   width: 100%;
@@ -420,6 +442,46 @@ input[type="number"]::-webkit-inner-spin-button {
   margin: 0;
   text-align: left;
 }
+/* large system text: tabs and "label … value" rows wrap instead of pushing the page sideways */
+[data-input-only] [role='tablist'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+[data-input-only] button[role='tab']:not(.sr-only) {
+  flex: 1 1 auto;
+  min-width: max-content;
+  white-space: normal;
+}
+[data-input-only] [data-kv] {
+  flex-wrap: wrap;
+}
+[data-input-only] [data-kv] > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-input-only] [data-kv] > select {
+  flex-basis: 100%;
+}
+/* a link that opens WhatsApp is a button here */
+[data-input-only] a[target='_blank'][href*='wa.me'] {
+  min-height: 3.5rem;
+  min-width: 3.5rem;
+  justify-content: center;
+}
+
+/* a row's menu is drawn outside the shell: its entries are thumb-sized too */
+body:has([data-input-only]) [role='menu'] [role='menuitem'] {
+  min-height: 3.5rem;
+  font-size: 1.125rem;
+}
+
+/* a screen or sheet that just appeared takes no tap for a moment (useSettled): the second tap of a double tap */
+[data-settling],
+[data-settling] * {
+  pointer-events: none !important;
+}
+
 /* an example inside an empty field must not look like something already typed */
 [data-input-only] :is(input, textarea)::placeholder {
   color: #52607a;
@@ -430,8 +492,12 @@ input[type="number"]::-webkit-inner-spin-button {
 [data-input-only] .app-header :is(.app-brand, .kos-switcher > svg, a[aria-label='Pengaturan'] > svg, button[aria-label='Keluar akun'] > svg) {
   display: none;
 }
+/* the kos picker has a line of its own: beside "Atur" and "Keluar akun" large system text left it an arrow */
+[data-input-only] .app-header .app-header-actions {
+  flex-wrap: wrap;
+}
 [data-input-only] .app-header .kos-switcher {
-  flex: 1;
+  flex: 1 0 100%;
 }
 [data-input-only] .app-header .kos-switcher > select {
   width: 100%;
@@ -439,4 +505,36 @@ input[type="number"]::-webkit-inner-spin-button {
 }
 [data-input-only] .app-header :is(a[aria-label='Pengaturan'], button[aria-label='Keluar akun']) {
   white-space: nowrap;
+}
+/* a card's title and its button: the button goes under a title that needs the width */
+[data-input-only] [data-card-header] {
+  flex-wrap: wrap;
+}
+[data-input-only] [data-card-header] h3 {
+  white-space: normal;
+}
+/* the top bar scrolls away with the page: stuck at the top, large text left a third of a small phone for the screen */
+[data-input-only] .app-header {
+  position: static;
+}
+/* the things around every screen at least 12px apart: "Atur", "Keluar akun", the kos picker, the tabs */
+[data-input-only] .app-header .app-header-actions,
+[data-input-only] .app-tabbar {
+  gap: 0.75rem;
+}
+/* a message closes with a thumb, not with a 16px cross */
+body:has([data-input-only]) .app-toasts button {
+  display: flex;
+  min-height: 3.5rem;
+  min-width: 3.5rem;
+  align-items: center;
+  justify-content: center;
+}
+body:has([data-input-only]) .app-toasts button > svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+/* no "Muat ulang" pill: one tap would drop a half-filled form, and the waiting version is taken on the next page change */
+body:has([data-input-only]) .app-update {
+  display: none;
 }

@@ -1,4 +1,5 @@
 import type { AuthListener, AuthService, AuthSession } from './types'
+import { clearAllDrafts } from '../formDraft'
 
 const KEY = 'woombad.local.session.v1'
 export const LOCAL_USER_ID = 'local-user'
@@ -37,6 +38,7 @@ export class LocalAuth implements AuthService {
   }
 
   async signOut(): Promise<void> {
+    clearAllDrafts()
     this.set(null)
   }
 

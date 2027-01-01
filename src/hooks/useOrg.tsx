@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { MemberRole, Organization, Property } from '../types/db'
 import { getRepo, bindOrg, LocalRepo, NotMemberError, OfflineRepo, type OrgRepo } from '../lib/repo'
 import { isFetchFailure } from '../lib/networkError'
-import { adoptUser, cacheMembership, deviceGeneration, forgetMembership, readCachedMembership } from '../lib/offline/userData'
+import { adoptUser, cacheMembership, deviceGeneration, forgetMembership, readCachedMembership, rememberInputOnly } from '../lib/offline/userData'
 import { startMirrorRefresh } from '../lib/offline/refresh'
 import { startSyncSession } from '../lib/offline/syncSession'
 import { JoinOrganization } from '../features/auth/JoinOrganization'
@@ -73,6 +73,7 @@ async function loadMembership(userId: string, email: string | null) {
   try {
     const result = await fetchMembership(repo, userId, email)
     void cacheMembership(userId, result, generation)
+    rememberInputOnly(result.inputOnly)
     return result
   } catch (err) {
     // no longer a member (or never): the old copy must not open the app offline

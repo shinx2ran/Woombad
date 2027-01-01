@@ -16,8 +16,15 @@ const ALLOWED_PAGES: readonly string[] = [INPUT_ONLY_HOME, OUTBOX_PATH, '/pengat
 /** Allowed with every page below them. */
 const ALLOWED_SECTIONS: readonly string[] = ['/sewa']
 
+/**
+ * SPEC 7.38: except the "Sewa baru" wizard. It is long, saves money without the sentence and "Tersimpan", and does
+ * what the big "Check-in" button on Catat does.
+ */
+const REFUSED_PAGES: readonly string[] = ['/sewa/baru']
+
 /** `pathname` as the router reports it (without the basename). */
 export function isInputOnlyPath(pathname: string): boolean {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+  if (REFUSED_PAGES.includes(path)) return false
   return ALLOWED_PAGES.includes(path) || ALLOWED_SECTIONS.some((s) => path === s || path.startsWith(`${s}/`))
 }

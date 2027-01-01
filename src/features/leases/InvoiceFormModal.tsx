@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react'
-import { Button, ConfirmBody, ConfirmFooter, CountInput, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
-import { dayWords, moneySentence } from '../../domain/saveSentence'
+import { CancelButton, Button, ConfirmBody, ConfirmFooter, CountInput, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
+import { METHOD_WORDS, dayWords, editSentence, moneySentence, moneyWords } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
 import type { Expense, Invoice, Lease, LeaseAddon, Payment, PaymentMethod, PeriodType, Room } from '../../types/db'
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { buildInvoiceDraft, chargeNote, chargeNoteRest, depositBalance, isChargeInvoice, nextPeriodBounds, outstandingFor, paidAmountFor, type ExtraBreakdown, type InvoiceDraft } from '../../domain/billing'
+import { newId } from '../../lib/ids'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, lastNightISO, todayISO } from '../../lib/format'
 import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { plannedCheckoutOf } from '../../domain/occupancy'
@@ -29,13 +30,16 @@ import {
   sumExtraBreakdown,
 } from './leaseUtils'
 import { PeriodTypePicker, PriceField, Row } from './components'
-import { InvoiceIssuedError, type LeaseActions } from './useLeaseActions'
+import { INVOICE_ZERO_MESSAGE, InvoiceIssuedError, type LeaseActions } from './useLeaseActions'
 import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, type Proof } from '../proof/proofUpload'
 import { CHARGE_DESCRIPTION_MAX } from './charges'
 import { RecordHistory } from '../settings/audit/RecordHistory'
 import { usePriceConfirm } from './usePriceConfirm'
 import { PriceConfirm } from './PriceConfirm'
+import { StayConfirm } from './StayConfirm'
+import { useStayConfirm } from './useStayConfirm'
+import { depositWarning, entryDateWarning, shiftWarning, stayWarnings } from '../../domain/stayCheck'
 
 /** cash in hand: every method except 'potong jaminan' (deposit and rent handed over now) */
 const CASH_METHODS = PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))
@@ -140,6 +144,8 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   /** SPEC 7.38: the next bill in one sentence, for "Ubah" or "Simpan" */
   const [confirming, setConfirming] = useState(false)
   const lock = useSaveLock()
+  /** the bill of this opened sheet: a second try after a lost answer finds it instead of billing again */
+  const invoiceId = useRef('')
   const [periodType, setPeriodType] = useState<PeriodType>(lease.period_type)
   const [price, setPrice] = useState(lease.price_per_period)
   const [permanentOverride, setPermanentOverride] = useState<boolean | null>(null)
@@ -209,6 +215,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     priceCheck.reset()
     setTouched(false)
     setConfirming(false)
+    invoiceId.current = newId()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -327,6 +334,32 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const payError = paying ? (!paidAt ? 'Isi tanggal bayar.' : paidAt > today ? 'Tanggal bayar tidak boleh sesudah hari ini.' : undefined) : undefined
   /** money is received with this invoice: a payment row is written */
   const collects = paying || (depositDue > 0 && depositNow)
+  // SPEC 7.38: the questions of a check-in for the next period too, for a "Hanya input" member. A price agreed before is
+  // not asked about at every extension; a typo-sized one is usePriceConfirm's.
+  const questions = (): string[] => {
+    const draft = preview.draft
+    if (!simple || !draft) return []
+    const newPrice = typeChanged || price !== lease.price_per_period
+    const messages = stayWarnings({
+      mode: 'correction',
+      periodType,
+      startDate: draft.period_start,
+      endDate: draft.period_end,
+      quantity: custom ? null : quantity,
+      pricePerPeriod: price,
+      total: null,
+      standardRate: newPrice ? standard : null,
+      today,
+    }).map((w) => w.message)
+    if (!custom && !standard && !typeChanged) messages.push(shiftWarning('price_shift', `Harga per ${unit}`, lease.price_per_period, price)?.message ?? '')
+    if (custom && proRata && shiftWarning('price_shift', '', proRata.amount, baseAmount)) {
+      messages.push(`Harga yang disarankan ${formatRupiah(proRata.amount)} untuk ${proRata.days} malam, Anda mengisi ${formatRupiah(baseAmount)}. Sudah benar?`)
+    }
+    if (setsDeposit && depositTyped) messages.push(depositWarning(depositAmount, price, periodType)?.message ?? '')
+    if (paying) messages.push(entryDateWarning('bayar', paidAt, today) ?? '')
+    return messages.filter(Boolean)
+  }
+  const stayCheck = useStayConfirm(questions())
   /** everything that holds a save back; also asked again by "Simpan" under the sentence (SPEC 7.38) */
   const ready = () => {
     setTouched(true)
@@ -334,6 +367,11 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     if (!priceCheck.ok) {
       setConfirming(false)
       priceCheck.focus()
+      return false
+    }
+    if (!stayCheck.ok) {
+      setConfirming(false)
+      stayCheck.focus()
       return false
     }
     if (collects && actions.proofRequired && !photo) {
@@ -366,6 +404,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
         depositAmount: setsDeposit ? depositAmount : undefined,
         existingInvoices: leaseInvoices,
         orgInvoices,
+        invoiceId: invoiceId.current,
       })
       const terms = makePermanent ? ` Sewa kini ${PERIOD_TYPE_LABEL[periodType]} ${formatRupiah(price)} / ${unit}.` : ''
       // the invoice and the lease are saved: a step after them that fails is named, with where to finish it
@@ -412,9 +451,10 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
       }
       onClose()
     } catch (err) {
-      if (paying && err instanceof InvoiceIssuedError) {
-        // the invoice exists: say the rent is not recorded and close, so a retry cannot bill (and pay) another period
-        toast.error(`${err.message} Pembayaran sewanya belum dicatat: catat lewat Catat pembayaran.`)
+      if (err instanceof InvoiceIssuedError) {
+        // the invoice exists: say what is left and close, so a retry cannot bill (and pay) another period
+        const left = paying ? ' Pembayaran sewanya belum dicatat: catat lewat Catat pembayaran.' : ''
+        toast.error(`${err.message}${left} Jangan buat tagihan lagi${actions.isAdmin ? ': periksa data sewanya.' : '; minta pemilik memeriksa sewa ini.'}`, { durationMs: 12_000 })
         onClose()
         return
       }
@@ -447,9 +487,9 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
           <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose}>
+            <CancelButton onClick={onClose}>
               Batal
-            </Button>
+            </CancelButton>
             <Button onClick={() => void submit()} loading={saving} disabled={!preview.draft || Boolean(dateError)}>
               {paying ? 'Simpan & perpanjang' : 'Buat tagihan'}
             </Button>
@@ -466,7 +506,14 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
             amount: preview.draft.total_amount,
             method: paying ? payMethod : null,
             date: paying ? paidAt : today,
-            extra: `Sewa sampai ${dayWords(checkoutISO(preview.draft.period_end))}.${depositDue > 0 && depositNow ? ` Deposit diterima ${formatRupiah(depositDue)}.` : ''}`,
+            extra: [
+              `Sewa sampai ${dayWords(checkoutISO(preview.draft.period_end))}.`,
+              // what stays after this bill: the price of every next one
+              ...(makePermanent ? [`Harga sewa seterusnya menjadi ${formatRupiah(price)} per ${unit}.`] : []),
+              ...(depositDue > 0
+                ? [depositNow ? `Deposit diterima ${moneyWords(depositDue)}, ${METHOD_WORDS[depositMethod]}.` : `Deposit ${moneyWords(depositDue)} belum diterima.`]
+                : []),
+            ].join(' '),
           })}
         />
       ) : (
@@ -662,6 +709,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
             )}
           </div>
         )}
+        <StayConfirm state={stayCheck} showError={touched} />
         {collects && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
         <button
           type="button"
@@ -694,6 +742,106 @@ export interface EditInvoiceModalProps {
   invoice: Invoice | null
   payments: Payment[]
   actions: LeaseActions
+  /** for the sentence a "Hanya input" member reads before saving (SPEC 7.38) */
+  roomName?: string
+  tenantName?: string
+}
+
+/**
+ * The frame of both edit dialogs: a total that moved far is asked about (who is no owner/admin), a "Hanya input" member
+ * reads the change as one sentence first, and a double tap saves once (SPEC 7.38). What is typed lives in the caller.
+ */
+function EditInvoiceFrame({
+  open,
+  onClose,
+  title,
+  done,
+  invoice,
+  total,
+  error,
+  save,
+  actions,
+  roomName,
+  tenantName,
+  children,
+}: Pick<EditInvoiceModalProps, 'open' | 'onClose' | 'actions' | 'roomName' | 'tenantName'> & {
+  title: string
+  /** said after the save */
+  done: string
+  invoice: Invoice
+  total: number
+  error: string | null
+  save: () => Promise<unknown>
+  children: ReactNode
+}) {
+  const toast = useToast()
+  const { simple, showSaved } = useSimpleUi()
+  const lock = useSaveLock()
+  const [saving, setSaving] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const [tried, setTried] = useState(false)
+  const shift = actions.isAdmin ? null : shiftWarning('price_shift', 'Total tagihan', invoice.total_amount, total)
+  const confirm = useStayConfirm(shift ? [shift.message] : [])
+
+  const submit = async (confirmed = false) => {
+    if (error) return setConfirming(false)
+    if (!confirm.ok) {
+      setConfirming(false)
+      setTried(true)
+      confirm.focus()
+      return
+    }
+    if (simple && !confirmed) return setConfirming(true)
+    if (!lock.take()) return
+    setSaving(true)
+    try {
+      await save()
+      if (simple) showSaved(`${done} Total tagihan ${invoice.invoice_number} sekarang ${formatRupiah(total)}.`)
+      else toast.success(done)
+      setConfirming(false)
+      onClose()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Gagal memperbarui tagihan.')
+      setConfirming(false)
+    } finally {
+      lock.free()
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : title}
+      footer={
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
+        ) : (
+          <>
+            <CancelButton onClick={onClose}>
+              Batal
+            </CancelButton>
+            <Button onClick={() => void submit()} loading={saving} disabled={Boolean(error)}>
+              Simpan
+            </Button>
+          </>
+        )
+      }
+    >
+      {confirming ? (
+        <ConfirmBody sentence={editSentence({ action: `Ubah tagihan ${invoice.invoice_number}`, room: roomName, tenant: tenantName, amount: total, previous: invoice.total_amount })} />
+      ) : (
+        <div className="space-y-4">
+          {children}
+          <StayConfirm state={confirm} showError={tried} />
+          {error && <p className="text-sm text-red-600">{error}</p>}
+          {/* the change history is read by owners/admins only */}
+          {actions.isAdmin && <RecordHistory table="invoices" rowId={invoice.id} />}
+        </div>
+      )}
+    </Modal>
+  )
 }
 
 /**
@@ -709,12 +857,11 @@ export function EditInvoiceModal(props: EditInvoiceModalProps) {
  * SPEC 7.31: Keterangan (the first line of notes, chargeNote), Jumlah (extra_amount) and Diskon of a charge; base stays 0,
  * the date stays, and lines the app added under the keterangan are kept.
  */
-function EditChargeModal({ open, onClose, invoice, payments, actions }: EditInvoiceModalProps & { invoice: Invoice }) {
-  const toast = useToast()
+function EditChargeModal({ invoice, payments, ...frame }: EditInvoiceModalProps & { invoice: Invoice }) {
+  const { open, actions } = frame
   const [description, setDescription] = useState('')
   const [amount, setAmount] = useState(0)
   const [discount, setDiscount] = useState(0)
-  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -739,62 +886,30 @@ function EditChargeModal({ open, onClose, invoice, payments, actions }: EditInvo
             ? `Total tidak boleh lebih kecil dari yang sudah dibayar (${formatRupiah(paid)}).`
             : null
 
-  const submit = async () => {
-    if (error) return
-    setSaving(true)
-    try {
-      // only the keterangan line is edited; closing notes the app wrote under it (Batalkan sewa, 2b.4) stay as they are
-      await actions.updateInvoice(invoice, payments, { base_amount: 0, extra_amount: amount, discount_amount: discount, notes: [note, ...chargeNoteRest(invoice)].join('\n') })
-      toast.success('Biaya tambahan diperbarui.')
-      onClose()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal memperbarui tagihan.')
-    } finally {
-      setSaving(false)
-    }
-  }
+  // only the keterangan line is edited; closing notes the app wrote under it (Batalkan sewa, 2b.4) stay as they are
+  const save = () => actions.updateInvoice(invoice, payments, { base_amount: 0, extra_amount: amount, discount_amount: discount, notes: [note, ...chargeNoteRest(invoice)].join('\n') })
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={`Ubah biaya tambahan ${invoice.invoice_number}`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button onClick={submit} loading={saving} disabled={Boolean(error)}>
-            Simpan
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <p className="text-sm text-slate-600">Tanggal {formatDate(invoice.period_start)}</p>
-        <Input label="Keterangan" value={description} maxLength={CHARGE_DESCRIPTION_MAX} onChange={(e) => setDescription(e.target.value)} />
-        <MoneyInput label="Jumlah" value={amount} onChange={setAmount} />
-        <MoneyInput label="Diskon" value={discount} onChange={setDiscount} />
-        <div className="space-y-1 rounded-lg bg-slate-50 p-3">
-          <Row label="Total baru" value={formatRupiah(Math.max(0, total))} strong />
-          <Row label="Sudah dibayar" value={formatRupiah(paid)} />
-          <Row label="Sisa" value={formatRupiah(Math.max(0, total - paid))} />
-        </div>
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        {/* the change history is read by owners/admins only */}
-        {actions.isAdmin && <RecordHistory table="invoices" rowId={invoice.id} />}
+    <EditInvoiceFrame {...frame} title={`Ubah biaya tambahan ${invoice.invoice_number}`} done="Biaya tambahan diperbarui." invoice={invoice} total={total} error={error} save={save}>
+      <p className="text-sm text-slate-600">Tanggal {formatDate(invoice.period_start)}</p>
+      <Input label="Keterangan" value={description} maxLength={CHARGE_DESCRIPTION_MAX} onChange={(e) => setDescription(e.target.value)} />
+      <MoneyInput label="Jumlah" value={amount} onChange={setAmount} />
+      <MoneyInput label="Diskon" value={discount} onChange={setDiscount} />
+      <div className="space-y-1 rounded-lg bg-slate-50 p-3">
+        <Row label="Total baru" value={formatRupiah(Math.max(0, total))} strong />
+        <Row label="Sudah dibayar" value={formatRupiah(paid)} />
+        <Row label="Sisa" value={formatRupiah(Math.max(0, total - paid))} />
       </div>
-    </Modal>
+    </EditInvoiceFrame>
   )
 }
 
-function EditRentInvoiceModal({ open, onClose, invoice, payments, actions }: EditInvoiceModalProps) {
-  const toast = useToast()
+function EditRentInvoiceModal({ invoice, payments, ...frame }: EditInvoiceModalProps) {
+  const { open, actions } = frame
   const [base, setBase] = useState(0)
   const [parts, setParts] = useState<ExtraBreakdown>({})
   const [discount, setDiscount] = useState(0)
   const [text, setText] = useState('')
-  const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open || !invoice) return
@@ -813,59 +928,28 @@ function EditRentInvoiceModal({ open, onClose, invoice, payments, actions }: Edi
   const total = base + invoice.addons_amount + extra - discount
   const paid = paidAmountFor(invoice.id, payments)
   const error =
-    total < 0 ? 'Diskon melebihi jumlah tagihan.' : total < paid ? `Total tidak boleh lebih kecil dari yang sudah dibayar (${formatRupiah(paid)}).` : null
+    total < 0 ? 'Diskon melebihi jumlah tagihan.' : !actions.isAdmin && total === 0 && invoice.total_amount > 0 ? INVOICE_ZERO_MESSAGE : total < paid ? `Total tidak boleh lebih kecil dari yang sudah dibayar (${formatRupiah(paid)}).` : null
 
-  const submit = async () => {
-    if (error) return
-    setSaving(true)
-    try {
-      await actions.updateInvoice(invoice, payments, { base_amount: base, extra_amount: extra, discount_amount: discount, notes: composeInvoiceNotes(parts, text) })
-      toast.success('Tagihan diperbarui.')
-      onClose()
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Gagal memperbarui tagihan.')
-    } finally {
-      setSaving(false)
-    }
-  }
+  const save = () => actions.updateInvoice(invoice, payments, { base_amount: base, extra_amount: extra, discount_amount: discount, notes: composeInvoiceNotes(parts, text) })
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title={`Ubah tagihan ${invoice.invoice_number}`}
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button onClick={submit} loading={saving} disabled={Boolean(error)}>
-            Simpan
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <p className="text-sm text-slate-600">
-          Periode {formatStay(invoice.period_start, invoice.period_end)}
-          {invoice.addons_amount > 0 ? ` · add-on ${formatRupiah(invoice.addons_amount)}` : ''}
-        </p>
-        <MoneyInput
-          label="Harga sewa (tagihan ini)"
-          value={base}
-          onChange={setBase}
-          hint={base !== invoice.base_amount ? `Sebelumnya ${formatRupiah(invoice.base_amount)}. Harga sewa untuk tagihan berikutnya tidak berubah.` : 'Ubah bila salah ketik; tagihan berikutnya tetap memakai harga sewa.'}
-        />
-        <ExtraFields parts={parts} onChange={setParts} discount={discount} onDiscount={setDiscount} text={text} onText={setText} />
-        <div className="space-y-1 rounded-lg bg-slate-50 p-3">
-          <Row label="Total baru" value={formatRupiah(Math.max(0, total))} strong />
-          <Row label="Sudah dibayar" value={formatRupiah(paid)} />
-          <Row label="Sisa" value={formatRupiah(Math.max(0, total - paid))} />
-        </div>
-        {error && <p className="text-sm text-red-600">{error}</p>}
-        {/* the change history is read by owners/admins only */}
-        {actions.isAdmin && <RecordHistory table="invoices" rowId={invoice.id} />}
+    <EditInvoiceFrame {...frame} title={`Ubah tagihan ${invoice.invoice_number}`} done="Tagihan diperbarui." invoice={invoice} total={total} error={error} save={save}>
+      <p className="text-sm text-slate-600">
+        Periode {formatStay(invoice.period_start, invoice.period_end)}
+        {invoice.addons_amount > 0 ? ` · add-on ${formatRupiah(invoice.addons_amount)}` : ''}
+      </p>
+      <MoneyInput
+        label="Harga sewa (tagihan ini)"
+        value={base}
+        onChange={setBase}
+        hint={base !== invoice.base_amount ? `Sebelumnya ${formatRupiah(invoice.base_amount)}. Harga sewa untuk tagihan berikutnya tidak berubah.` : 'Ubah bila salah ketik; tagihan berikutnya tetap memakai harga sewa.'}
+      />
+      <ExtraFields parts={parts} onChange={setParts} discount={discount} onDiscount={setDiscount} text={text} onText={setText} />
+      <div className="space-y-1 rounded-lg bg-slate-50 p-3">
+        <Row label="Total baru" value={formatRupiah(Math.max(0, total))} strong />
+        <Row label="Sudah dibayar" value={formatRupiah(paid)} />
+        <Row label="Sisa" value={formatRupiah(Math.max(0, total - paid))} />
       </div>
-    </Modal>
+    </EditInvoiceFrame>
   )
 }

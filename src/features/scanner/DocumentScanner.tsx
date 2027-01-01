@@ -38,8 +38,12 @@ export function describeIdTypeChange(change: IdTypeChange): string {
 }
 
 export interface DocumentScannerProps {
-  /** receives the accepted values (always with `id_type`) and the preprocessed JPEG (null when none) */
-  onApply: (prefill: ScanPrefill, image: Blob | null) => void
+  /**
+   * receives the accepted values (always with `id_type`) and the preprocessed JPEG (null when none); `read` is everything
+   * the reader saw, also what the review left unticked, so a form can tell another person's card (SPEC 7.38.3). A caller
+   * that returns false used nothing: it says why itself, and no "Data … sudah diisi" is shown.
+   */
+  onApply: (prefill: ScanPrefill, image: Blob | null, read: ScanPrefill) => void | false
   /** "Isi manual" / close without applying */
   onCancel?: () => void
   /** open the camera picker right away (check-in shortcut) */
@@ -262,7 +266,10 @@ export function DocumentScanner({ onApply, onCancel, autoStart = false, current,
     if (state.status !== 'review') return
     const applied = diff.filter((d) => d.apply).length + (typeChange?.apply ? 1 : 0)
     const label = DOCUMENT_KIND_LABEL[state.result.kind]
-    onApply(selectedPrefill(state.result.prefill, diff, typeChange), state.result.image)
+    if (onApply(selectedPrefill(state.result.prefill, diff, typeChange), state.result.image, state.result.prefill) === false) {
+      reset()
+      return
+    }
     if (big) toast.success(applied > 0 ? `Data ${label} sudah diisi. Periksa sebelum disimpan.` : 'Tidak ada data yang diubah.')
     else toast.success(applied > 0 ? `${applied} data dari ${label} diterapkan ke formulir.` : 'Foto dokumen disimpan, tidak ada data yang diubah.')
     reset()
@@ -532,10 +539,11 @@ export function DocumentScanner({ onApply, onCancel, autoStart = false, current,
           ) : diff.length === 0 && !typeChange ? (
             <p className={clsx('rounded-lg bg-white p-3', big ? 'text-slate-900' : 'text-slate-600')}>Tidak ada data yang terbaca dari foto ini. Coba foto ulang dengan cahaya lebih terang dan tanpa pantulan.</p>
           ) : (
-            <ul className={clsx('divide-y rounded-lg border bg-white', big ? 'divide-slate-300 border-slate-400' : 'divide-slate-100 border-slate-200')}>
+            // each row is a tick: for a "Hanya input" member they stand apart (SPEC 7.38)
+            <ul className={big ? 'space-y-3' : 'divide-y divide-slate-100 rounded-lg border border-slate-200 bg-white'}>
               {typeChange && (
                 <li data-testid="scanner-id-type-row">
-                  <label className={clsx('flex cursor-pointer items-start gap-3 px-3', big ? 'min-h-14 py-3' : 'py-2')}>
+                  <label className={clsx('flex cursor-pointer items-start gap-3 px-3', big ? 'min-h-14 rounded-lg border-2 border-slate-400 bg-white py-3' : 'py-2')}>
                     <input type="checkbox" checked={typeChange.apply} onChange={() => setTypeOverride(!typeChange.apply)} className={checkboxClass} />
                     <span className="min-w-0 flex-1">
                       <span className={fieldLabelClass}>Jenis identitas</span>
@@ -553,7 +561,7 @@ export function DocumentScanner({ onApply, onCancel, autoStart = false, current,
               )}
               {diff.map((d) => (
                 <li key={d.key}>
-                  <label className={clsx('flex items-start gap-3 px-3', big ? 'min-h-14 py-3' : 'py-2', d.locked ? clsx('cursor-not-allowed', !big && 'opacity-60') : 'cursor-pointer')}>
+                  <label className={clsx('flex items-start gap-3 px-3', big ? 'min-h-14 rounded-lg border-2 border-slate-400 bg-white py-3' : 'py-2', d.locked ? clsx('cursor-not-allowed', !big && 'opacity-60') : 'cursor-pointer')}>
                     <input type="checkbox" checked={d.apply} disabled={d.locked} onChange={() => toggle(d.key)} className={checkboxClass} />
                     <span className="min-w-0 flex-1">
                       <span className={fieldLabelClass}>{d.label}</span>

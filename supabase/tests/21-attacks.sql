@@ -152,7 +152,8 @@ begin
   perform zz.chk('c-staff-limits', 'staff adds to the add-on price list', '^err:42501', zz.att(zz.id('staff'), zz.ins_sql('addon_catalog', org1, zz.id('staff'))));
   perform zz.chk('c-staff-limits', 'staff edits own expense', '^ok:0$', zz.att(zz.id('staff'), format('update public.expenses set description = ''sapu lidi'' where id = %L', zz.id('exp_staff'))));
   -- still allowed by design
-  perform zz.chk('c-staff-allowed', 'staff cancels a lease (status only)', '^ok:1$', zz.att(zz.id('staff'), format('update public.leases set status = ''cancelled'' where id = %L', zz.id('lease1'))));
+  -- allowed until SPEC 7.37: cancelling a lease takes what it owes out of the figures
+  perform zz.chk('c-staff-limits', 'staff cancels a lease (status only)', 'Hanya pemilik/admin yang dapat membatalkan sewa', zz.att(zz.id('staff'), format('update public.leases set status = ''cancelled'' where id = %L', zz.id('lease1'))));
   perform zz.chk('c-staff-allowed', 'staff inserts invoice with negative addons_amount (visible in the history)', '^ok:1$', zz.att(zz.id('staff'), format('insert into public.invoices (org_id, property_id, lease_id, invoice_number, period_start, period_end, base_amount, addons_amount, total_amount, due_date) values (%L, %L, %L, %L, %L, %L, 1500000, -1499999, 1, %L)', org1, zz.id('prop1'), zz.id('lease1'), 'INV-NEG-1', '2026-08-01', '2026-08-31', '2026-08-01')));
   perform zz.chk('c-staff-allowed', 'staff deletes a KTP photo object of org1 (app cleans up after deleting a tenant)', '^ok:1$', zz.att(zz.id('staff'), format('delete from storage.objects where name = %L', org1 || '/budi.jpg')));
   perform zz.chk('c-staff-allowed', 'staff deletes a tenant without leases', '^ok:1$', zz.att(zz.id('staff'), format('delete from public.tenants where id = %L', zz.id('tenant_loose'))));

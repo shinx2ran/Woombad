@@ -11,6 +11,7 @@ vi.mock('../hooks/useOfflineQueue', () => ({
   },
 }))
 
+import { SimpleUiContext } from './ui/simpleUi'
 import { SignOutDialog } from './SignOutDialog'
 import { unsentSignOutMessage } from '../lib/offline/signOutMessage'
 import { useConfirmSignOut } from '../hooks/useConfirmSignOut'
@@ -48,6 +49,32 @@ describe('SignOutDialog', () => {
     expect(unsentSignOutMessage(3)).toBe('Ada 3 catatan yang belum terkirim. Keluar akan menghapusnya dari perangkat ini.')
     expect(screen.getByRole('button', { name: 'Keluar dan hapus' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Batal' })).toBeTruthy()
+  })
+})
+
+describe('SignOutDialog for a "Hanya input" member (SPEC 7.38)', () => {
+  const show = (unsent: number, onConfirm = vi.fn(), onClose = vi.fn()) => {
+    render(
+      <SimpleUiContext.Provider value={{ simple: true, showSaved: () => {} }}>
+        <SignOutDialog open unsent={unsent} onClose={onClose} onConfirm={onConfirm} />
+      </SimpleUiContext.Provider>,
+    )
+    return { onConfirm, onClose, buttons: [...document.querySelectorAll<HTMLButtonElement>('.modal-footer button')] }
+  }
+
+  it('the big button at the bottom keeps her signed in', () => {
+    const { buttons } = show(0)
+    expect(buttons.map((b) => b.textContent)).toEqual(['Keluar', 'Jangan keluar'])
+  })
+
+  it('with unsent records there is no button that deletes them', () => {
+    const { buttons, onConfirm, onClose } = show(2)
+    expect(buttons.map((b) => b.textContent)).toEqual(['Jangan keluar'])
+    expect(screen.getByRole('dialog').textContent).toContain('Ada 2 catatan yang belum terkirim')
+    expect(screen.getByRole('dialog').textContent).toContain('tunjukkan HP ini ke pemilik')
+    fireEvent.click(buttons[0])
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(onConfirm).not.toHaveBeenCalled()
   })
 })
 

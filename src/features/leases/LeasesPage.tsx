@@ -119,9 +119,12 @@ export function LeasesPage() {
         subtitle={data.isPending ? 'Memuat…' : `${active.length} sewa aktif di ${kosName}${attention > 0 ? ` · ${attention} perlu perhatian` : ''}`}
         actions={
           <>
-            <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/sewa/baru')}>
-              Sewa Baru
-            </Button>
+            {/* SPEC 7.38: a "Hanya input" member checks guests in from Catat, not with this wizard */}
+            {!inputOnly && (
+              <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/sewa/baru')}>
+                Sewa Baru
+              </Button>
+            )}
             {/* Rencana check-in & daftar tunggu (SPEC 7.7); a "Hanya input" member cannot open them */}
             {!inputOnly && (
               <>
@@ -168,7 +171,7 @@ export function LeasesPage() {
             className="h-10 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200"
           />
         </div>
-        <label className="flex items-center gap-2 text-sm text-slate-600">
+        <label data-kv="" className="flex items-center gap-2 text-sm text-slate-600">
           <ArrowUpDown className="h-4 w-4 shrink-0 text-slate-400" aria-hidden />
           <span className="shrink-0">Urutkan</span>
           <select
@@ -195,7 +198,7 @@ export function LeasesPage() {
           title={search ? 'Tidak ada sewa yang cocok' : tab === 'active' ? 'Belum ada sewa aktif' : 'Belum ada sewa selesai'}
           description={search ? 'Coba kata kunci lain.' : tab === 'active' ? 'Mulai dengan membuat sewa untuk penyewa yang masuk.' : 'Sewa yang sudah checkout atau dibatalkan akan muncul di sini.'}
           action={
-            tab === 'active' && !search ? (
+            tab === 'active' && !search && !inputOnly ? (
               <Button icon={<Plus className="h-4 w-4" />} onClick={() => navigate('/sewa/baru')}>
                 Sewa Baru
               </Button>

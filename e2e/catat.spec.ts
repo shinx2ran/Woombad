@@ -304,7 +304,8 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
       await send(page, 'a1 checkout hari ini')
       await cards(page).first().getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
       await page.waitForURL(/\/sewa\/[^/]+$/)
-      await page.getByRole('dialog').getByRole('button', { name: 'Batal' }).click()
+      // SPEC 7.38: a "Hanya input" sheet has "Kembali" at the top, no "Batal" in its footer
+      await page.getByRole('dialog').getByRole('button', { name: 'Kembali' }).click()
       await expect(page.getByText('Parkir motor')).toBeVisible()
     }
     await asInputOnly(page, true)

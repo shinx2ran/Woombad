@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import { ChevronDown, ChevronUp } from 'lucide-react'
-import { EmptyState, ErrorState, LoadingState } from '../../components/ui'
+import { EmptyState, ErrorState, LoadingState, useBackStep } from '../../components/ui'
+import { useSettled } from '../../components/ui/useSettled'
 import { useUnsentCount } from '../../hooks/useOfflineQueue'
 import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
 import { formatCheckout, todayISO, whatsappLink } from '../../lib/format'
+import { listDrafts } from '../../lib/formDraft'
+import { waitlistDraftPrefix } from '../quick/checkinRecovery'
 import type { Room, WaitlistEntry } from '../../types/db'
 import { QuickCheckInModal, type QuickCheckInSaved } from '../quick/QuickCheckInModal'
 import { NOT_DEPLOYED_MESSAGE, NOT_DEPLOYED_RE } from './notDeployed'
@@ -31,8 +34,10 @@ type Screen =
  * buttons, no planner, no tenant pages, nothing deleted.
  */
 export function SimpleWaitlistPage() {
-  const { properties, propertyFilterIds, selectedPropertyId, isLocalMode } = useOrg()
+  const { org, properties, propertyFilterIds, selectedPropertyId, isLocalMode } = useOrg()
   const waitlist = useTable('waitlist')
+  const rooms = useTable('rooms')
+  const location = useLocation()
   const actions = useRencanaActions()
   const unsent = useUnsentCount(!isLocalMode)
   const [screen, setScreen] = useState<Screen>({ kind: 'list' })
@@ -41,6 +46,15 @@ export function SimpleWaitlistPage() {
   const [failure, setFailure] = useState<string | null>(null)
   const running = useRef(false)
   const today = todayISO()
+  // SPEC 7.38: "Lanjutkan" on the first screen, after the phone closed the app in the middle of a check-in from here
+  const [resume, setResume] = useState(() => (location.state as { resume?: string } | null)?.resume)
+  if (resume && waitlist.data && rooms.data) {
+    setResume(undefined)
+    const entry = waitlist.data.find((e) => e.id === resume && e.status === 'waiting')
+    const roomId = listDrafts<{ roomId?: string }>(waitlistDraftPrefix(org.id)).find((d) => d.id === resume)?.values.roomId
+    const room = rooms.data.find((r) => r.id === roomId)
+    if (entry) setScreen(room ? { kind: 'checkin', entry, room } : { kind: 'rooms', entry })
+  }
 
   const shown = useMemo(() => sortWaitlist((waitlist.data ?? []).filter((e) => inKosFilter(e, propertyFilterIds))), [waitlist.data, propertyFilterIds])
   const waiting = shown.filter((e) => e.status === 'waiting')
@@ -56,6 +70,11 @@ export function SimpleWaitlistPage() {
     setScreen(next)
   }
   const back = () => go({ kind: 'list' })
+  // SPEC 7.38: the phone's back button closes one screen here, as "Kembali" does (the form and the check-in sheet
+  // have their own step on top of this one)
+  useBackStep(screen.kind !== 'list' && screen.kind !== 'form', () => (screen.kind === 'checkin' ? setScreen({ kind: 'rooms', entry: screen.entry }) : back()))
+  // and no screen takes a tap for a moment: "Ya, batalkan" stands where the second tap of "Batalkan" lands
+  const settled = useSettled(screen.kind)
 
   const setStatus = async (entry: WaitlistEntry, status: 'waiting' | 'cancelled', saved: string) => {
     if (running.current) return
@@ -94,7 +113,7 @@ export function SimpleWaitlistPage() {
 
   if (screen.kind === 'form') {
     return (
-      <Frame>
+      <Frame settled={settled}>
         <SimpleWaitlistForm
           key={screen.entry?.id ?? 'baru'}
           entry={screen.entry}
@@ -110,7 +129,7 @@ export function SimpleWaitlistPage() {
 
   if (screen.kind === 'saved') {
     return (
-      <Frame>
+      <Frame settled={settled}>
         <div className="space-y-4" role="status" data-testid="waitlist-saved">
           <h1 className="text-[28px] font-bold text-emerald-800">Tersimpan</h1>
           {screen.lines.map((line) => (
@@ -130,7 +149,7 @@ export function SimpleWaitlistPage() {
   if (screen.kind === 'cancel') {
     const { entry } = screen
     return (
-      <Frame>
+      <Frame settled={settled}>
         <ScreenTop title={`Batalkan ${entry.name} dari daftar tunggu?`} onBack={back} />
         <p className="text-lg">Datanya tidak dihapus. Bisa dimasukkan lagi dari "Sudah selesai".</p>
         {failure && (
@@ -155,7 +174,7 @@ export function SimpleWaitlistPage() {
   if (screen.kind === 'rooms' || screen.kind === 'checkin') {
     const { entry } = screen
     return (
-      <Frame>
+      <Frame settled={settled}>
         <SimpleRoomPicker entry={entry} onBack={back} onEdit={() => go({ kind: 'form', entry })} onPick={(room) => go({ kind: 'checkin', entry, room })} />
         {screen.kind === 'checkin' && (
           <QuickCheckInModal
@@ -172,7 +191,7 @@ export function SimpleWaitlistPage() {
 
   const loadError = waitlist.error
   return (
-    <Frame>
+    <Frame settled={settled}>
       <ScreenTop title="Daftar tunggu" />
       <button type="button" className={PRIMARY_BUTTON} onClick={() => go({ kind: 'form', entry: null })}>
         Tambah daftar tunggu
@@ -259,9 +278,9 @@ export function SimpleWaitlistPage() {
   )
 }
 
-function Frame({ children }: { children: ReactNode }) {
+function Frame({ settled, children }: { settled: boolean; children: ReactNode }) {
   return (
-    <div className="mx-auto max-w-lg space-y-5 text-lg text-slate-900" data-testid="waitlist-simple">
+    <div data-settling={settled ? undefined : ''} className="mx-auto max-w-lg space-y-5 text-lg text-slate-900" data-testid="waitlist-simple">
       {children}
     </div>
   )

@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react'
 import { ArrowRight } from 'lucide-react'
-import { Button, CONFIRM_ARM_MS, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, useSimpleUi, useToast } from '../../components/ui'
+import { SheetStep, SlowNote, CancelButton, Button, CONFIRM_ARM_MS, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, useSimpleUi, useToast } from '../../components/ui'
 import { correctionSentence } from '../../domain/saveSentence'
 import { useSaveLock } from '../../hooks/useSaveLock'
-import type { Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
+import type { Expense, Invoice, Lease, Payment, Room, Tenant } from '../../types/db'
 import { PAYMENT_METHOD_LABEL } from '../../types/db'
 import { formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
-import { cancelledText, correctionBase, checkoutEditable, editablePayment, initialCorrection, planCorrection, skippedWarnings, type CorrectionForm } from './correctionModel'
+import { cancelledText, checkinTooOldToCancel, correctionBase, checkoutEditable, editableDeposit, editablePayment, initialCorrection, planCorrection, skippedWarnings, REENTRY_MONEY_MESSAGE, type CorrectionForm } from './correctionModel'
 import { roomPriceFor } from './leaseUtils'
 import { StayConfirm } from './StayConfirm'
 import { useStayConfirm } from './useStayConfirm'
-import { CorrectionPartialError, type LeaseActions } from './useLeaseActions'
+import { CancelUnsureError, CorrectionPartialError, type LeaseActions } from './useLeaseActions'
+import { CANCEL_CHECKIN_TOO_OLD_MESSAGE } from '../../lib/repo/types'
+import { saveFailureText } from '../../lib/networkError'
 
 export interface CorrectionModalProps {
   onClose: () => void
@@ -18,6 +20,8 @@ export interface CorrectionModalProps {
   /** the lease's invoices */
   invoices: Invoice[]
   payments: Payment[]
+  /** the lease's: what of the deposit was given back */
+  expenses?: Expense[]
   /** every lease of the org: the room double-booking check */
   leases: Lease[]
   tenants: Pick<Tenant, 'id' | 'full_name'>[]
@@ -26,6 +30,9 @@ export interface CorrectionModalProps {
 }
 
 const FIELD = 'h-12 text-base'
+
+/** The rent still owed or paid too much, and a deposit that is not received as agreed: 'Kurang bayar …. Deposit: ….' */
+const moneyLines = (plan: { moneyText: string | null; depositText?: string | null }): string => [plan.moneyText && `${plan.moneyText}.`, plan.depositText].filter(Boolean).join(' ')
 
 /** The red "Ya" waits a moment: a double tap on "Batalkan check-in ini" must not confirm. */
 function CancelCheckinFooter({ onNo, onYes, saving }: { onNo: () => void; onYes: () => void; saving: boolean }) {
@@ -36,7 +43,9 @@ function CancelCheckinFooter({ onNo, onYes, saving }: { onNo: () => void; onYes:
   }, [])
   return (
     <>
-      <Button variant="danger" onClick={onYes} loading={saving} disabled={!armed}>
+      <SlowNote saving={saving} />
+      {/* not `disabled` while it waits: a grey button reads as "something is still missing" */}
+      <Button variant="danger" aria-disabled={armed ? undefined : true} onClick={() => armed && onYes()} loading={saving}>
         Ya, batalkan check-in
       </Button>
       <Button variant="outline" onClick={onNo} disabled={saving}>
@@ -51,14 +60,14 @@ function CancelCheckinFooter({ onNo, onYes, saving }: { onNo: () => void; onYes:
  * what changes (Sebelum → Sesudah), what it means for the money and one Save. Mount it only while open: it keeps the
  * records it was opened on, and saving refuses when they changed elsewhere meanwhile.
  */
-export function CorrectionModal({ onClose, lease, invoices, payments, leases, tenants, room, actions }: CorrectionModalProps) {
+export function CorrectionModal({ onClose, lease, invoices, payments, expenses, leases, tenants, room, actions }: CorrectionModalProps) {
   const toast = useToast()
-  const [base] = useState(() => correctionBase(lease, invoices, payments))
+  const [base] = useState(() => correctionBase(lease, invoices, payments, expenses))
   const [form, setForm] = useState<CorrectionForm>(() => initialCorrection(base))
   const [saving, setSaving] = useState(false)
   const [tried, setTried] = useState(false)
-  /** the last save's failure; `partial` = some of it was saved, so saving again is off */
-  const [failure, setFailure] = useState<{ message: string; partial: boolean } | null>(null)
+  /** the last save's failure; `partial` = some of it was saved, so saving again is off; `asIs` = the text says itself what is saved */
+  const [failure, setFailure] = useState<{ message: string; partial: boolean; asIs?: boolean } | null>(null)
   const { simple, showSaved } = useSimpleUi()
   /** SPEC 7.38: one screen at a time: the form, the sentence before saving, or the question before cancelling */
   const [screen, setScreen] = useState<'form' | 'confirm' | 'cancel'>('form')
@@ -69,6 +78,7 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
   const { invoice } = base
   const active = base.lease.status === 'active'
   const payment = editablePayment(base)
+  const depositPayment = editableDeposit(base)
   const standardRate = roomPriceFor(room, base.lease.period_type)
   const plan = planCorrection(base, form, { leases, tenants, standardRate, today })
   const confirm = useStayConfirm([...(plan.priceMessage ? [plan.priceMessage] : []), ...plan.warnings.map((w) => w.message)])
@@ -92,8 +102,9 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
     setFailure(null)
     try {
       const result = await actions.correctLease({ base, form, standardRate, skipped: confirm.confirmed ? skippedWarnings(plan) : [], tenants })
-      const saved = result.plan.moneyText ? `Koreksi tersimpan. ${result.plan.moneyText}.` : 'Koreksi tersimpan.'
-      if (simple) showSaved(`Koreksi kamar ${roomName}${tenantName ? `, atas nama ${tenantName},` : ''} sudah tersimpan.${result.plan.moneyText ? ` ${result.plan.moneyText}.` : ''}`)
+      const money = moneyLines(result.plan)
+      const saved = `Koreksi tersimpan.${money ? ` ${money}` : ''}`
+      if (simple) showSaved(`Koreksi kamar ${roomName}${tenantName ? `, atas nama ${tenantName},` : ''} sudah tersimpan.${money ? ` ${money}` : ''}`)
       else toast.success(saved)
       if (result.noteWarning) toast.error(result.noteWarning)
       onClose()
@@ -114,13 +125,13 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
     setFailure(null)
     try {
       const result = await actions.cancelMistakenCheckin(base.lease)
-      const text = cancelledText(result.amount_kept)
+      const text = cancelledText(result.amount_kept, result)
       if (simple) showSaved(text)
       else toast.success(text, { durationMs: 10_000 })
       onClose()
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Check-in belum dibatalkan. Coba lagi.'
-      setFailure({ message, partial: false })
+      setFailure({ message, partial: false, asIs: err instanceof CancelUnsureError })
       toast.error(message)
       setScreen('form')
     } finally {
@@ -130,7 +141,7 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
   }
 
   if (screen !== 'form') {
-    const amounts: Partial<Record<string, number>> = { total: form.total, deposit: form.deposit, received: form.received ?? undefined }
+    const amounts: Partial<Record<string, number>> = { total: form.total, deposit: form.deposit, received: form.received ?? undefined, depositReceived: form.depositReceived ?? undefined }
     return (
       <Modal
         open
@@ -150,14 +161,21 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
               room: roomName,
               tenant: tenantName,
               changes: plan.changes.map((c) => ({ ...c, amount: amounts[c.key] })),
-              money: plan.moneyText,
+              money: moneyLines(plan).replace(/\.$/, '') || null,
             })}
           />
         ) : (
           <div className="space-y-3" data-testid="batal-checkin">
+            {/* "Kembali" from this question is "Jangan batalkan" */}
+            <SheetStep />
             <p className="text-base text-slate-700">
               Dipakai bila check-in ini salah input: sewanya dibatalkan, kamar kosong lagi, dan tagihan yang belum dibayar dibatalkan. Uang yang sudah tercatat tidak dihapus.
             </p>
+            {payments.some((p) => p.lease_id === base.lease.id) && (
+              <p className="rounded-lg border-2 border-amber-400 bg-amber-50 p-3 text-lg font-semibold text-amber-950" data-testid="batal-checkin-uang">
+                {REENTRY_MONEY_MESSAGE}
+              </p>
+            )}
             <p className="text-lg font-semibold text-slate-900">
               Batalkan check-in kamar {roomName} atas nama {tenantName ?? 'penyewa ini'}?
             </p>
@@ -167,16 +185,28 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
     )
   }
 
+  // SPEC 7.38: her sheet names the room and the person (a wrong card tapped is seen here), and what keeps "Simpan"
+  // off stands beside it instead of somewhere above
+  const title = simple ? ['Ubah check-in', room && `Kamar ${room.name}`, tenantName].filter(Boolean).join(' · ') : 'Koreksi harga / tanggal'
+  const alert = simple ? (failure ? (failure.partial || failure.asIs ? failure.message : saveFailureText(failure.message)) : plan.error) : null
+
   return (
     <Modal
       open
       onClose={onClose}
-      title="Koreksi harga / tanggal"
+      title={title}
+      alert={alert ? <span data-testid={failure ? 'koreksi-failure' : 'koreksi-error'}>{alert}</span> : undefined}
       footer={
         <>
-          <Button variant="ghost" className="h-12 text-base" onClick={onClose}>
-            {failure?.partial ? 'Tutup' : 'Batal'}
-          </Button>
+          {failure?.partial ? (
+            <Button variant="ghost" className="h-12 text-base" onClick={onClose}>
+              Tutup
+            </Button>
+          ) : (
+            <CancelButton className="h-12 text-base" onClick={onClose}>
+              Batal
+            </CancelButton>
+          )}
           <Button className="h-12 text-base" onClick={() => void submit()} loading={saving} disabled={!canSave}>
             Simpan koreksi
           </Button>
@@ -186,26 +216,38 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
       <div className="space-y-4">
         <p className="text-base text-slate-700">Ubah hanya yang salah, lalu tekan Simpan koreksi.</p>
 
-        <Input
-          label="Tanggal masuk"
-          type="date"
-          className={FIELD}
-          value={active ? form.startDate : base.lease.start_date}
-          onChange={(e) => set({ startDate: e.target.value })}
-          disabled={!active}
-          hint={active ? 'Kalau tanggal masuk diubah, tanggal keluar ikut bergeser. Periksa lagi tanggal keluar.' : 'Sewa sudah selesai: tanggal masuk hanya bisa diubah oleh pemilik.'}
-        />
-        {active && <DateShortcuts value={form.startDate} onPick={(startDate) => set({ startDate })} tomorrow />}
-        <Input
-          label="Tanggal keluar"
-          type="date"
-          className={FIELD}
-          value={plan.checkoutDate}
-          onChange={(e) => set({ checkoutDate: e.target.value })}
-          disabled={!checkoutEditable(base.lease)}
-          hint={checkoutEditable(base.lease) ? 'Hari penyewa keluar (check-out).' : 'Tanggal keluar sewa ini tidak tercatat, jadi tidak bisa diubah di sini.'}
-        />
-        {checkoutEditable(base.lease) && <DateShortcuts value={plan.checkoutDate} onPick={(checkoutDate) => set({ checkoutDate })} tomorrow />}
+        {/* each date with its shortcuts right under it, before the words: between two fields nobody could tell
+            whose they are. No "Besok" for a check-in being corrected: that guest is already here. */}
+        <div className="space-y-1">
+          <Input
+            label="Tanggal masuk"
+            type="date"
+            className={FIELD}
+            value={active ? form.startDate : base.lease.start_date}
+            onChange={(e) => set({ startDate: e.target.value })}
+            disabled={!active}
+          />
+          {active && <DateShortcuts value={form.startDate} onPick={(startDate) => set({ startDate })} />}
+          <p className="text-xs text-slate-500">
+            {active ? 'Kalau tanggal masuk diubah, tanggal keluar ikut bergeser. Periksa lagi tanggal keluar.' : 'Sewa sudah selesai: tanggal masuk tidak bisa diubah lagi. Kalau salah, beri tahu pemilik.'}
+          </p>
+        </div>
+        <div className="space-y-1">
+          <Input
+            label="Tanggal keluar"
+            type="date"
+            className={FIELD}
+            value={plan.checkoutDate}
+            // a guest who already left cannot leave on a day that has yet to come
+            max={active ? undefined : today}
+            onChange={(e) => set({ checkoutDate: e.target.value })}
+            disabled={!checkoutEditable(base.lease)}
+          />
+          {checkoutEditable(base.lease) && <DateShortcuts value={plan.checkoutDate} onPick={(checkoutDate) => set({ checkoutDate })} tomorrow={active} />}
+          <p className="text-xs text-slate-500">
+            {checkoutEditable(base.lease) ? 'Hari penyewa keluar (check-out).' : 'Tanggal keluar sewa ini tidak tercatat, jadi tidak bisa diubah di sini.'}
+          </p>
+        </div>
 
         {invoice ? (
           <div className="space-y-1">
@@ -227,6 +269,15 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
         )}
 
         <MoneyInput label="Deposit disepakati" className={FIELD} value={form.deposit} onChange={(deposit) => set({ deposit })} />
+        {depositPayment && (
+          <MoneyInput
+            label="Deposit diterima"
+            className={FIELD}
+            value={form.depositReceived ?? 0}
+            onChange={(depositReceived) => set({ depositReceived })}
+            hint={`Uang jaminan yang benar-benar diterima ${formatDate(depositPayment.paid_at)} · ${PAYMENT_METHOD_LABEL[depositPayment.method]}${depositPayment.proof_path ? '. Kalau jumlahnya diubah, foto bukti dicek ulang.' : ''}`}
+          />
+        )}
 
         {payment ? (
           <MoneyInput
@@ -241,7 +292,7 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
             <div className="space-y-1" data-testid="koreksi-payments">
               <p className="text-sm font-medium text-slate-700">Uang sewa diterima</p>
               {base.payments.length === 0 ? (
-                <p className="text-sm text-slate-600">Belum ada uang yang tercatat. Catat lewat tombol “Catat pembayaran”.</p>
+                <p className="text-sm text-slate-600">Belum ada uang yang tercatat. Catat lewat tombol “{simple ? 'Terima pembayaran' : 'Catat pembayaran'}”.</p>
               ) : (
                 <>
                   <ul className="rounded-lg bg-slate-50 px-3 py-2 text-base">
@@ -297,12 +348,12 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
 
         <StayConfirm state={confirm} showError={tried} />
 
-        {plan.error && (
+        {!simple && plan.error && (
           <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-base text-red-800" data-testid="koreksi-error">
             {plan.error}
           </p>
         )}
-        {failure && (
+        {!simple && failure && (
           <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-base text-red-800" data-testid="koreksi-failure">
             {failure.message}
           </p>
@@ -310,9 +361,15 @@ export function CorrectionModal({ onClose, lease, invoices, payments, leases, te
         {/* SPEC 7.38: apart from Save and smaller. Owner/admin cancel with "Batalkan sewa" on the lease page. */}
         {active && !actions.isAdmin && !failure?.partial && (
           <div className="mt-8 border-t-2 border-slate-200 pt-6">
-            <Button variant="outline" className="border-red-700 text-red-700" onClick={() => setScreen('cancel')} disabled={saving}>
-              Batalkan check-in ini
-            </Button>
+            {checkinTooOldToCancel(base.lease, today) ? (
+              <p className="text-sm text-slate-700" data-testid="batal-checkin-lama">
+                {CANCEL_CHECKIN_TOO_OLD_MESSAGE}
+              </p>
+            ) : (
+              <Button variant="outline" className="border-red-700 text-red-700" onClick={() => setScreen('cancel')} disabled={saving}>
+                Batalkan check-in ini
+              </Button>
+            )}
           </div>
         )}
       </div>

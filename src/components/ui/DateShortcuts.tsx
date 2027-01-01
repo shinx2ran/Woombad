@@ -9,8 +9,9 @@ export function DateShortcuts({ value, onPick, tomorrow = false, min }: { value:
   if (!simple) return null
   const today = todayISO()
   const days = [{ label: 'Hari ini', date: today }, ...(tomorrow ? [{ label: 'Besok', date: addDaysISO(today, 1) }] : [])].filter((d) => !min || d.date >= min)
+  // 12 px clear of the date field above (SPEC 7.38): a slipped tap meant for the field must not pick today
   return (
-    <div className="flex flex-wrap gap-3">
+    <div className="mt-3 flex flex-wrap gap-3">
       {days.map((d) => (
         <button
           key={d.label}

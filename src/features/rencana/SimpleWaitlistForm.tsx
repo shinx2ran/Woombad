@@ -1,19 +1,26 @@
 import { useRef, useState } from 'react'
 import { ChevronDown, ChevronUp, Minus, Plus } from 'lucide-react'
 import { useDirtyWhile } from '../../app/dirtyState'
+import { useBackStep, useLeaveGuard } from '../../components/ui/backSteps'
+import { SlowNote } from '../../components/ui/ConfirmSave'
+import { DiscardDialog } from '../../components/ui/Modal'
 import { addDaysISO } from '../../domain/period'
 import { terbilangRupiah } from '../../domain/terbilang'
-import { formatNumber, normalizePhone, parseRupiah, todayISO } from '../../lib/format'
+import { MAX_AMOUNT, formatNumber, normalizePhone, parseRupiah, todayISO } from '../../lib/format'
 import { PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL, type PeriodType, type Property, type WaitlistEntry } from '../../types/db'
 import { StayConfirm } from '../leases/StayConfirm'
 import { useStayConfirm } from '../leases/useStayConfirm'
+import { useFormDraft, useKeepDraft } from '../../lib/formDraft'
+import { useOrg } from '../../hooks/useOrg'
 import { KtpScanButton } from '../scanner/KtpScanButton'
 import type { KtpScanValues } from '../scanner/ktpScanValues'
+import type { ScanPrefill } from '../scanner/types'
+import { isOtherName, isOtherPersonCard, otherCardMessage } from '../quick/quickCheckIn'
 import { BigField, Choice, ScreenTop } from './SimpleParts'
 import { FIELD_ERROR, FIELD_INPUT, FIELD_LABEL, PRIMARY_BUTTON, SECONDARY_BUTTON } from './simpleClasses'
 import { useRencanaActions } from './useRencanaActions'
 import { compactNik, emptyWaitlistForm, entryToForm, validateWaitlistForm, type WaitlistForm } from './waitlist'
-import { STEPPER_MAX, checkoutDayFor, dayText, waitlistWarnings } from './waitlistSimple'
+import { STEPPER_MAX, checkoutDayFor, dayText, toScanPrefill, waitlistWarnings } from './waitlistSimple'
 
 /** 'Mau masuk kapan?'; null = not answered yet (a new entry: no day is assumed for her) */
 type When = 'asap' | 'today' | 'tomorrow' | 'other' | null
@@ -44,10 +51,30 @@ export function SimpleWaitlistForm({
   onSaved: (entry: WaitlistEntry) => void
 }) {
   const actions = useRencanaActions()
+  const { org } = useOrg()
   const today = todayISO()
   useDirtyWhile(true)
-  const [form, setForm] = useState<WaitlistForm>(() => (entry ? entryToForm(entry, today) : emptyWaitlistForm(today, propertyId)))
-  const [when, setWhen] = useState<When>(() => (entry ? whenOf(form, today) : null))
+  // SPEC 7.38: a new entry not saved yet is kept on the phone, and comes back after the app was closed
+  const draft = useFormDraft<{ form: WaitlistForm; when: When }>(entry ? null : `waitlist.${org?.id ?? ''}`)
+  const blank = (): { form: WaitlistForm; when: When } => {
+    const stored = entry ? entryToForm(entry, today) : emptyWaitlistForm(today, propertyId)
+    return { form: stored, when: entry ? whenOf(stored, today) : null }
+  }
+  const [initial] = useState(blank)
+  const [restored, setRestored] = useState(draft.restored !== null)
+  // a restored entry keeps the day that was meant: "Besok" picked yesterday is today now, not tomorrow again
+  // ("Secepatnya" has no day of its own)
+  const [form, setForm] = useState<WaitlistForm>(() => {
+    const kept = draft.restored
+    if (!kept) return initial.form
+    return kept.when === 'asap' ? { ...kept.form, wantedFrom: today } : kept.form
+  })
+  const [when, setWhen] = useState<When>(() => {
+    const kept = draft.restored
+    if (!kept) return initial.when
+    return kept.when === null ? null : whenOf(kept.form, today)
+  })
+  useKeepDraft(draft.keep, form.name.trim() || form.phone || form.nik || form.notes || form.tenantPrefill ? { form, when } : null)
   const [more, setMore] = useState(() => Boolean(form.maxPrice || form.roomNote))
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -55,7 +82,37 @@ export function SimpleWaitlistForm({
   // a second tap before the button is drawn disabled must not save twice
   const busy = useRef(false)
 
+  // SPEC 7.38: "Kembali", the phone's back button, and a tab or link ask once before they throw a filled-in form away
+  /** the question is open; with `proceed` / `stay` when a tab or link asked it */
+  const [asking, setAsking] = useState<{ proceed?: () => void; stay?: () => void } | null>(null)
+  const dirty = JSON.stringify([form, when]) !== JSON.stringify([initial.form, initial.when])
+  const back = () => (dirty ? setAsking({}) : onBack())
+  const keep = () => {
+    asking?.stay?.()
+    setAsking(null)
+  }
+  const discard = () => {
+    draft.finish()
+    if (asking?.proceed) asking.proceed()
+    else onBack()
+  }
+  useBackStep(true, back)
+  useLeaveGuard(dirty, (proceed, stay) => setAsking({ proceed, stay }))
+
   const set = <K extends keyof WaitlistForm>(key: K, value: WaitlistForm[K]) => setForm((f) => ({ ...f, [key]: value }))
+
+  // SPEC 7.38.3: another name typed over a stored entry's is another person: its NIK and card do not follow it. They
+  // come back with the first name; what was typed or scanned anew stays.
+  const renamed = entry !== null && isOtherName(form.name, entry.name, toScanPrefill(entry.tenant_prefill)?.full_name)
+  const [entryDropped, setEntryDropped] = useState(false)
+  if (renamed !== entryDropped) {
+    setEntryDropped(renamed)
+    const stored = initial.form
+    setForm((f) => {
+      if (!renamed) return { ...f, nik: f.nik || stored.nik, tenantPrefill: f.tenantPrefill ?? stored.tenantPrefill }
+      return { ...f, nik: compactNik(f.nik) === compactNik(stored.nik) ? '' : f.nik, tenantPrefill: JSON.stringify(f.tenantPrefill) === JSON.stringify(stored.tenantPrefill) ? null : f.tenantPrefill }
+    })
+  }
 
   const validation = validateWaitlistForm(form)
   const errors = {
@@ -79,7 +136,14 @@ export function SimpleWaitlistForm({
     if (periodType !== form.periodType) setForm((f) => ({ ...f, periodType, quantity: 1 }))
   }
 
-  const onScan = (values: KtpScanValues) =>
+  /** the last scan was another person's card than the form holds: nothing of it was taken */
+  const [otherCard, setOtherCard] = useState<string | null>(null)
+  const onScan = (values: KtpScanValues, _image: Blob | null, read?: ScanPrefill) => {
+    if (read && isOtherPersonCard(read, { idType: 'ktp', number: compactNik(form.nik), name: form.name }, { number: values.nik, name: values.fullName })) {
+      setOtherCard(otherCardMessage(read))
+      return false
+    }
+    setOtherCard(null)
     setForm((f) => ({
       ...f,
       name: values.fullName || f.name,
@@ -87,6 +151,7 @@ export function SimpleWaitlistForm({
       // more than the document type was read
       tenantPrefill: Object.keys(values.prefill).some((k) => k !== 'id_type') ? values.prefill : f.tenantPrefill,
     }))
+  }
 
   const submit = async () => {
     if (busy.current) return
@@ -106,7 +171,9 @@ export function SimpleWaitlistForm({
     setSaving(true)
     setFailure(null)
     try {
-      onSaved(entry ? await actions.updateEntry(entry, form) : await actions.addEntry(form))
+      const stored = entry ? await actions.updateEntry(entry, form) : await actions.addEntry(form)
+      draft.finish()
+      onSaved(stored)
     } catch (err) {
       setFailure(err instanceof Error ? err.message : 'Gagal menyimpan.')
     } finally {
@@ -122,9 +189,32 @@ export function SimpleWaitlistForm({
 
   return (
     <div className="space-y-5" data-testid="waitlist-simple-form">
-      <ScreenTop title={entry ? 'Ubah daftar tunggu' : 'Tambah daftar tunggu'} onBack={onBack} />
+      <ScreenTop title={entry ? 'Ubah daftar tunggu' : 'Tambah daftar tunggu'} onBack={back} />
+      {asking && <DiscardDialog onKeep={keep} onDiscard={discard} />}
+      {restored && (
+        <div className="space-y-3 rounded-xl bg-amber-50 p-4 text-lg text-amber-900" data-testid="draft-restored">
+          <p>Isian yang tadi belum disimpan dimunculkan lagi. Periksa dulu.</p>
+          <button
+            type="button"
+            className={SECONDARY_BUTTON}
+            onClick={() => {
+              setRestored(false)
+              setTouched(false)
+              setForm(initial.form)
+              setWhen(initial.when)
+            }}
+          >
+            Buang isian
+          </button>
+        </div>
+      )}
 
       <KtpScanButton engineLock="claude" current={{ fullName: form.name, nik: form.nik }} onResult={onScan} />
+      {otherCard && (
+        <p role="alert" className="rounded-xl bg-amber-100 p-4 text-lg font-semibold text-amber-900" data-testid="wl-other-card">
+          {otherCard}
+        </p>
+      )}
       {form.tenantPrefill && <p className="text-lg text-slate-800">KTP sudah difoto. Cocokkan nama dan NIK dengan kartunya.</p>}
 
       <BigField id="wl-name" label="Nama" error={touched ? errors.name : undefined}>
@@ -154,6 +244,12 @@ export function SimpleWaitlistForm({
       >
         <input id="wl-nik" inputMode="numeric" className={FIELD_INPUT} value={form.nik} onChange={(e) => set('nik', e.target.value)} autoComplete="off" maxLength={24} />
       </BigField>
+
+      {renamed && (initial.form.nik !== '' || initial.form.tenantPrefill !== null) && (
+        <p role="status" className="rounded-xl bg-amber-100 p-4 text-lg font-semibold text-amber-900" data-testid="wl-other-name">
+          Nama diganti menjadi orang lain: NIK dan KTP yang lama tidak dipakai. Isi NIK orang ini, atau biarkan kosong.
+        </p>
+      )}
 
       <div className="space-y-3">
         <p id="wl-when-label" className={FIELD_LABEL}>
@@ -251,7 +347,12 @@ export function SimpleWaitlistForm({
               autoComplete="off"
               className={FIELD_INPUT}
               value={form.maxPrice > 0 ? formatNumber(form.maxPrice) : ''}
-              onChange={(e) => set('maxPrice', Math.max(0, parseRupiah(e.target.value)))}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => {
+                const price = Math.max(0, parseRupiah(e.target.value))
+                // as in MoneyInput: a key held down is not a price
+                if (price <= MAX_AMOUNT) set('maxPrice', price)
+              }}
             />
           </BigField>
           <BigField id="wl-roomNote" label="Preferensi kamar">
@@ -281,6 +382,7 @@ export function SimpleWaitlistForm({
           Belum tersimpan: {failure} Tekan Simpan sekali lagi.
         </p>
       )}
+      <SlowNote saving={saving} />
       <button type="button" className={PRIMARY_BUTTON} disabled={saving} onClick={() => void submit()}>
         {saving ? 'Menyimpan…' : 'Simpan daftar tunggu'}
       </button>

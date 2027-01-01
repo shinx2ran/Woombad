@@ -10,6 +10,7 @@ vi.mock('../lib/supabase', async (importOriginal) => ({
 }))
 
 import { watchedFetch } from '../lib/supabase'
+import { rememberInputOnly } from '../lib/offline/userData'
 import { ErrorScreen } from './ErrorBoundary'
 
 describe('ErrorScreen (online)', () => {
@@ -47,6 +48,21 @@ describe('ErrorScreen (online)', () => {
     expect(screen.getByText('Server Woombad sedang dijeda karena lama tidak dipakai.')).toBeTruthy()
     expect(screen.getByText(/Restore project/)).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Keluar' })).toBeTruthy()
+  })
+
+  // SPEC 7.38: "Keluar" would clear the copy on her phone, and the server's settings are not hers to change
+  it('is one sentence and one "Coba lagi" for a "Hanya input" member', () => {
+    rememberInputOnly(true)
+    try {
+      render(<ErrorScreen error={new Error('TypeError: Failed to fetch')} />)
+      expect(screen.getByTestId('error-simple').textContent).toMatch(/Data belum bisa dimuat/)
+      expect(screen.queryByText(/Supabase/)).toBeNull()
+      expect(screen.getAllByRole('button').map((b) => b.textContent)).toEqual(['Coba lagi'])
+      fireEvent.click(screen.getByRole('button', { name: 'Coba lagi' }))
+      expect(window.location.reload).toHaveBeenCalled()
+    } finally {
+      rememberInputOnly(false)
+    }
   })
 
   it('keeps the generic text for other errors, without the Supabase hint', () => {

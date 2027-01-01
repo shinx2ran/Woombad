@@ -76,10 +76,10 @@ export function useDashboardData() {
     const occupancy = roomOccupancy(filteredRooms, leases.data, today)
 
     const monthRange = rangeForPreset('monthly', today)
-    const month = summarizeFinance(payments.data, expenses.data, invoices.data, monthRange, financePropertyIds, today, historyRows)
+    const month = summarizeFinance(payments.data, expenses.data, invoices.data, monthRange, financePropertyIds, today, historyRows, leases.data)
     const cmp = comparableRanges(monthRange, today, 'monthly')
-    const current = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.current, financePropertyIds, today, historyRows)
-    const previous = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.previous, financePropertyIds, today, historyRows)
+    const current = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.current, financePropertyIds, today, historyRows, leases.data)
+    const previous = summarizeFinance(payments.data, expenses.data, invoices.data, cmp.previous, financePropertyIds, today, historyRows, leases.data)
     const comparison = comparePeriods(current, previous)
 
     const unbilledLate = sumUnbilledLate(unbilledLateRent(filteredLeases, invoices.data, payments.data, today))
