@@ -56,6 +56,9 @@ export function ReportsPage() {
             <Link to="/laporan/cek-uang" className="inline-flex h-9 print:hidden items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
               <Banknote className="h-4 w-4 text-brand-600" aria-hidden /> Cek uang
             </Link>
+            <Link to="/laporan/riwayat-staf" className="inline-flex h-9 print:hidden items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
+              <History className="h-4 w-4 text-brand-600" aria-hidden /> Riwayat staf
+            </Link>
             <Link to="/tanya" className="inline-flex h-9 print:hidden items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
               <Sparkles className="h-4 w-4 text-brand-600" aria-hidden /> Tanya AI
             </Link>

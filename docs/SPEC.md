@@ -2651,3 +2651,43 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
   `features/intake/simpleLists.test.tsx`, `features/intake/checkoutLink.test.tsx`, `components/ErrorScreen.online.test.tsx`,
   `features/intake/loadFailed.test.tsx`, `features/outbox/OutboxPage.test.tsx`, `e2e/bibi-layar-besar.spec.ts`.
 
+
+### 7.39 Riwayat staf (1 Jan 2027)
+- **Permintaan pemilik**: "setiap kali bibi melakukan sesuatu di aplikasinya, saya punya catatan berurutan di sisi saya".
+- Halaman `/laporan/riwayat-staf` (`features/reports/StaffActivityPage.tsx`, logika `staffActivity.ts`), **hanya pemilik dan
+  admin**. Staf melihat "Tidak memiliki akses" tanpa ada yang dimuat; anggota "Hanya input" dialihkan ke Catat (7.38).
+  Dibuka dari Laporan, Cek uang, dan kartu di Dashboard. Gaya halaman pemilik, bukan layar besar.
+- **Sumber**: hanya `audit_log` (6.3). Tidak ada perubahan database. Kalimat satu baris data tetap dari
+  `settings/audit/auditSummary.ts`.
+- **Siapa**: anggota yang sekarang bukan pemilik/admin, ditambah yang sudah dikeluarkan dan bukan pemilik/admin saat
+  dikeluarkan. Perubahan tanpa pengguna (operator, `check-proof`) tidak tampil. Filter **Semua staf** atau satu orang.
+- **Hari**: **Hari ini**, **Kemarin**, **7 hari** (awal), **30 hari**, menurut hari WIB. Terbaru di atas, per hari.
+  100 baris data, **Muat lebih banyak** +100, paling banyak 1000. Semua pilihan tersimpan di alamat.
+- **Satu baris per tindakan**: jam (WIB), siapa, apa, kamar dan penyewa, jumlah dan cara bayar, tanggal uang bila berbeda
+  dari hari dicatatnya. Koreksi ditulis sebelum → sesudah. **Dibatalkan**, **Tagihan dibatalkan**, dan **Dihapus** diberi
+  tanda. Yang tidak dikenali tetap tampil dengan kalimat umum; tidak ada baris data yang dibuang. Halaman ini tidak
+  menjumlahkan uang (itu tugas Cek uang).
+- **Penggabungan** (audit_log tidak punya nomor tindakan, jadi ini perkiraan): orang yang sama, jarak antarbaris paling
+  lama **20 detik** (`ACTION_GAP_MS`), dan sewa yang sama (atau penyewa yang sama selama sewanya belum ada). Tetap jadi
+  tindakan terpisah: pembayaran kedua dengan jenis sama untuk tagihan yang sama; jumlah yang diubah dua kali; apa pun yang
+  mengubah, membatalkan, atau menghapus baris yang baru dibuat (selain status tagihan dan unggahan foto); check-in,
+  check-out, pembatalan, atau tagihan kedua. Akibatnya:
+  - dua tindakan berbeda pada satu sewa dalam 20 detik yang tidak terkena aturan di atas (mis. terima pembayaran lalu
+    check-out, atau antrean offline yang terkirim sekaligus) bisa tampil sebagai satu baris; semua uangnya tetap disebut;
+  - satu simpan yang sangat lambat (lebih dari 20 detik antarlangkah) bisa tampil sebagai dua baris;
+  - pengeluaran tanpa sewa selalu satu baris per catatan, juga yang disimpan sekaligus.
+  Aksi paling awal di halaman yang mungkin terpotong batas muatan ditahan sampai **Muat lebih banyak**.
+- **Hanya uang**: pembayaran, pengeluaran, tagihan, biaya, deposit, check-in (harga), dan perubahan harga atau total.
+  **Hanya perubahan & pembatalan**: data tersimpan yang diganti, dibatalkan, di-void, atau dihapus. Mengisi yang tadinya
+  kosong (plat, rencana keluar, HP) dan akibat wajar suatu tindakan (status tagihan sesudah dibayar, akhir sewa sesudah
+  perpanjang atau check-out) bukan perubahan.
+- Ketuk baris → `/sewa/<id>` bila sewanya masih ada; selain itu bukan tautan. Nama kamar dan penyewa yang tampil adalah
+  yang sekarang (yang sudah dihapus: dari riwayat).
+- **Jam adalah saat catatan tiba di server.** Yang dicatat tanpa internet (7.35) memakai jam terkirimnya; ditulis juga di
+  halaman.
+- **Tidak ada jejaknya, jadi tidak tampil**: pesan chat Catat (`intake_messages`), unggah atau hapus foto tanpa perubahan
+  baris data, pemakaian scan/AI, membuka atau membagikan sesuatu (WA, nota), masuk/keluar akun, dan catatan offline yang
+  belum terkirim, ditahan, atau ditolak server.
+- **Perlu internet** (`audit_log` tidak disimpan di HP): tanpa internet tampil galat dengan **Coba lagi**. **Mode Demo
+  tidak mencatat riwayat**, jadi halamannya kosong dan menyebutnya.
+- Uji: `features/reports/staffActivity.test.ts`, `StaffActivityPage.test.tsx`, `e2e/riwayat-staf.spec.ts`.

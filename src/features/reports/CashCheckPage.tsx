@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowLeft, ChevronLeft, ChevronRight, ShieldOff } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, History, ShieldOff } from 'lucide-react'
 import { Button, Card, CardBody, EmptyState, ErrorState, Input, LoadingState, PageHeader, useToast } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
@@ -108,9 +108,14 @@ function CashCheck() {
         title="Cek uang"
         subtitle="Hitung tunai yang disetor, cocokkan transfer, dan lihat koreksi staf."
         actions={
-          <Link to="/laporan" className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
-            <ArrowLeft className="h-4 w-4" aria-hidden /> Laporan
-          </Link>
+          <>
+            <Link to="/laporan/riwayat-staf" className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
+              <History className="h-4 w-4 text-brand-600" aria-hidden /> Riwayat staf
+            </Link>
+            <Link to="/laporan" className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">
+              <ArrowLeft className="h-4 w-4" aria-hidden /> Laporan
+            </Link>
+          </>
         }
       />
 
