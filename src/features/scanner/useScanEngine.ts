@@ -23,6 +23,8 @@ export interface ScanEngineContext {
   /** owner/admin see what a Claude scan cost (SPEC 7.17) */
   showsCost: boolean
   online: boolean
+  /** a "Hanya input" member: the reader is locked to Claude and the panel is drawn large */
+  inputOnly: boolean
   /** after a Claude scan: Mode Demo writes the sample cost row; both modes refresh the Kredit Claude card */
   recordClaudeScan: (result: DocumentScanResult) => Promise<void>
 }
@@ -31,7 +33,7 @@ export interface ScanEngineContext {
 export const USAGE_REFRESH_DELAY_MS = 1500
 
 export function useScanEngine(): ScanEngineContext {
-  const { org, role, repo, isLocalMode } = useOrg()
+  const { org, role, repo, isLocalMode, inputOnly } = useOrg()
   const { session } = useAuth()
   const invalidate = useInvalidate()
   const online = useOnline()
@@ -61,6 +63,7 @@ export function useScanEngine(): ScanEngineContext {
     isLocalMode,
     showsCost: role === 'owner' || role === 'admin',
     online,
+    inputOnly,
     recordClaudeScan,
   }
 }

@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Insert, Row, TableName, Update } from '../../types/db'
-import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
@@ -19,7 +19,7 @@ import {
   normalizeCode,
 } from './types'
 import type { MemberRole } from '../../types/db'
-import { isAlreadyStored, isProofFile } from './proofFiles'
+import { isAlreadyStored, isNewOnlyFile, isProofFile } from './proofFiles'
 
 /** The parts of a PostgREST/Postgres error worth reading (Postgres puts "still referenced" in details). */
 export interface DbError {
@@ -181,7 +181,7 @@ export class SupabaseRepo implements Repo {
   async uploadFile(bucket: StorageBucket, path: string, file: Blob, contentType?: string): Promise<string | null> {
     // a proof photo is never overwritten; "already there" means this very upload arrived before (SPEC 7.36)
     const proof = isProofFile(bucket, path)
-    const { error } = await this.sb.storage.from(bucket).upload(path, file, { upsert: !proof, contentType })
+    const { error } = await this.sb.storage.from(bucket).upload(path, file, { upsert: !isNewOnlyFile(bucket, path), contentType })
     if (error && !(proof && isAlreadyStored(error.message))) throw new Error(translateDbError(error))
     return path
   }
@@ -227,5 +227,16 @@ export class SupabaseRepo implements Repo {
     // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was written
     if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
     if (error) throw new Error(translateDbError(error))
+  }
+
+  async cancelMistakenCheckin(leaseId: string, expectedStart: string): Promise<CancelCheckinResult> {
+    const { data, error } = await this.sb.rpc('cancel_mistaken_checkin', { p_lease_id: leaseId, p_expected_start: expectedStart })
+    // SQLSTATE WB002: the check-in day changed since the screen read it; nothing was written
+    if (error?.code === 'WB002') throw new StaleWriteError(error.message)
+    // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was written
+    if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
+    if (error) throw new Error(translateDbError(error))
+    const result = (data ?? {}) as Partial<CancelCheckinResult>
+    return { payments_kept: Number(result.payments_kept ?? 0), amount_kept: Number(result.amount_kept ?? 0), invoices_voided: Number(result.invoices_voided ?? 0) }
   }
 }

@@ -766,6 +766,21 @@ create table if not exists public.waitlist (
   foreign key (org_id, property_id) references public.properties (org_id, id) on delete set null (property_id),
   foreign key (org_id, lease_id) references public.leases (org_id, id) on delete set null (lease_id)
 );
+-- Calon penyewa's data kept for the check-in (the create above is a no-op on an existing installation): the NIK, exactly
+-- 16 digits, and what the KTP scan or the form already holds (tenant_prefill, a JSON object of at most 4000 bytes).
+-- Front-desk data like the rest of the row, so the policies stay as they are. Added without dropping anything.
+alter table public.waitlist add column if not exists nik text;
+alter table public.waitlist add column if not exists tenant_prefill jsonb;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.waitlist'::regclass and conname = 'waitlist_nik_check') then
+    alter table public.waitlist add constraint waitlist_nik_check check (nik is null or nik ~ '^[0-9]{16}$');
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.waitlist'::regclass and conname = 'waitlist_tenant_prefill_check') then
+    alter table public.waitlist add constraint waitlist_tenant_prefill_check
+      check (tenant_prefill is null or (jsonb_typeof(tenant_prefill) = 'object' and octet_length(tenant_prefill::text) <= 4000));
+  end if;
+end $$;
 
 -- Data historis (SPEC 7.34): income recorded in the owner's previous app, kept row by row as it was (kos, room and tenant
 -- are plain text: the old periods overlap and the room names do not always match, so the rows cannot become Woombad
@@ -1031,6 +1046,19 @@ begin
      and not public.can_correct_terms(old.org_id) then
     raise exception 'Hanya pemilik/admin yang dapat mengubah tanggal mulai sewa.';
   end if;
+  -- an ended lease's check-out was a real event: moving it is a correction (revise_checkout). The checkout itself moves
+  -- an ACTIVE lease to ended and stays open to every member. Reopening an ended lease would be the way around this rule
+  -- (reopen, change the dates, end it again), so it is refused to the same callers; no screen does it.
+  if auth.uid() is not null and old.status = 'ended'
+     and (new.checkout_date is distinct from old.checkout_date
+       or new.end_date is distinct from old.end_date
+       or new.status is distinct from old.status)
+     and not public.can_correct_terms(old.org_id) then
+    if new.status is distinct from old.status then
+      raise exception 'Hanya pemilik/admin yang dapat membuka kembali atau membatalkan sewa yang sudah selesai.';
+    end if;
+    raise exception 'Hanya pemilik/admin yang dapat mengubah tanggal check-out.';
+  end if;
   return new;
 end $$;
 
@@ -1104,7 +1132,8 @@ create trigger payments_proof_guard
 -- column added later is guarded until it is listed. They compare whole rows, so the firing order does not matter: what
 -- other triggers set (updated_at, the proof columns, the derived invoice status) is left out of the comparison.
 -- Payments: amount, paid_at, method and notes. The proof columns are payments_proof_guard's (above), which also turns a
--- checked proof back to 'pending' when the amount changes.
+-- checked proof back to 'pending' when the amount changes. The method never moves to or from 'deposit': cash turned into a
+-- deposit deduction (or back) would show in neither the cash count nor the bank statement.
 create or replace function public.payments_correction_guard()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
@@ -1114,6 +1143,10 @@ begin
      and (to_jsonb(new) - free) is distinct from (to_jsonb(old) - free) then
     raise exception 'Hanya jumlah, tanggal, metode, dan catatan pembayaran yang dapat dikoreksi.';
   end if;
+  if auth.uid() is not null and not public.is_org_admin(old.org_id)
+     and (new.method = 'deposit') is distinct from (old.method = 'deposit') then
+    raise exception 'Hanya pemilik/admin yang dapat mengubah metode pembayaran dari atau ke potong jaminan.';
+  end if;
   return new;
 end $$;
 
@@ -1122,19 +1155,22 @@ create trigger payments_correction_guard
   before update on public.payments
   for each row execute function public.payments_correction_guard();
 
--- Invoices: the amounts, the period dates, due_date and notes. The status follows the payments (invoices_recalc, and
--- recalc_invoice_status when any member records a payment), so a change between unpaid/partial/paid passes: whatever the
--- client sent is recomputed. Voiding an invoice, or bringing a void one back, stays with owners/admins.
+-- Invoices: the amounts, the period dates with their quantity (number of periods), due_date and notes. The status follows
+-- the payments (invoices_recalc, and recalc_invoice_status when any member records a payment), so a change between
+-- unpaid/partial/paid passes: whatever the client sent is recomputed. Voiding an invoice, or bringing a void one back, stays with owners/admins; the one exception
+-- is cancel_mistaken_checkin (below), whose security definer body runs as the owner of the table. A client always writes
+-- as the role authenticated, so it can never reach that branch itself.
 create or replace function public.invoices_correction_guard()
 returns trigger language plpgsql set search_path = public, pg_temp as $$
 declare
   free constant text[] := array['base_amount', 'addons_amount', 'extra_amount', 'discount_amount', 'total_amount',
-    'period_start', 'period_end', 'due_date', 'notes', 'status', 'updated_at'];
+    'period_start', 'period_end', 'quantity', 'due_date', 'notes', 'status', 'updated_at'];
 begin
   if auth.uid() is null or public.is_org_admin(old.org_id) then
     return new;
   end if;
-  if (new.status = 'void') is distinct from (old.status = 'void') then
+  if (new.status = 'void') is distinct from (old.status = 'void')
+     and not (new.status = 'void' and current_user = (select pg_get_userbyid(c.relowner) from pg_class c where c.oid = tg_relid)) then
     raise exception 'Hanya pemilik/admin yang dapat membatalkan tagihan.';
   end if;
   if (to_jsonb(new) - free) is distinct from (to_jsonb(old) - free) then
@@ -1317,6 +1353,73 @@ begin
            else btrim(notes, E' \t\r\n') || E'\n' || v_note
          end
    where id = l.id;
+end $$;
+
+-- ---------- check-in entered by mistake ----------
+-- Cancels a lease that should never have been saved. The lease row gets what the app's cancelLease writes: status
+-- 'cancelled' and end_date = min(end_date, yesterday), never before start_date (today = the day in WIB); checkout_date stays
+-- as it is, and a line is added to the notes. Invoices without any payment are voided. An invoice with a payment, and every
+-- payment (the deposit too), stays exactly as it is: money is never erased, the owner settles it. Returns
+-- { payments_kept, amount_kept, invoices_voided } for the screen.
+-- Security definer, unlike redate_lease and revise_checkout: a corrector may not void invoices, and this function is the
+-- only way through that rule (invoices_correction_guard). Row-level security therefore does not apply here, so the caller is
+-- checked against the lease's own organisation before anything is read or locked; someone who is no member is told the
+-- same as for a lease that does not exist. auth.uid() is still the caller, so the history names him.
+-- SQLSTATE WB002 = the start date changed since the screen read it: nothing is written.
+create or replace function public.cancel_mistaken_checkin(p_lease_id uuid, p_expected_start date)
+returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  l public.leases%rowtype;
+  v_org uuid;
+  v_payments int;
+  v_amount bigint;
+  v_voided int;
+  v_note text;
+  v_months constant text[] := array['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'];
+  v_today constant date := (now() at time zone 'Asia/Jakarta')::date;
+begin
+  select org_id into v_org from public.leases where id = p_lease_id;
+  if v_org is null or (auth.uid() is not null and not public.is_org_member(v_org)) then
+    raise exception 'Sewa tidak ditemukan.';
+  end if;
+  if auth.uid() is not null and not public.can_correct_terms(v_org) then
+    raise exception 'Hanya pemilik/admin yang dapat membatalkan check-in.';
+  end if;
+  if p_expected_start is null then
+    raise exception 'Data pembatalan check-in tidak lengkap.';
+  end if;
+  select * into l from public.leases where id = p_lease_id for update;
+  if not found then
+    raise exception 'Sewa tidak ditemukan.';
+  end if;
+  if l.status <> 'active' then
+    raise exception 'Sewa ini sudah selesai atau sudah dibatalkan.';
+  end if;
+  if l.start_date <> p_expected_start then
+    raise exception using errcode = 'WB002', message = 'Tanggal masuk sewa ini baru saja diubah dari perangkat lain. Periksa data terbaru di layar, lalu coba lagi.';
+  end if;
+  -- a payment being saved on another phone holds its invoice: wait for it, so the statements below see it
+  perform 1 from public.invoices where lease_id = l.id for update;
+
+  update public.invoices i set status = 'void'
+   where i.lease_id = l.id and i.status <> 'void'
+     and not exists (select 1 from public.payments p where p.invoice_id = i.id);
+  get diagnostics v_voided = row_count;
+  select count(*), coalesce(sum(p.amount), 0) into v_payments, v_amount from public.payments p
+   where p.lease_id = l.id or p.invoice_id in (select i.id from public.invoices i where i.lease_id = l.id);
+
+  -- e.g. 'Check-in dibatalkan karena salah input (1 Jan 2027)'
+  v_note := 'Check-in dibatalkan karena salah input (' || extract(day from v_today) || ' ' || v_months[extract(month from v_today)::int]
+    || ' ' || extract(year from v_today) || ')';
+  update public.leases
+     set status = 'cancelled',
+         end_date = greatest(start_date, least(end_date, v_today - 1)),
+         notes = case
+           when nullif(btrim(coalesce(notes, ''), E' \t\r\n'), '') is null then v_note
+           else btrim(notes, E' \t\r\n') || E'\n' || v_note
+         end
+   where id = l.id;
+  return jsonb_build_object('payments_kept', v_payments, 'amount_kept', v_amount, 'invoices_voided', v_voided);
 end $$;
 
 -- ---------- double booking (SPEC 2b.8, 7.7) ----------
@@ -1868,6 +1971,7 @@ grant execute on function public.remove_member(uuid, uuid) to authenticated;
 grant execute on function public.recalc_invoice_status(uuid) to authenticated;
 grant execute on function public.redate_lease(uuid, date, date, date, jsonb, text) to authenticated;
 grant execute on function public.revise_checkout(uuid, date, date) to authenticated;
+grant execute on function public.cancel_mistaken_checkin(uuid, date) to authenticated;
 -- policy and trigger helpers are evaluated as the calling role and must stay executable
 grant execute on function public.is_org_member(uuid) to authenticated;
 grant execute on function public.is_org_admin(uuid) to authenticated;

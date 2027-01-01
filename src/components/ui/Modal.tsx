@@ -1,9 +1,11 @@
 import { Component, useEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
-import { X } from 'lucide-react'
+import { ArrowLeft, X } from 'lucide-react'
 import { clsx } from 'clsx'
 import { useDirtyWhile } from '../../app/dirtyState'
 import { fitToVisibleArea, revealFocusedField } from './keyboardSafe'
 import { EASE_IOS, EASE_OUT_QUICK, EXIT_MS, copyForExit, prepareExitStyles, type ExitCopy } from './motion'
+import { useSimpleUi } from './simpleUi'
+import { useSettled } from './useSettled'
 
 export interface ModalProps {
   open: boolean
@@ -22,7 +24,10 @@ export interface ModalProps {
  */
 export function Modal({ open, onClose, title, children, footer, size = 'md' }: ModalProps) {
   useDirtyWhile(open)
+  const { simple } = useSimpleUi()
   const overlayRef = useRef<HTMLDivElement>(null)
+  // SPEC 7.38: the buttons of a sheet that just changed what it asks take no tap for a moment
+  const settled = useSettled(open && typeof title === 'string' ? title : open)
   useEffect(() => {
     if (!open || !overlayRef.current) return
     prepareExitStyles()
@@ -44,6 +49,8 @@ export function Modal({ open, onClose, title, children, footer, size = 'md' }: M
   // while the sheet is still rising the dimming already covers the screen: the second tap of a double tap on the
   // button that opened it would land there and close it again (iOS ignores taps on a sheet that is still presenting)
   const onBackdropClick = (event: MouseEvent<HTMLDivElement>) => {
+    // a "Hanya input" member leaves with "Kembali" only: a tap beside the sheet would lose what was typed
+    if (simple) return
     const panel = event.currentTarget.nextElementSibling
     if (panel?.getAnimations?.().some((a) => a.playState === 'running')) return
     onClose()
@@ -63,11 +70,24 @@ export function Modal({ open, onClose, title, children, footer, size = 'md' }: M
               widths[size],
             )}
           >
-            <div className="flex shrink-0 touch-pinch-zoom items-center justify-between border-b border-slate-100 px-4 py-3">
-              <h2 className="text-base font-semibold text-slate-900">{title}</h2>
-              <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Tutup">
-                <X className="h-5 w-5" />
-              </button>
+            <div
+              className={clsx(
+                'flex shrink-0 touch-pinch-zoom border-b border-slate-100 px-4 py-3',
+                // SPEC 7.38: the same place on every screen, "Kembali" top-left and then what the sheet is for
+                simple ? 'flex-col items-start gap-2' : 'items-center justify-between',
+              )}
+            >
+              {simple && (
+                <button type="button" onClick={onClose} className="flex min-h-14 items-center gap-2 rounded-lg border-2 border-slate-500 bg-white px-4 text-lg font-semibold text-slate-900">
+                  <ArrowLeft className="h-6 w-6" aria-hidden /> Kembali
+                </button>
+              )}
+              <h2 className="modal-title text-base font-semibold text-slate-900">{title}</h2>
+              {!simple && (
+                <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Tutup">
+                  <X className="h-5 w-5" />
+                </button>
+              )}
             </div>
             <div
               className="flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-4 py-4 group-data-compact:flex-none group-data-compact:overflow-visible"
@@ -76,7 +96,11 @@ export function Modal({ open, onClose, title, children, footer, size = 'md' }: M
             >
               {children}
             </div>
-            {footer && <div className="flex shrink-0 touch-pinch-zoom justify-end gap-2 border-t border-slate-100 px-4 py-3">{footer}</div>}
+            {footer && (
+              <div inert={simple && !settled} className="modal-footer flex shrink-0 touch-pinch-zoom justify-end gap-2 border-t border-slate-100 px-4 py-3">
+                {footer}
+              </div>
+            )}
           </div>
         </div>
       )}

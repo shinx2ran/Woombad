@@ -11,7 +11,8 @@ const cards = (page: Page) => page.getByTestId('intake-card')
 const box = (page: Page) => page.getByLabel('Pesan', { exact: true })
 const mine = (page: Page) => page.getByTestId('chat-user')
 const answers = (page: Page) => page.getByTestId('chat-assistant')
-const sendButton = (page: Page) => page.getByRole('button', { name: 'Kirim', exact: true })
+// "Kirim pesan" is the worded button of a "Hanya input" member (SPEC 7.38)
+const sendButton = (page: Page) => page.getByRole('button', { name: /^Kirim( pesan)?$/ })
 
 /** a 1×1 picture standing for the photo of a receipt */
 const PHOTO = {
@@ -172,6 +173,10 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await save.click()
     await page.getByRole('dialog').getByRole('checkbox', { name: /^Uang Rp.+ sudah saya terima/ }).check()
     await page.getByRole('dialog').getByRole('button', { name: /^Simpan · terima Rp/ }).click()
+    // SPEC 7.38: the entry in one sentence first, then "Tersimpan"
+    await expect(page.getByRole('dialog').getByTestId('confirm-sentence')).toContainText('Kamar A3')
+    await page.getByRole('dialog').getByRole('button', { name: 'Simpan', exact: true }).click()
+    await page.getByTestId('saved-screen').getByRole('button', { name: 'Kembali ke awal' }).click()
     await expect(answers(page).filter({ hasText: 'Tersimpan: check-in kamar A3, Imran' })).toBeVisible()
     await page.goto('/pengaturan/riwayat-catat')
     await page.waitForURL(/\/catat$/)

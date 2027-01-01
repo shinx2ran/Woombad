@@ -4,6 +4,8 @@ import { Button, CountInput, Input, Modal, MoneyInput, Select, Textarea, useToas
 import type { Property, WaitlistEntry } from '../../types/db'
 import { PERIOD_UNIT_LABEL } from '../../types/db'
 import { PeriodTypePicker } from '../leases/components'
+import { KtpScanButton } from '../scanner/KtpScanButton'
+import type { KtpScanValues } from '../scanner/ktpScanValues'
 import { useRencanaActions } from './useRencanaActions'
 import { validateWaitlistForm, type WaitlistForm } from './waitlist'
 
@@ -28,6 +30,13 @@ export function WaitlistFormModal({ entry, initial, properties, focusPhone, onCl
   const errors = validateWaitlistForm(form)
   const set = <K extends keyof WaitlistForm>(key: K, value: WaitlistForm[K]) => setForm((f) => ({ ...f, [key]: value }))
   const unit = PERIOD_UNIT_LABEL[form.periodType]
+  const onScan = (values: KtpScanValues) =>
+    setForm((f) => ({
+      ...f,
+      name: values.fullName || f.name,
+      nik: values.nik || f.nik,
+      tenantPrefill: Object.keys(values.prefill).some((k) => k !== 'id_type') ? values.prefill : f.tenantPrefill,
+    }))
 
   const submit = async () => {
     setTouched(true)
@@ -63,6 +72,7 @@ export function WaitlistFormModal({ entry, initial, properties, focusPhone, onCl
       }
     >
       <div className="space-y-4" data-testid="waitlist-form">
+        <KtpScanButton current={{ fullName: form.name, nik: form.nik }} onResult={onScan} />
         <Input label="Nama" value={form.name} onChange={(e) => set('name', e.target.value)} required autoComplete="off" autoFocus={!focusPhone} error={touched ? errors.name : undefined} />
         <Input
           label="Nomor HP"
@@ -74,6 +84,16 @@ export function WaitlistFormModal({ entry, initial, properties, focusPhone, onCl
           autoFocus={focusPhone}
           error={touched ? errors.phone : undefined}
           hint="Untuk mengabari lewat WhatsApp bila ada kamar."
+        />
+        <Input
+          label="NIK"
+          inputMode="numeric"
+          value={form.nik}
+          onChange={(e) => set('nik', e.target.value)}
+          autoComplete="off"
+          maxLength={24}
+          error={touched ? errors.nik : undefined}
+          hint="16 angka, boleh dikosongkan."
         />
         {properties.length > 1 && (
           <Select

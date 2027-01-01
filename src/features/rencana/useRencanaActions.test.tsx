@@ -249,6 +249,21 @@ describe('daftar tunggu', () => {
     expect(waitlistError).toMatch(/tidak ditemukan/)
   })
 
+  it('a stay that exists although a later step failed books the entry too, so nobody checks the person in twice', async () => {
+    const entry = await actionsHook().addEntry(form())
+    const insert = repo.insert.bind(repo)
+    state.repo = {
+      ...repo,
+      insert: ((table, row) => (table === 'payments' ? Promise.reject(new Error('Pembayaran ditolak.')) : insert(table, row))) as OrgRepo['insert'],
+    }
+    const err = await actionsHook()
+      .bookStay(booking({ waitlistId: entry.id, paidAmount: 100_000 }))
+      .catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(QuickCheckInError)
+    const lease = (err as QuickCheckInError).lease!
+    expect(await repo.get('waitlist', entry.id)).toMatchObject({ status: 'booked', lease_id: lease.id })
+  })
+
   it('two phones: the second Pesan for the same waiting person is refused, in another room too, and the link stays', async () => {
     await repo.insert('rooms', { id: 'R2', property_id: 'P1', name: 'B1', floor: '1', price_daily: 100_000, price_weekly: null, price_monthly: null, status: 'active', notes: null })
     const phoneA = actionsHook()

@@ -410,6 +410,10 @@ export interface WaitlistEntry extends TimestampedRow {
   lease_id: string | null
   /** auth user who added it (DB default auth.uid()); null in demo mode */
   created_by: string | null
+  /** No. KTP, exactly 16 digits; absent on a server whose schema was not re-run yet */
+  nik?: string | null
+  /** what the KTP scan read (`ScanPrefill`), kept for the check-in; a JSON object of at most 4000 bytes */
+  tenant_prefill?: Record<string, string> | null
 }
 
 /**

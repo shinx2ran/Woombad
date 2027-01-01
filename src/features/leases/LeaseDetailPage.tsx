@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { BackLink } from '../../app/BackLink'
 import { clsx } from 'clsx'
 import { ArrowLeft, ArrowLeftRight, Ban, CalendarClock, CalendarPlus, Car, DoorOpen, FilePlus2, LogOut, MessageCircle, Pencil, PiggyBank, Plus, ReceiptText, Share2, Trash2, Wallet } from 'lucide-react'
@@ -18,9 +18,11 @@ import {
   LoadingState,
   PageHeader,
   StatCard,
+  useSimpleUi,
   useToast,
   type Column,
 } from '../../components/ui'
+import { SimpleLeaseView } from './SimpleLeaseView'
 import type { Invoice, LeaseAddon, Payment } from '../../types/db'
 import { PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { depositBalance, invoiceUnitLabel, isChargeInvoice, outstandingFor, paidAmountFor, paymentKindLabel, summarizeLeaseBilling } from '../../domain/billing'
@@ -73,6 +75,17 @@ export function LeaseDetailPage() {
   const toast = useToast()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
+  // SPEC 7.38: a "Hanya input" member sees a short view first; opened from a list of the first screen, closing the
+  // sheet goes back to that list
+  const { simple } = useSimpleUi()
+  const location = useLocation()
+  const fromList = useRef((location.state as { from?: string } | null)?.from === 'awal')
+  const [details, setDetails] = useState(false)
+  const leaveToList = () => {
+    if (!simple || !fromList.current) return
+    fromList.current = false
+    navigate(-1)
+  }
   const isAdmin = actions.isAdmin
   const today = todayISO()
 
@@ -339,12 +352,18 @@ export function LeaseDetailPage() {
   const shownPayments = paymentsFilter ? leasePayments.filter((p) => p.invoice_id === paymentsFilter) : leasePayments
   const invoiceNumber = (invId: string | null) => leaseInvoices.find((i) => i.id === invId)?.invoice_number
 
-  return (
+  const pageBody = (
     <>
       <div className="mb-2">
-        <BackLink to="/sewa" className="inline-flex items-center gap-1 text-sm text-slate-600 hover:text-brand-700">
-          <ArrowLeft className="h-4 w-4" /> Semua sewa
-        </BackLink>
+        {simple ? (
+          <Button variant="outline" icon={<ArrowLeft className="h-6 w-6" />} onClick={() => setDetails(false)}>
+            Kembali
+          </Button>
+        ) : (
+          <BackLink to="/sewa" className="inline-flex items-center gap-1 text-sm text-slate-600 hover:text-brand-700">
+            <ArrowLeft className="h-4 w-4" /> Semua sewa
+          </BackLink>
+        )}
       </div>
       <PageHeader
         title={`Kamar ${room?.name ?? '?'}`}
@@ -663,6 +682,29 @@ export function LeaseDetailPage() {
         </Card>
       </div>
 
+    </>
+  )
+
+  return (
+    <>
+      {simple && !details ? (
+        <SimpleLeaseView
+          lease={lease}
+          roomName={room?.name ?? '?'}
+          tenantName={tenant?.full_name}
+          owed={owed}
+          depositHeld={deposit.held}
+          addons={addons}
+          onPay={openInvoices.length > 0 ? () => openPay() : null}
+          onPayNext={isActive && openInvoices.length === 0 ? () => openNextInvoice(true) : null}
+          onCheckout={isActive ? () => setModal('checkout') : null}
+          onCorrect={actions.canEditLeaseTerms && lease.status !== 'cancelled' ? () => setModal('correct') : null}
+          onDetails={() => setDetails(true)}
+        />
+      ) : (
+        pageBody
+      )}
+
       {/* Modals */}
       <PaymentModal
         open={modal === 'pay'}
@@ -687,6 +729,9 @@ export function LeaseDetailPage() {
         payments={data.payments}
         expenses={data.expenses}
         actions={actions}
+        roomName={room?.name}
+        tenantName={tenant?.full_name}
+        partOfCheckout={depositFromCheckout}
       />
       {/* the fresh bill opens straight in the share modal so the owner can send it in one tap */}
       <NextInvoiceModal
@@ -702,6 +747,7 @@ export function LeaseDetailPage() {
         actions={actions}
         onCreated={setShareInvoice}
         payNow={payNow}
+        tenantName={tenant?.full_name}
       />
       {sharedInvoice && (
         <InvoiceShareModal
@@ -736,7 +782,10 @@ export function LeaseDetailPage() {
           moveDoneRef.current = false
           setModal(null)
           setPendingMove(null)
+          if (!pendingMove) leaveToList()
         }}
+        roomName={room?.name}
+        tenantName={tenant?.full_name}
         notice={
           pendingMove?.mode === 'useFirst'
             ? `Langkah 2 dari 3: check-out sewa lama tanggal ${formatDate(pendingMove.newStart, 'd MMM')} (sehari setelah malam terbayar terakhir). Sesudahnya form Sewa Baru terbuka.`
@@ -780,6 +829,7 @@ export function LeaseDetailPage() {
           payments={data.payments}
           expenses={data.expenses}
           actions={actions}
+          partOfCheckout={chargeFromCheckout}
           onClose={() => {
             // back to the checkout sheet when it was opened from there, so the settlement sees the open charge
             setModal(chargeFromCheckout && isActive ? 'checkout' : null)
@@ -835,7 +885,10 @@ export function LeaseDetailPage() {
 
       {modal === 'correct' && actions.canEditLeaseTerms && lease.status !== 'cancelled' && (
         <CorrectionModal
-          onClose={() => setModal(null)}
+          onClose={() => {
+            setModal(null)
+            leaveToList()
+          }}
           lease={lease}
           invoices={leaseInvoices}
           payments={data.payments}

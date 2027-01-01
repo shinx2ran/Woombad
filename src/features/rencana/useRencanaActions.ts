@@ -147,6 +147,11 @@ export function useRencanaActions() {
             const named = await freshConflict(room, input.startDate, input.periodType, periods, today).catch(() => null)
             throw new QuickCheckInError(named ?? err.message, err.createdTenant, null)
           }
+          // the stay exists although a later step failed: its daftar tunggu entry is booked all the same, or the same
+          // person would be checked in a second time (the failure itself is what is reported)
+          if (input.waitlistId && err instanceof QuickCheckInError && err.lease) {
+            await repo.update('waitlist', input.waitlistId, { status: 'booked', lease_id: err.lease.id }).catch(() => undefined)
+          }
           throw err
         }
         let waitlistError: string | null = null
@@ -182,7 +187,7 @@ export function useRencanaActions() {
 
     async function updateEntrySteps(entry: WaitlistEntry, form: WaitlistForm): Promise<WaitlistEntry> {
       try {
-        return await repo.update('waitlist', entry.id, formToWaitlistPatch(form))
+        return await repo.update('waitlist', entry.id, formToWaitlistPatch(form, entry))
       } finally {
         await invalidate('waitlist')
       }

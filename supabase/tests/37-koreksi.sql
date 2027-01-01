@@ -231,7 +231,6 @@ begin
     'invoice_type = ''charge'', period_type = null, base_amount = 0, extra_amount = 1500000, period_end = period_start'));
   perform zz.chk('closed', 'invoice period type', ifields, zz.kr_up('fixer', 'invoices', 'ia2', 'period_type = ''daily'''));
   perform zz.chk('closed', 'invoice number', ifields, zz.kr_up('fixer', 'invoices', 'ia2', 'invoice_number = ''INV-X'''));
-  perform zz.chk('closed', 'invoice quantity', ifields, zz.kr_up('fixer', 'invoices', 'ia2', 'quantity = 2'));
   perform zz.chk('closed', 'invoice total below what was paid', 'lebih kecil dari jumlah yang sudah dibayar', zz.kr_up('fixer', 'invoices', 'ia1', 'base_amount = 1000000, total_amount = 1000000'));
   perform zz.eq('closed', 'a claimed status is recomputed', 'val:unpaid', zz.val(f, format('update public.invoices set status = ''paid'' where id = %L returning status', zz.id('ia2'))));
   -- the other organisation, where he is staff without the flag

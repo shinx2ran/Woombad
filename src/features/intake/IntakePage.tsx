@@ -4,13 +4,14 @@
  * of the kos is saved without the form's Simpan button; the chat itself keeps its messages for 60 days.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useSearchParams } from 'react-router'
 import { BedDouble, DoorOpen, Wallet } from 'lucide-react'
 import { useDirtyWhile } from '../../app/dirtyState'
-import { Button, ErrorState, LoadingState, Modal, PageHeader, useToast } from '../../components/ui'
+import { Button, ErrorState, LoadingState, Modal, PageHeader, useSimpleUi, useToast } from '../../components/ui'
+import { WAITLIST_PATH } from '../../app/inputOnly'
 import { composeReply, continuesEntry, MAX_INTAKE_TEXT_CHARS, type IntakeEntry } from '../../domain/intake'
 import { useOrg } from '../../hooks/useOrg'
-import { useInvalidate } from '../../hooks/useTable'
+import { useInvalidate, useTable } from '../../hooks/useTable'
 import { todayISO } from '../../lib/format'
 import type { IntakeMessage, Room } from '../../types/db'
 import { ExpenseFormModal } from '../expenses/ExpenseFormModal'
@@ -19,6 +20,9 @@ import { roomDisplayState, sortRoomsNatural } from '../properties/roomUtils'
 import { prepareProofPhoto } from '../proof/proofUpload'
 import { QuickCheckInModal, type QuickCheckInInitial, type QuickCheckInSaved } from '../quick/QuickCheckInModal'
 import { useBoardData } from '../quick/useBoardData'
+import { inKosFilter } from '../rencana/waitlist'
+import { SimpleHome, SimpleStayList } from './SimpleHome'
+import { stayRows } from './simpleStays'
 import { ChatComposer } from './ChatComposer'
 import { ChatMessages } from './ChatMessages'
 import {
@@ -60,11 +64,15 @@ const PROOF_DROPPED_NOTE = 'Foto bukti dilepas karena isiannya berganti. Kirim u
 const isMoneyDoubt = (line: string) => /sewa|bayar|deposit|\bDP\b|lunas|harga|total|uang|Rp/i.test(line) && !/tidak disebut$/.test(line)
 
 export function IntakePage() {
-  const { org, properties, propertyFilterIds, inputOnly } = useOrg()
+  const { org, properties, propertyFilterIds, inputOnly, canCorrect } = useOrg()
+  // SPEC 7.38: a "Hanya input" member gets large buttons first and the chat under them
+  const { simple } = useSimpleUi()
+  const waitlist = useTable('waitlist')
   const data = useBoardData()
   const toast = useToast()
   const invalidate = useInvalidate()
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const today = todayISO()
   const { messages, state, post, update, owner, loading, loaded } = useChat()
@@ -86,11 +94,20 @@ export function IntakePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
 
-  // the newest message stays in view
+  // the newest message stays in view; with the buttons on top (SPEC 7.38) only a message that just arrived is shown
+  const seen = useRef<number | null>(null)
   useEffect(() => {
-    const page = document.scrollingElement
-    if (page) page.scrollTop = page.scrollHeight
-  }, [messages.length, state.reading])
+    if (!simple) {
+      const page = document.scrollingElement
+      if (page) page.scrollTop = page.scrollHeight
+      return
+    }
+    if (loading) return
+    if (seen.current !== null && messages.length > seen.current) {
+      document.querySelector('[aria-label="Percakapan"] > li:last-child')?.scrollIntoView?.({ block: 'nearest' })
+    }
+    seen.current = messages.length
+  }, [messages.length, state.reading, simple, loading])
 
   // the verdict on a saved payment's proof photo, once the payment row carries one (check-proof, SPEC 7.36)
   useEffect(() => {
@@ -292,11 +309,15 @@ export function IntakePage() {
   const freeRooms = sheet?.kind === 'pickRoom' ? rooms.filter((r) => r.status !== 'maintenance' && stateOf(r).occupancy !== 'occupied') : []
   const quickClass = '!h-9 !px-3'
 
-  return (
-    <div className="flex min-h-[calc(100dvh-12rem)] flex-col md:min-h-[calc(100dvh-8rem)]">
-      <PageHeader title="Catat" subtitle="Tulis atau tempel pesan, periksa isiannya, baru simpan." />
+  const layar = simple ? searchParams.get('layar') : null
+  const listKind = layar === 'keluar' || (layar === 'ubah' && canCorrect) ? layar : null
+  /** opens a list of the first screen as its own page in history: the phone's back button returns */
+  const openList = (kind: 'keluar' | 'ubah') => navigate(`/catat?layar=${kind}`)
+  const closeList = () => (location.key === 'default' ? navigate('/catat', { replace: true }) : navigate(-1))
+  const openStay = (leaseId: string) => navigate(`/sewa/${leaseId}?action=${listKind === 'keluar' ? 'checkout' : 'koreksi'}`, { state: { from: 'awal' } })
 
-      <div className="flex-1">
+  const chat = (
+    <div className="flex-1">
         {loading ? (
           <LoadingState />
         ) : (
@@ -315,9 +336,12 @@ export function IntakePage() {
           </p>
         )}
         {Boolean(data.error) && !draft && <ErrorState error={data.error} />}
-      </div>
+    </div>
+  )
 
+  const composer = (
       <ChatComposer
+        large={simple}
         text={state.text}
         onText={(text) => update(() => ({ text }))}
         onSend={() => void send()}
@@ -341,6 +365,48 @@ export function IntakePage() {
           </>
         }
       />
+  )
+
+  return (
+    <div className="flex min-h-[calc(100dvh-12rem)] flex-col md:min-h-[calc(100dvh-8rem)]">
+      {!simple ? (
+        <>
+          <PageHeader title="Catat" subtitle="Tulis atau tempel pesan, periksa isiannya, baru simpan." />
+          {chat}
+          {composer}
+        </>
+      ) : listKind ? (
+        data.isPending ? (
+          <LoadingState />
+        ) : data.error ? (
+          <ErrorState error={data.error} />
+        ) : (
+          <SimpleStayList
+            key={listKind}
+            kind={listKind}
+            rows={stayRows(listKind, data.leases, rooms, data.tenantById, today)}
+            invoices={data.invoices}
+            onBack={closeList}
+            onPick={openStay}
+          />
+        )
+      ) : (
+        <div className="mx-auto w-full max-w-md space-y-6">
+          <h1 className="sr-only">Catat</h1>
+          <SimpleHome
+            ready={!data.isPending && !data.error}
+            canCorrect={canCorrect}
+            waiting={waitlist.data ? waitlist.data.filter((e) => e.status === 'waiting' && inKosFilter(e, propertyFilterIds)).length : null}
+            onCheckIn={() => setSheet({ kind: 'pickRoom' })}
+            onCheckOut={() => openList('keluar')}
+            onCorrect={() => openList('ubah')}
+            onWaitlist={() => navigate(WAITLIST_PATH)}
+            onExpense={() => openExpense(emptyExpense(), null)}
+          />
+          {composer}
+          {messages.length > 0 || state.reading || loading ? chat : null}
+        </div>
+      )}
 
       {sheet?.kind === 'rooms' && (
         <Modal open onClose={() => setSheet(null)} title="Kamar" size="sm">
@@ -356,14 +422,14 @@ export function IntakePage() {
         </Modal>
       )}
       {sheet?.kind === 'pickRoom' && (
-        <Modal open onClose={() => setSheet(null)} title="Check-in cepat: pilih kamar" size="sm">
+        <Modal open onClose={() => setSheet(null)} title={simple ? 'Pilih kamar' : 'Check-in cepat: pilih kamar'} size="sm">
           {freeRooms.length === 0 ? (
             <p className="text-sm text-slate-600">Tidak ada kamar kosong.</p>
           ) : (
             <div className="grid grid-cols-2 gap-2">
               {freeRooms.map((room) => (
-                <Button key={room.id} variant="secondary" onClick={() => openCheckIn(room, undefined, null)}>
-                  {roomLabel(room)}
+                <Button key={room.id} variant="secondary" className={simple ? '!h-16 !text-xl' : undefined} onClick={() => openCheckIn(room, undefined, null)}>
+                  {simple ? `Kamar ${roomLabel(room)}` : roomLabel(room)}
                 </Button>
               ))}
             </div>

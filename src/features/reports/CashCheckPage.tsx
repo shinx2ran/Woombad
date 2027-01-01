@@ -6,12 +6,13 @@ import { useOrg } from '../../hooks/useOrg'
 import { useTable } from '../../hooks/useTable'
 import { formatDate, formatRupiah } from '../../lib/format'
 import { addDaysISO } from '../../domain/period'
-import { dayCashCheck } from '../../domain/cashCheck'
+import { dayCashCheck, moneyStillRecorded, recordedForOtherDays } from '../../domain/cashCheck'
 import type { Payment } from '../../types/db'
 import { useLeaseActions } from '../leases/useLeaseActions'
 import { wibTodayISO } from '../settings/audit/auditFilter'
 import type { RefResolver } from '../settings/audit/auditSummary'
 import { CashMemberCard } from './CashMemberCard'
+import { OtherDaysCard } from './OtherDaysCard'
 import { isISODate } from './reportRange'
 import { StaffCorrectionsCard } from './StaffCorrectionsCard'
 
@@ -82,8 +83,14 @@ function CashCheck() {
       if (column === 'property_id') return propertyNames.get(id) ?? null
       return null
     }
-    return { leaseName, resolve, invoicesById: new Map((invoices.data ?? []).map((i) => [i.id, i])) }
-  }, [rooms.data, tenants.data, properties, leases.data, invoices.data])
+    // SPEC 7.38: a cancelled stay that still has money on record is said wherever it is named
+    const cancelledMoney = (leaseId: string | null): string | null => {
+      if (!leaseId || leaseById.get(leaseId)?.status !== 'cancelled') return null
+      const amount = moneyStillRecorded(leaseId, payments.data ?? [], expenses.data ?? [])
+      return amount > 0 ? `dibatalkan, uang ${formatRupiah(amount)} masih tercatat` : null
+    }
+    return { leaseName, resolve, cancelledMoney, invoicesById: new Map((invoices.data ?? []).map((i) => [i.id, i])) }
+  }, [rooms.data, tenants.data, properties, leases.data, invoices.data, payments.data, expenses.data])
 
   const queries = [payments, expenses, invoices, leases, rooms, tenants, members]
   // fatal only without data: a failed background refresh keeps the page as it is
@@ -167,7 +174,9 @@ function CashCheck() {
               ))
             )}
 
-            <StaffCorrectionsCard day={day} members={members.data} resolve={names.resolve} leaseName={names.leaseName} />
+            <OtherDaysCard payments={recordedForOtherDays(payments.data ?? [], day, financePropertyIds)} members={members.data} names={names} />
+
+            <StaffCorrectionsCard day={day} members={members.data} resolve={names.resolve} leaseName={names.leaseName} cancelledMoney={names.cancelledMoney} />
           </>
         )}
       </div>

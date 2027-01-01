@@ -8,8 +8,11 @@ import { OUTBOX_PATH } from '../features/outbox/path'
 /** Where an input-only member starts, and where every other page sends them. */
 export const INPUT_ONLY_HOME = '/catat'
 
+/** Daftar tunggu (SPEC 7.7), in the simple form; the planner (/rencana) stays closed. */
+export const WAITLIST_PATH = '/daftar-tunggu'
+
 /** Allowed exactly (a trailing slash aside). */
-const ALLOWED_PAGES: readonly string[] = [INPUT_ONLY_HOME, OUTBOX_PATH, '/pengaturan']
+const ALLOWED_PAGES: readonly string[] = [INPUT_ONLY_HOME, OUTBOX_PATH, '/pengaturan', WAITLIST_PATH]
 /** Allowed with every page below them. */
 const ALLOWED_SECTIONS: readonly string[] = ['/sewa']
 

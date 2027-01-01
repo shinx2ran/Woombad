@@ -9,7 +9,7 @@ import { droppedScanUsage, insertPolicy, isStandaloneInsert, queueInsert, queueU
 import { getOutbox, Outbox, OfflineRefusedError, overlayRow, overlayRows, type OutboxEntry } from '../offline/outbox'
 import { OutboxSync, type SyncOptions } from '../offline/sync'
 import { isProofFile } from './proofFiles'
-import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 
 /**
  * The rows of a queueable table get their id on the device (the feature layer leaves it to the database). Without it a
@@ -351,5 +351,9 @@ export class OfflineRepo implements Repo {
   }
   reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string, orgId?: string): Promise<void> {
     return this.onlineOnly(() => this.remote.reviseCheckout(leaseId, expectedCheckout, newCheckout, orgId))
+  }
+
+  cancelMistakenCheckin(leaseId: string, expectedStart: string, orgId?: string): Promise<CancelCheckinResult> {
+    return this.onlineOnly(() => this.remote.cancelMistakenCheckin(leaseId, expectedStart, orgId))
   }
 }

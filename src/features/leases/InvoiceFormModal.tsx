@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react'
-import { Button, CountInput, Input, Modal, MoneyInput, Select, Textarea, useToast } from '../../components/ui'
+import { Button, ConfirmBody, ConfirmFooter, CountInput, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
+import { dayWords, moneySentence } from '../../domain/saveSentence'
+import { useSaveLock } from '../../hooks/useSaveLock'
 import type { Expense, Invoice, Lease, LeaseAddon, Payment, PaymentMethod, PeriodType, Room } from '../../types/db'
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { buildInvoiceDraft, chargeNote, chargeNoteRest, depositBalance, isChargeInvoice, nextPeriodBounds, outstandingFor, paidAmountFor, type ExtraBreakdown, type InvoiceDraft } from '../../domain/billing'
@@ -115,6 +117,8 @@ export interface NextInvoiceModalProps {
    * ("Sudah dibayar lunas", ticked) and records the payment on the fresh invoice in the same save.
    */
   payNow?: boolean
+  /** for the sentence a "Hanya input" member reads before saving (SPEC 7.38) */
+  tenantName?: string
 }
 
 const errorText = (err: unknown) => (err instanceof Error ? err.message : 'kesalahan tak dikenal')
@@ -130,8 +134,12 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : 'kesal
  * "Bayar & perpanjang" (SPEC 7.13): the same sheet, plus the rent payment. A price far from the room's rate asks for a
  * confirmation tap (SPEC 7.14).
  */
-export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvoices, orgInvoices, payments = [], expenses = [], actions, onCreated, payNow = false }: NextInvoiceModalProps) {
+export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvoices, orgInvoices, payments = [], expenses = [], actions, onCreated, payNow = false, tenantName }: NextInvoiceModalProps) {
   const toast = useToast()
+  const { simple, showSaved } = useSimpleUi()
+  /** SPEC 7.38: the next bill in one sentence, for "Ubah" or "Simpan" */
+  const [confirming, setConfirming] = useState(false)
+  const lock = useSaveLock()
   const [periodType, setPeriodType] = useState<PeriodType>(lease.period_type)
   const [price, setPrice] = useState(lease.price_per_period)
   const [permanentOverride, setPermanentOverride] = useState<boolean | null>(null)
@@ -200,6 +208,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
     setPhotoMissing(false)
     priceCheck.reset()
     setTouched(false)
+    setConfirming(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -318,17 +327,24 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
   const payError = paying ? (!paidAt ? 'Isi tanggal bayar.' : paidAt > today ? 'Tanggal bayar tidak boleh sesudah hari ini.' : undefined) : undefined
   /** money is received with this invoice: a payment row is written */
   const collects = paying || (depositDue > 0 && depositNow)
-  const submitSteps = async (proof?: Proof) => {
+  /** everything that holds a save back; also asked again by "Simpan" under the sentence (SPEC 7.38) */
+  const ready = () => {
     setTouched(true)
-    if (!preview.draft || priceError || dateError || depositError || payError) return
+    if (!preview.draft || priceError || dateError || depositError || payError) return false
     if (!priceCheck.ok) {
+      setConfirming(false)
       priceCheck.focus()
-      return
+      return false
     }
     if (collects && actions.proofRequired && !photo) {
+      setConfirming(false)
       setPhotoMissing(true)
-      return
+      return false
     }
+    return true
+  }
+  const submitSteps = async (proof?: Proof) => {
+    if (!preview.draft) return
     setSaving(true)
     try {
       // the photo goes before the invoice: when it cannot be uploaded, nothing is written
@@ -379,6 +395,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
       }
       if (failures.length > 0) {
         toast.error(`Tagihan ${invoice.invoice_number} dibuat${rentPaid ? ' dan lunas' : ''}, tetapi ${failures[0]}${failures[1] ? ` Selain itu, ${failures[1]}` : ''}`)
+        setConfirming(false)
         onCreated?.(invoice)
         onClose()
         return
@@ -386,8 +403,13 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
       const billed = rentPaid
         ? `lunas, ${formatRupiah(invoice.total_amount)} diterima (${PAYMENT_METHOD_LABEL[payMethod]}).`
         : 'dibuat.'
-      toast.success(`Tagihan ${invoice.invoice_number} ${billed} Sewa diperpanjang, check-out ${formatCheckout(invoice.period_end)}.${terms}${deposit}`)
-      onCreated?.(invoice)
+      const done = `Tagihan ${invoice.invoice_number} ${billed} Sewa diperpanjang, check-out ${formatCheckout(invoice.period_end)}.${terms}${deposit}`
+      // SPEC 7.38: the "Tersimpan" screen instead of the share sheet; the bill can be sent from "Lihat rincian"
+      if (simple) showSaved(done)
+      else {
+        toast.success(done)
+        onCreated?.(invoice)
+      }
       onClose()
     } catch (err) {
       if (paying && err instanceof InvoiceIssuedError) {
@@ -397,30 +419,57 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
         return
       }
       toast.error(err instanceof Error ? err.message : 'Gagal membuat tagihan.')
+      setConfirming(false)
     } finally {
       setSaving(false)
     }
   }
 
   // the invoice, its payment and the deposit are one tap: one offline action, so a discard takes them together
-  const submit = () => (collects && photo ? actions.withProof('Tagihan berikutnya', photo, submitSteps) : runAsOfflineAction('Tagihan berikutnya', () => submitSteps()))
+  const submit = async (confirmed = false) => {
+    if (!ready()) return
+    if (simple && !confirmed) return setConfirming(true)
+    if (!lock.take()) return
+    try {
+      await (collects && photo ? actions.withProof('Tagihan berikutnya', photo, submitSteps) : runAsOfflineAction('Tagihan berikutnya', () => submitSteps()))
+    } finally {
+      lock.free()
+    }
+  }
 
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title={payNow ? 'Bayar & perpanjang' : 'Buat tagihan berikutnya'}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : payNow ? 'Bayar & perpanjang' : 'Buat tagihan berikutnya'}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button onClick={submit} loading={saving} disabled={!preview.draft || Boolean(dateError)}>
-            {paying ? 'Simpan & perpanjang' : 'Buat tagihan'}
-          </Button>
-        </>
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Batal
+            </Button>
+            <Button onClick={() => void submit()} loading={saving} disabled={!preview.draft || Boolean(dateError)}>
+              {paying ? 'Simpan & perpanjang' : 'Buat tagihan'}
+            </Button>
+          </>
+        )
       }
     >
+      {confirming && preview.draft ? (
+        <ConfirmBody
+          sentence={moneySentence({
+            action: 'Tagihan berikutnya',
+            room: room?.name,
+            tenant: tenantName,
+            amount: preview.draft.total_amount,
+            method: paying ? payMethod : null,
+            date: paying ? paidAt : today,
+            extra: `Sewa sampai ${dayWords(checkoutISO(preview.draft.period_end))}.${depositDue > 0 && depositNow ? ` Deposit diterima ${formatRupiah(depositDue)}.` : ''}`,
+          })}
+        />
+      ) : (
       <div className="space-y-4">
         {openBefore.length > 0 && (
           <p className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" data-testid="pay-now-open-invoices">
@@ -634,6 +683,7 @@ export function NextInvoiceModal({ open, onClose, lease, room, addons, leaseInvo
         </button>
         {showExtras && <ExtraFields parts={parts} onChange={setParts} discount={discount} onDiscount={setDiscount} text={text} onText={setText} />}
       </div>
+      )}
     </Modal>
   )
 }

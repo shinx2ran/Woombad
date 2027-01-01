@@ -9,6 +9,8 @@ import { todayISO, whatsappLink } from '../../lib/format'
 import type { WaitlistEntry, WaitlistStatus } from '../../types/db'
 import { WAITLIST_STATUSES } from '../../types/db'
 import { useLeaseData } from '../leases/useLeaseData'
+import { NOT_DEPLOYED_MESSAGE, NOT_DEPLOYED_RE } from './notDeployed'
+import { SimpleWaitlistPage } from './SimpleWaitlistPage'
 import { useRencanaActions } from './useRencanaActions'
 import { WaitlistFormModal } from './WaitlistFormModal'
 import {
@@ -27,9 +29,6 @@ import {
   type WaitlistMatch,
 } from './waitlist'
 
-/** Feature not deployed yet: the app went out before supabase/schema.sql (with the waitlist table) was re-run. */
-const NOT_DEPLOYED_RE = /waitlist|PGRST205|schema cache|does not exist/i
-
 const ACTION = 'inline-flex h-11 min-w-0 items-center justify-center gap-1.5 rounded-lg px-2 text-sm font-medium'
 /** four actions side by side on a 360 px phone: icon over a short word */
 const GRID_ACTION = 'inline-flex h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-lg px-1 text-xs font-medium'
@@ -40,12 +39,18 @@ interface FormState {
   focusPhone?: boolean
 }
 
+/** A "Hanya input" member gets the simple screens: large, without the planner and without deleting. */
+export function WaitlistPage() {
+  const { inputOnly } = useOrg()
+  return inputOnly ? <SimpleWaitlistPage /> : <FullWaitlistPage />
+}
+
 /**
  * Daftar tunggu (SPEC 7.7): who is waiting for a room, soonest first, each with the rooms that fit right now (the same
  * search as Cek kamar). Kabari opens WhatsApp with the room, dates and price; Pesan opens the planner filled in, and the
  * booking marks the entry booked. Staff manage the list; deleting is for owners/admins (cancel instead).
  */
-export function WaitlistPage() {
+function FullWaitlistPage() {
   const { properties, propertyFilterIds, selectedPropertyId } = useOrg()
   const data = useLeaseData()
   const waitlist = useTable('waitlist')
@@ -135,7 +140,7 @@ export function WaitlistPage() {
       {waitlist.isPending || data.isPending ? (
         <LoadingState />
       ) : notDeployed ? (
-        <EmptyState title="Daftar tunggu belum aktif di server" description="Minta operator menjalankan ulang supabase/schema.sql, lalu buka halaman ini lagi." />
+        <EmptyState title="Daftar tunggu belum aktif di server" description={NOT_DEPLOYED_MESSAGE} />
       ) : loadError || data.error ? (
         <ErrorState error={loadError ?? data.error} />
       ) : list.length === 0 ? (

@@ -296,3 +296,147 @@ input[type="number"]::-webkit-inner-spin-button {
     transform: translateY(-12px);
   }
 }
+
+/* ── "Hanya input" (SPEC 7.38) ──────────────────────────────────────────────────────────────────────────────────────
+   Large type, large targets and strong contrast for the one member who only enters data, hung on the app shell's
+   data-input-only (and on the toasts, which are drawn outside the shell). Nothing here matches on other screens.
+   Outside Tailwind's layers on purpose, so these beat the components' own utility classes.
+   Text 18px at least, labels too; amounts and headings 22–28px; colours 7:1 on white. */
+:is([data-input-only], body:has([data-input-only]) .app-toasts) {
+  --text-xs: 1.125rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 1.125rem;
+  --text-sm--line-height: 1.45;
+  --text-base: 1.25rem;
+  --text-base--line-height: 1.4;
+  --text-lg: 1.375rem;
+  --text-lg--line-height: 1.35;
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 1.3;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 1.25;
+  --color-slate-400: #314158;
+  --color-slate-500: #314158;
+  --color-slate-600: #314158;
+  --color-brand-600: #115e59;
+  --color-brand-700: #115e59;
+  --color-brand-800: #134e4a;
+  --color-red-600: #9f0712;
+  --color-red-700: #9f0712;
+  --color-emerald-600: #065f46;
+  --color-emerald-700: #065f46;
+  --color-amber-600: #7b3306;
+  --color-amber-700: #7b3306;
+  --color-amber-800: #7b3306;
+  --color-violet-800: #4c1d95;
+  --color-sky-800: #0c4a6e;
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+
+[data-input-only] :is(h2, h3) {
+  font-size: 1.375rem;
+  line-height: 1.35;
+}
+[data-input-only] :is(.text-\[10px\], .text-\[11px\]) {
+  font-size: 1rem;
+}
+
+/* every button a thumb can hit */
+[data-input-only] button:not(.sr-only) {
+  min-height: 3.5rem;
+  min-width: 3.5rem;
+}
+[data-input-only] :is(label.cursor-pointer, a.back-link, a[role='button']) {
+  min-height: 3.5rem;
+}
+/* off = grey with dark words, still readable (a pale brand colour is not) */
+[data-input-only] button:disabled {
+  background-color: #e2e8f0;
+  border-color: #cad5e2;
+  color: #1d293d;
+  opacity: 1;
+}
+
+[data-input-only] :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
+  min-height: 3.5rem;
+  border-width: 2px;
+  border-color: #45556c;
+  font-size: 1.25rem;
+  line-height: 1.4;
+}
+/* amounts */
+[data-input-only] input[inputmode='numeric'] {
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+[data-input-only] input:is([type='checkbox'], [type='radio']) {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+}
+[data-input-only] label:has(> input[type='checkbox']) {
+  min-height: 3.5rem;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 1.125rem;
+}
+
+/* one column: side-by-side fields and choices stand under each other; the four rent types stand two by two */
+[data-input-only] .modal-panel .grid:not([role='radiogroup']) {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-input-only] .modal-panel [role='radiogroup'].grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+[data-input-only] .page-actions {
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+/* the main action full width at the bottom; "Batal" / "Ubah" above it, smaller and apart */
+[data-input-only] :is(.modal-footer, .modal-actions) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1rem;
+}
+[data-input-only] :is(.modal-footer, .modal-actions) > button:not(:last-child) {
+  align-self: flex-start;
+  border: 2px solid #45556c;
+  padding-inline: 1.5rem;
+}
+[data-input-only] :is(.modal-footer, .modal-actions) > button:last-child {
+  width: 100%;
+  min-height: 4rem;
+  font-size: 1.375rem;
+  height: auto;
+  padding-block: 0.5rem;
+}
+[data-input-only] .modal-actions > p {
+  order: 0;
+  width: 100%;
+  margin: 0;
+  text-align: left;
+}
+/* an example inside an empty field must not look like something already typed */
+[data-input-only] :is(input, textarea)::placeholder {
+  color: #52607a;
+  font-weight: 400;
+  font-style: italic;
+}
+/* the top bar holds three things, each in words: the kos, "Atur", "Keluar akun" (no logo or icons beside them) */
+[data-input-only] .app-header :is(.app-brand, .kos-switcher > svg, a[aria-label='Pengaturan'] > svg, button[aria-label='Keluar akun'] > svg) {
+  display: none;
+}
+[data-input-only] .app-header .kos-switcher {
+  flex: 1;
+}
+[data-input-only] .app-header .kos-switcher > select {
+  width: 100%;
+  padding-left: 0.75rem;
+}
+[data-input-only] .app-header :is(a[aria-label='Pengaturan'], button[aria-label='Keluar akun']) {
+  white-space: nowrap;
+}

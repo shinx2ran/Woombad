@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react'
 import { clsx } from 'clsx'
 import { Camera, ScanLine, Trash2 } from 'lucide-react'
-import { Button, Field, Input, Modal, MoneyInput, Select, Textarea, useToast } from '../../components/ui'
+import { Button, ConfirmBody, ConfirmFooter, DateShortcuts, Field, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
+import { expenseSentence } from '../../domain/saveSentence'
+import { useSaveLock } from '../../hooks/useSaveLock'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate, useTable } from '../../hooks/useTable'
 import { formatRupiah } from '../../lib/format'
@@ -90,6 +92,10 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const [errors, setErrors] = useState<ExpenseFormErrors>({})
   const [saving, setSaving] = useState(false)
   const [preparingPhoto, setPreparingPhoto] = useState(false)
+  const { simple, showSaved } = useSimpleUi()
+  /** SPEC 7.38: the expense in one sentence, for "Ubah" or "Simpan" */
+  const [confirming, setConfirming] = useState(false)
+  const lock = useSaveLock()
 
   const clearError = (field: keyof ExpenseFormErrors) =>
     setErrors((prev) => (prev[field] ? { ...prev, [field]: undefined } : prev))
@@ -171,13 +177,20 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
     if (picked) setRemoveReceipt(false)
   }
 
-  const submit = async (e: FormEvent) => {
+  const submit = (e: FormEvent) => {
     e.preventDefault()
+    void save(false)
+  }
+
+  /** `confirmed`: "Simpan" under the sentence was tapped (SPEC 7.38); every check runs again */
+  const save = async (confirmed: boolean) => {
     const values = { expense_date: expenseDate, property, category, lease_id: isRefund ? leaseId : '', amount, description }
     const nextErrors = validateExpenseForm(values)
     setErrors(nextErrors)
-    if (Object.keys(nextErrors).length > 0 || amountUnconfirmed) return
+    if (Object.keys(nextErrors).length > 0 || amountUnconfirmed) return setConfirming(false)
+    if (simple && !confirmed) return setConfirming(true)
 
+    if (!lock.take()) return
     setSaving(true)
     try {
       if (category === 'deposit_refund') {
@@ -190,6 +203,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
         const guardErrors = depositRefundGuard(values, leaseRows[0], leasePayments, leaseExpenses, isEdit ? editingId : undefined)
         if (Object.keys(guardErrors).length > 0) {
           setErrors(guardErrors)
+          setConfirming(false)
           return
         }
       }
@@ -223,12 +237,15 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
 
       await invalidate('expenses')
       if (receiptWarning) toast.error(receiptWarning)
-      else toast.success(successMessage)
+      else if (!simple) toast.success(successMessage)
+      showSaved(`Pengeluaran ${formatRupiah(draft.amount)} untuk "${draft.description}" sudah tersimpan.`)
       onSaved?.(draft.expense_date, draft)
       onClose()
     } catch (err) {
       toast.error(saveErrorMessage(err, 'Gagal menyimpan pengeluaran.'))
+      setConfirming(false)
     } finally {
+      lock.free()
       setSaving(false)
     }
   }
@@ -240,7 +257,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
         Batal
       </Button>
       <Button type="submit" form="expense-form" loading={saving || preparingPhoto}>
-        {isEdit ? 'Simpan perubahan' : 'Simpan'}
+        {isEdit ? 'Simpan perubahan' : simple ? 'Simpan pengeluaran' : 'Simpan'}
       </Button>
     </>
   )
@@ -249,16 +266,18 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   return (
     <Modal
       open
-      onClose={onClose}
-      title={title}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : title}
       footer={
-        confirmAmount && amount > 0 ? (
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void save(true)} saving={saving} />
+        ) : confirmAmount && amount > 0 ? (
           <div className="flex w-full flex-col gap-2">
             <label className="flex items-start gap-2 text-sm font-medium text-slate-900">
               <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-brand-700" checked={!amountUnconfirmed} onChange={(e) => setConfirmedAmount(e.target.checked ? amount : null)} />
               {`Pengeluaran ${formatRupiah(amount)} sudah benar`}
             </label>
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="modal-actions flex flex-wrap items-center justify-end gap-2">
               {amountUnconfirmed && (
                 <p className="order-last w-full text-right text-xs text-red-700 sm:order-first sm:mr-auto sm:w-auto" role="status" data-testid="expense-unticked">
                   {AMOUNT_UNTICKED_MESSAGE}
@@ -272,6 +291,17 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
         )
       }
     >
+      {confirming ? (
+        <ConfirmBody
+          sentence={expenseSentence({
+            amount,
+            description,
+            category: categoryOptionLabel(category),
+            property: canSplit && split ? 'semua kos, dibagi rata' : (propertyOptions.find((o) => o.value === property)?.label ?? 'kos belum dipilih'),
+            date: expenseDate,
+          })}
+        />
+      ) : (
       <form id="expense-form" onSubmit={submit} className="space-y-4" noValidate>
         {onScan && (
           <button
@@ -310,17 +340,26 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
         )}
 
         <div className="grid gap-4 sm:grid-cols-2">
-          <Input
-            label="Tanggal"
-            type="date"
-            required
-            value={expenseDate}
-            onChange={(e) => {
-              setExpenseDate(e.target.value)
-              clearError('expense_date')
-            }}
-            error={errors.expense_date}
-          />
+          <div className="flex min-w-0 flex-col gap-2">
+            <Input
+              label="Tanggal"
+              type="date"
+              required
+              value={expenseDate}
+              onChange={(e) => {
+                setExpenseDate(e.target.value)
+                clearError('expense_date')
+              }}
+              error={errors.expense_date}
+            />
+            <DateShortcuts
+              value={expenseDate}
+              onPick={(date) => {
+                setExpenseDate(date)
+                clearError('expense_date')
+              }}
+            />
+          </div>
           <Select
             label="Kos"
             required
@@ -461,6 +500,7 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
           </div>
         </Field>
       </form>
+      )}
     </Modal>
   )
 }

@@ -2,6 +2,8 @@ import { useId, useState, useEffect } from 'react'
 import { clsx } from 'clsx'
 import { Field, inputClass } from './Input'
 import { formatNumber, parseRupiah } from '../../lib/format'
+import { terbilangRupiah } from '../../domain/terbilang'
+import { useSimpleUi } from './simpleUi'
 
 export interface MoneyInputProps {
   label?: string
@@ -16,10 +18,14 @@ export interface MoneyInputProps {
   id?: string
   min?: number
   name?: string
+  /** the amount repeated in words under the field; on by default for a "Hanya input" member (SPEC 7.38) */
+  words?: boolean
 }
 
 /** Rupiah input that shows thousands separators ("1.500.000") while storing an integer. */
-export function MoneyInput({ label, hint, error, required, value, onChange, placeholder, disabled, className, id, min, name }: MoneyInputProps) {
+export function MoneyInput({ label, hint, error, required, value, onChange, placeholder, disabled, className, id, min, name, words }: MoneyInputProps) {
+  const { simple } = useSimpleUi()
+  const spelled = (words ?? simple) && value ? terbilangRupiah(value) : ''
   const autoId = useId()
   const inputId = id ?? autoId
   const [text, setText] = useState(value ? formatNumber(value) : '')
@@ -53,6 +59,11 @@ export function MoneyInput({ label, hint, error, required, value, onChange, plac
           onBlur={() => setText(value ? formatNumber(value) : '')}
         />
       </div>
+      {spelled && (
+        <p className="money-words text-sm text-slate-700" data-testid="money-words">
+          {spelled}
+        </p>
+      )}
     </Field>
   )
 }

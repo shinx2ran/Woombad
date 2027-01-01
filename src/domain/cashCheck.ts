@@ -1,6 +1,7 @@
 /**
  * "Cek uang": what each member recorded on one day, so the owner can count the cash handed over, match transfers
  * against the bank statement and see what staff corrected. Pure: no React, no I/O.
+ * SPEC 7.38 adds: money recorded that day for another day, and money still recorded on a cancelled stay.
  *
  * - Money received = every payment with method cash / transfer / qris, whatever its kind (rent, deposit, other).
  *   Method 'deposit' (potong jaminan) and 'other' are listed apart and never added to cash.
@@ -152,9 +153,31 @@ export function dayCashCheck({ day, payments, expenses, members, propertyIds }: 
   return { sections, totals, sharedExpensesExcluded }
 }
 
+// ---------- recorded for another day (SPEC 7.38) ----------
+
+/**
+ * Payments typed in on `day` (WIB) that are dated another day: they are in that other day's figures, so the money handed
+ * over today can be larger than "Total hari ini" says. Oldest record first.
+ */
+export function recordedForOtherDays(payments: readonly Payment[], day: string, propertyIds?: string[]): Payment[] {
+  return payments
+    .filter((p) => wibDay(p.created_at) === day && p.paid_at.slice(0, 10) !== day && matchesProperty(p.property_id, propertyIds))
+    .sort(byRecorded)
+}
+
+/**
+ * The money a stay still has on record: what was received for it (not a settlement out of the deposit, which moves no
+ * money) less what was recorded as refunded. Shown next to a cancelled stay, so the owner looks at it.
+ */
+export function moneyStillRecorded(leaseId: string, payments: readonly Payment[], expenses: readonly Expense[]): number {
+  const received = payments.filter((p) => p.lease_id === leaseId && p.method !== 'deposit').reduce((sum, p) => sum + p.amount, 0)
+  const returned = expenses.filter((e) => e.lease_id === leaseId && REFUND_CATEGORIES.includes(e.category)).reduce((sum, e) => sum + e.amount, 0)
+  return Math.max(0, received - returned)
+}
+
 // ---------- corrections by staff ----------
 
-export const CORRECTION_TABLES = ['leases', 'invoices', 'payments'] as const
+export const CORRECTION_TABLES = ['leases', 'invoices', 'payments', 'expenses'] as const
 
 /**
  * The columns whose change counts as a correction: money, dates, and what moves money elsewhere (method, kind, room,
@@ -164,6 +187,7 @@ const CORRECTION_COLUMNS: Record<string, readonly string[]> = {
   leases: ['price_per_period', 'deposit_amount', 'start_date', 'end_date', 'checkout_date', 'planned_checkout_date', 'period_type', 'status', 'room_id', 'tenant_id'],
   invoices: ['total_amount', 'base_amount', 'addons_amount', 'extra_amount', 'discount_amount', 'period_start', 'period_end', 'due_date'],
   payments: ['amount', 'paid_at', 'method', 'kind', 'lease_id'],
+  expenses: ['amount', 'expense_date', 'category', 'property_id', 'lease_id', 'description'],
 }
 
 type Data = Record<string, unknown>
@@ -189,7 +213,7 @@ function correctionOnly(entry: AuditLogEntry): AuditLogEntry | null {
 }
 
 /**
- * Updates and deletes of leases, invoices and payments made on `day` (WIB) by someone who is not an owner or admin
+ * Updates and deletes of leases (a cancellation is one), invoices, payments and expenses made on `day` (WIB) by someone who is not an owner or admin
  * (a member since removed counts; a change without a signed-in user does not), newest first.
  */
 export function staffCorrections(entries: readonly AuditLogEntry[], members: readonly Member[], day: string, propertyIds?: string[]): AuditLogEntry[] {

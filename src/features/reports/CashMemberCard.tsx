@@ -11,12 +11,15 @@ import { PaymentProof } from '../proof/PaymentProof'
 export interface LeaseNames {
   /** 'Kamar A1 · Budi'; null when the lease is unknown */
   leaseName: (leaseId: string | null) => string | null
+  /** 'dibatalkan, uang Rp X masih tercatat' for a cancelled stay with money on record, else null (SPEC 7.38) */
+  cancelledMoney?: (leaseId: string | null) => string | null
   invoicesById: ReadonlyMap<string, Pick<Invoice, 'invoice_type'>>
 }
 
 function PaymentLine({ line, names, onMarkChecked }: { line: CashLine; names: LeaseNames; onMarkChecked: (p: Payment) => Promise<void> }) {
   const { payment, late } = line
   const name = names.leaseName(payment.lease_id)
+  const flag = names.cancelledMoney?.(payment.lease_id)
   return (
     <li className="py-2" data-testid="cash-line">
       <div className="flex items-start justify-between gap-3">
@@ -34,6 +37,7 @@ function PaymentLine({ line, names, onMarkChecked }: { line: CashLine; names: Le
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600">
         {paymentKindLabel(payment, names.invoicesById)}
         {late && <Badge tone="warning">dicatat belakangan ({formatDate(wibDay(payment.created_at), 'd MMM')})</Badge>}
+        {flag && <Badge tone="danger">{flag}</Badge>}
       </p>
       {payment.notes && <p className="break-words text-sm text-slate-500">{payment.notes}</p>}
       <PaymentProof payment={payment} onMarkChecked={() => onMarkChecked(payment)} />

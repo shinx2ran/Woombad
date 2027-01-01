@@ -96,6 +96,40 @@ describe('CashCheckPage', () => {
     expect(opts.lte).toEqual({ changed_at: '2027-01-05T16:59:59.999Z' })
   })
 
+  it('lists money entered that day for another day (SPEC 7.38)', () => {
+    open()
+    const list = within(screen.getByRole('region', { name: 'Dicatat hari ini untuk tanggal lain' }))
+    const lines = list.getAllByTestId('other-day-payment')
+    expect(lines).toHaveLength(1)
+    expect(lines[0].textContent).toContain('Kamar A1 · Penyewa Contoh')
+    expect(lines[0].textContent).toContain('Transfer, bertanggal 4 Jan 2027')
+    expect(lines[0].textContent).toContain('staf@kos.id')
+    expect(screen.queryByText(/masih tercatat/)).toBeNull()
+  })
+
+  it('shows a cancellation and an expense change by staff, and flags the money a cancelled stay still has', () => {
+    rows.leases = [{ id: 'l1', room_id: 'r1', tenant_id: 't1', status: 'cancelled' }]
+    rows.audit_log = [
+      {
+        id: 'a3', table_name: 'leases', row_id: 'l1', action: 'update', changed_by: 's1', changed_at: `${DAY}T04:00:00.000Z`,
+        old_data: { property_id: 'kos-a', room_id: 'r1', tenant_id: 't1', status: 'active' },
+        new_data: { property_id: 'kos-a', room_id: 'r1', tenant_id: 't1', status: 'cancelled' },
+      },
+      {
+        id: 'a4', table_name: 'expenses', row_id: 'e9', action: 'delete', changed_by: 's1', changed_at: `${DAY}T03:00:00.000Z`,
+        old_data: { property_id: 'kos-a', category: 'supplies', amount: 25_000, description: 'Sabun' }, new_data: null,
+      },
+    ]
+    open()
+    const corrections = screen.getAllByTestId('staff-correction')
+    expect(corrections).toHaveLength(2)
+    // 1.500.000 + 700.000 + 9 received (three payments), 500.000 of the deposit recorded as returned
+    expect(corrections[0].textContent).toContain('dibatalkan, uang Rp 1.700.009 masih tercatat')
+    expect(corrections[1].textContent).toContain('Sabun')
+    const opts = calls.find((c) => c.table === 'audit_log')!.opts!
+    expect(opts.where).toMatchObject({ table_name: ['leases', 'invoices', 'payments', 'expenses'] })
+  })
+
   it('"Tandai sudah dicek" uses the owner action with every payment, so a shared photo is marked too', () => {
     open()
     fireEvent.click(screen.getByRole('button', { name: 'Tandai sudah dicek' }))

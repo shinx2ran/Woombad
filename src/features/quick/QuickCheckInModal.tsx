@@ -2,7 +2,9 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 import { clsx } from 'clsx'
 import { AlertTriangle, ScanLine, X } from 'lucide-react'
-import { Button, CountInput, Input, LoadingState, Modal, MoneyInput, Select, useToast } from '../../components/ui'
+import { Button, ConfirmBody, ConfirmFooter, CountInput, DateShortcuts, Input, LoadingState, Modal, MoneyInput, Select, useSimpleUi, useToast } from '../../components/ui'
+import { checkInSentence } from '../../domain/saveSentence'
+import { useSaveLock } from '../../hooks/useSaveLock'
 import { nextReservation } from '../../domain/occupancy'
 import { daysBetween } from '../../domain/period'
 import { implausiblePrice } from '../../domain/priceCheck'
@@ -10,13 +12,14 @@ import { stayWarnings } from '../../domain/stayCheck'
 import { normalizePlate } from '../../domain/plate'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
-import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
+import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import { ID_TYPE_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_UNIT_LABEL, type PaymentMethod, type PeriodType, type Room, type Tenant } from '../../types/db'
 import { PlateInput } from '../leases/PlateInput'
 import { StayConfirm } from '../leases/StayConfirm'
 import { useStayConfirm } from '../leases/useStayConfirm'
 import { useRencanaActions } from '../rencana/useRencanaActions'
 import { DocumentScanner } from '../scanner/DocumentScanner'
+import { ktpPhotoName } from '../scanner/ktpPhoto'
 import { SCAN_FIELD_LABEL, SCAN_PREFILL_ORDER, type ScanPrefill } from '../scanner/types'
 import {
   mergeScanPrefill,
@@ -82,6 +85,21 @@ export interface QuickCheckInInitial {
   warnings?: string[]
 }
 
+/** A daftar tunggu entry being checked in (SPEC 7.7): pre-fills the form; saving marks the entry booked. */
+export interface QuickCheckInWaitlist {
+  entryId: string
+  name: string
+  phone: string
+  nik: string
+  /** what a KTP scan read when the entry was made */
+  prefill: ScanPrefill | null
+  kind: PeriodType
+  startDate: string
+  quantity: number
+  /** shown above the form */
+  note?: string
+}
+
 /** how the attested money came, inside the sentence of the tick */
 const METHOD_IN_WORDS: Record<PaymentMethod, string> = { cash: 'tunai', transfer: 'transfer', qris: 'QRIS', deposit: 'potong jaminan', other: 'cara lain' }
 /** SPEC 7.36.3: why Save waits, beside the button */
@@ -105,6 +123,8 @@ export interface QuickCheckInSaved {
   proofPath: string | null
   /** set when the stay exists but a later step failed: the person is taken to the lease */
   problem: string | null
+  /** the check-in of a daftar tunggu entry is saved but the entry could not be marked booked */
+  waitlistError?: string | null
 }
 
 /**
@@ -119,7 +139,8 @@ export interface QuickCheckInSaved {
  * the same rows as the Sewa baru wizard). Add-ons use the full form. `initial` only pre-fills the fields (Catat,
  * SPEC 7.36): everything stays editable and is checked the same way on save, and money recorded as received waits for the
  * person's own tick. `initialPhoto` puts a proof photo already
- * picked in the chat into its field. With `onSaved` the page stays after a save (no jump to the lease).
+ * picked in the chat into its field. With `onSaved` the page stays after a save (no jump to the lease). `waitlist`
+ * pre-fills a daftar tunggu entry for the room picked; nothing is taken as paid until it is ticked.
  */
 export function QuickCheckInModal({
   room,
@@ -128,6 +149,7 @@ export function QuickCheckInModal({
   initialPhoto,
   onPhotoRemoved,
   onSaved,
+  waitlist,
 }: {
   room: Room
   onClose: () => void
@@ -136,7 +158,10 @@ export function QuickCheckInModal({
   /** `initialPhoto` was taken out of the form's field (removed or replaced) */
   onPhotoRemoved?: () => void
   onSaved?: (saved: QuickCheckInSaved) => void
+  waitlist?: QuickCheckInWaitlist
 }) {
+  // the number of the entry's document: the passport number after a passport scan, else the NIK
+  const waitlistNumber = waitlist ? ((waitlist.prefill && waitlist.prefill.id_type !== 'ktp' ? waitlist.prefill.id_number : waitlist.nik) ?? '') : ''
   const data = useBoardData()
   const actions = useRencanaActions()
   const { repo, isLocalMode, inputOnly } = useOrg()
@@ -145,16 +170,16 @@ export function QuickCheckInModal({
   const navigate = useNavigate()
   const today = todayISO()
 
-  const [name, setName] = useState(initial?.name ?? '')
-  const [phone, setPhone] = useState('')
+  const [name, setName] = useState(initial?.name ?? waitlist?.name ?? '')
+  const [phone, setPhone] = useState(waitlist?.phone ?? '')
   /** SPEC 7.19: the scanner panel, and what it read (kept for the new tenant) */
   const [scannerOpen, setScannerOpen] = useState(false)
-  const [scanned, setScanned] = useState<ScanPrefill | null>(null)
+  const [scanned, setScanned] = useState<ScanPrefill | null>(waitlist?.prefill ?? null)
   const [scanImage, setScanImage] = useState<Blob | null>(null)
   /** SPEC 7.30: the No. KTP (NIK) field (the passport number after a passport scan), optional; a scan fills it */
-  const [idNumber, setIdNumber] = useState('')
+  const [idNumber, setIdNumber] = useState(waitlistNumber)
   /** the field holds the number a scan put there (not one typed, nor one the scan merely confirmed) */
-  const [idFromScan, setIdFromScan] = useState(false)
+  const [idFromScan, setIdFromScan] = useState(Boolean(waitlist?.prefill) && waitlistNumber !== '')
   const idRef = useRef<HTMLInputElement>(null)
   /** optional, SPEC 7.11 */
   const [plate, setPlate] = useState('')
@@ -162,14 +187,15 @@ export function QuickCheckInModal({
   const [tenantChoice, setTenantChoice] = useState('')
   /** the number "Bukan dia?" / "Orang lain" was chosen for: that choice holds until another owned number comes */
   const [refusedFor, setRefusedFor] = useState<{ column: string; value: string } | null>(null)
-  const [kind, setKind] = useState<StayKind>(initial?.kind ?? 'daily')
-  const [startDate, setStartDate] = useState(initial?.startDate ?? today)
-  const [quantity, setQuantity] = useState(initial?.quantity ?? 1)
+  const [kind, setKind] = useState<StayKind>(initial?.kind ?? waitlist?.kind ?? 'daily')
+  const [startDate, setStartDate] = useState(initial?.startDate ?? waitlist?.startDate ?? today)
+  const [quantity, setQuantity] = useState(initial?.quantity ?? waitlist?.quantity ?? 1)
   const [bonus, setBonus] = useState(0)
   /** an agreed total typed by the user; until then the total follows the room's rate x quantity */
   const [typedTotal, setTypedTotal] = useState<number | null>(initial?.total ?? null)
   // a message that gave neither a rent nor a payment says nothing was received (SPEC 7.36.3): the room's rate is no payment
-  const [paidFull, setPaidFull] = useState(initial === undefined || (initial.paidAmount === undefined && (initial.total ?? 0) > 0))
+  // nor does a daftar tunggu entry: it holds no money
+  const [paidFull, setPaidFull] = useState(initial === undefined ? !waitlist : initial.paidAmount === undefined && (initial.total ?? 0) > 0)
   const [dp, setDp] = useState(initial?.paidAmount ?? 0)
   const [depositAmount, setDepositAmount] = useState(initial?.deposit ?? 0)
   const [depositNow, setDepositNow] = useState(initial?.depositNow ?? true)
@@ -178,6 +204,10 @@ export function QuickCheckInModal({
   const [photo, setPhoto] = useState<File | null>(initialPhoto ?? null)
   const [touched, setTouched] = useState(false)
   const [saving, setSaving] = useState(false)
+  const { simple, showSaved } = useSimpleUi()
+  /** SPEC 7.38: the whole check-in in one sentence, shown for "Ubah" or "Simpan" before it is saved */
+  const [confirming, setConfirming] = useState(false)
+  const lock = useSaveLock()
   /** opened from a chat message: what will be recorded as received stays in view beside Save */
   const fromChat = initial !== undefined
   /** SPEC 7.36.3: the receipt the person ticked ("Uang Rp Z sudah saya terima ..."), null while unticked */
@@ -284,7 +314,7 @@ export function QuickCheckInModal({
     const photoFor = created ?? (existing && !existing.ktp_image_path ? existing : null)
     if (scanned && photoFor && scanImage && !isLocalMode) {
       try {
-        const path = await repo.uploadFile('ktp', `${photoFor.id}.jpg`, scanImage, 'image/jpeg')
+        const path = await repo.uploadFile('ktp', ktpPhotoName(photoFor.id, inputOnly), scanImage, 'image/jpeg')
         if (path) await repo.update('tenants', photoFor.id, { ktp_image_path: path })
       } catch (err) {
         toast.error(`Foto dokumen gagal diunggah: ${photoFailureDetail(err)}. Check-in tetap tersimpan.`)
@@ -349,9 +379,11 @@ export function QuickCheckInModal({
     setTypedTotal(null)
   }
 
-  const submit = async () => {
+  /** `confirmed`: "Simpan" under the sentence was tapped (SPEC 7.38); every check runs again */
+  const submit = async (confirmed = false) => {
     setTouched(true)
     if (hasErrors || !plan) {
+      setConfirming(false)
       // the NIK field sits near the top of a long sheet: bring a wrong number into view
       if (idError && !errors.name) {
         idRef.current?.focus()
@@ -360,27 +392,52 @@ export function QuickCheckInModal({
       return
     }
     if (!stayConfirm.ok) {
+      setConfirming(false)
       stayConfirm.focus()
       return
     }
     if (receiptMissing) {
+      setConfirming(false)
       receiptRef.current?.focus()
       return
     }
-    if (collects && inputOnly && !photo) return
+    if (collects && inputOnly && !photo) {
+      setConfirming(false)
+      return
+    }
+    // after the ticks, the warnings and the photo: it adds a look, it replaces none of them
+    if (simple && !confirmed) {
+      setScannerOpen(false)
+      setConfirming(true)
+      return
+    }
+    if (!lock.take()) return
     setSaving(true)
     let proofPath: string | null = null
-    const report = (tenantName: string, start: string, end: string, problem: string | null) =>
-      onSaved?.({ roomName: room.name, tenantName, startDate: start, endDate: end, paidAmount, method, deposit, proofPath, problem })
+    const report = (tenantName: string, start: string, end: string, problem: string | null, waitlistError: string | null = null) =>
+      onSaved?.({ roomName: room.name, tenantName, startDate: start, endDate: end, paidAmount, method, deposit, proofPath, problem, ...(waitlist ? { waitlistError } : {}) })
     try {
       const book = (proof?: Proof) =>
-        actions.bookStay({ ...input, orgInvoices: data.invoices, today, ...(proof ? { proof: { path: async () => (proofPath = await proof.path()) } } : {}) })
-      const { lease, invoice, createdTenant } = await (collects && photo ? withProof(repo, `Check-in ${room.name}`, photo, book, () => invalidate('payments')) : book())
+        actions.bookStay({
+          ...input,
+          orgInvoices: data.invoices,
+          today,
+          ...(waitlist ? { waitlistId: waitlist.entryId, actionLabel: 'Check-in dari daftar tunggu' } : {}),
+          ...(proof ? { proof: { path: async () => (proofPath = await proof.path()) } } : {}),
+        })
+      const { lease, invoice, createdTenant, waitlistError } = await (collects && photo ? withProof(repo, `Check-in ${room.name}`, photo, book, () => invalidate('payments')) : book())
       await saveScanExtras(createdTenant)
       const noPhone = !existing && !phone.trim() ? ' HP penyewa belum diisi: lengkapi di halaman penyewa.' : ''
       const paid = paidAmount <= 0 ? ' belum dibayar' : paidAmount >= invoice.total_amount ? ' lunas' : ` DP ${formatRupiah(paidAmount)}`
-      toast.success(`Check-in kamar ${room.name} tersimpan. Tagihan ${invoice.invoice_number}${paid}.${noPhone}`)
-      report(createdTenant?.full_name ?? existing?.full_name ?? name.trim(), lease.start_date, lease.end_date, null)
+      // SPEC 7.38: a "Hanya input" member gets the "Tersimpan" screen instead, with nothing lying over it
+      if (!simple) toast.success(`Check-in kamar ${room.name} tersimpan. Tagihan ${invoice.invoice_number}${paid}.${noPhone}`)
+      // a check-in from Daftar tunggu has its own "Tersimpan" screen there
+      if (!waitlist) {
+        const tenantName = createdTenant?.full_name ?? existing?.full_name ?? name.trim()
+        showSaved(`Check-in kamar ${room.name}, atas nama ${tenantName}, sudah tersimpan. Total ${formatRupiah(invoice.total_amount)}, diterima ${formatRupiah(received)}.`)
+      }
+      if (waitlistError) toast.error(`Check-in tersimpan, tetapi daftar tunggu belum ditandai: ${waitlistError}`)
+      report(createdTenant?.full_name ?? existing?.full_name ?? name.trim(), lease.start_date, lease.end_date, null, waitlistError)
       onClose()
       if (!onSaved) navigate(`/sewa/${lease.id}`)
     } catch (err) {
@@ -400,10 +457,28 @@ export function QuickCheckInModal({
       } else {
         toast.error(friendly)
       }
+      // back to the form, with everything still typed
+      setConfirming(false)
     } finally {
+      lock.free()
       setSaving(false)
     }
   }
+
+  const sentence =
+    confirming && plan
+      ? checkInSentence({
+          room: room.name,
+          tenant: existing?.full_name ?? name,
+          duration: quantityText(quantity, input.bonusQuantity ?? 0, periodType),
+          startDate,
+          checkoutDate: checkoutISO(plan.end),
+          total,
+          paid: Math.max(0, paidAmount),
+          method,
+          deposit,
+        })
+      : ''
 
   // SPEC 7.30: the NIK field (always shown: a typed number is what tells two same-name guests apart)
   const idDigits = compactIdNumber(identity.idType, idNumber)
@@ -429,7 +504,7 @@ export function QuickCheckInModal({
       <Button variant="ghost" onClick={onClose}>
         Batal
       </Button>
-      <Button onClick={submit} loading={saving} disabled={data.isPending}>
+      <Button onClick={() => void submit()} loading={saving} disabled={data.isPending}>
         {fromChat && !data.isPending ? `Simpan · terima ${formatRupiah(received)}` : 'Simpan check-in'}
       </Button>
     </>
@@ -473,14 +548,16 @@ export function QuickCheckInModal({
   return (
     <Modal
       open
-      onClose={onClose}
-      title={`Check-in cepat · Kamar ${room.name}`}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : simple ? `Check-in baru · Kamar ${room.name}` : `Check-in cepat · Kamar ${room.name}`}
       size="sm"
       footer={
-        fromChat ? (
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
+        ) : fromChat ? (
           <div className="flex w-full flex-col gap-2">
             {moneyCheck}
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="modal-actions flex flex-wrap items-center justify-end gap-2">
               {receiptMissing && !data.isPending && (
                 <p className="order-last w-full text-right text-xs text-red-700 sm:order-first sm:mr-auto sm:w-auto" role="status" data-testid="quick-checkin-unticked">
                   {RECEIPT_UNTICKED_MESSAGE}
@@ -496,6 +573,8 @@ export function QuickCheckInModal({
     >
       {data.isPending ? (
         <LoadingState />
+      ) : confirming ? (
+        <ConfirmBody sentence={sentence} />
       ) : (
         <div className="space-y-4">
           {initial?.note && (
@@ -503,23 +582,32 @@ export function QuickCheckInModal({
               <p>{initial.note}</p>
             </div>
           )}
+          {waitlist?.note && (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" data-testid="quick-checkin-waitlist-note">
+              {waitlist.note}
+            </p>
+          )}
           {errors.room && (
             <p role="alert" className="flex items-start gap-1.5 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> {errors.room}
             </p>
           )}
-          <Button
-            type="button"
-            variant={scannerOpen ? 'ghost' : 'secondary'}
-            fullWidth
-            icon={scannerOpen ? <X className="h-4 w-4" /> : <ScanLine className="h-4 w-4" />}
-            onClick={() => setScannerOpen((o) => !o)}
-          >
-            {scannerOpen ? 'Tutup scanner' : scanned ? 'Scan ulang KTP / Paspor' : 'Scan KTP / Paspor'}
-          </Button>
+          {/* a "Hanya input" member's large scanner has its own way out at the top */}
+          {!(inputOnly && scannerOpen) && (
+            <Button
+              type="button"
+              variant={scannerOpen ? 'ghost' : 'secondary'}
+              fullWidth
+              icon={scannerOpen ? <X className="h-4 w-4" /> : <ScanLine className="h-4 w-4" />}
+              onClick={() => setScannerOpen((o) => !o)}
+            >
+              {scannerOpen ? 'Tutup scanner' : scanned ? 'Scan ulang KTP / Paspor' : 'Scan KTP / Paspor'}
+            </Button>
+          )}
           {scannerOpen && (
             <DocumentScanner
               autoStart
+              engineLock={inputOnly ? 'claude' : undefined}
               // what the form holds so far (the NIK field included, typed or scanned): the review leaves a different
               // number unticked, warns before a passport drops it, and never repeats a value
               current={{
@@ -545,7 +633,7 @@ export function QuickCheckInModal({
               </button>
             </p>
           )}
-          <Input label="Nama penyewa" value={name} onChange={(e) => setName(e.target.value)} required autoFocus autoComplete="off" error={touched ? errors.name : undefined} />
+          <Input label="Nama penyewa" value={name} onChange={(e) => setName(e.target.value)} required autoFocus={!waitlist && !simple} autoComplete="off" error={touched ? errors.name : undefined} />
           <Input
             ref={idRef}
             label={identity.label}
@@ -623,7 +711,10 @@ export function QuickCheckInModal({
           </div>
           <div className="grid grid-cols-2 gap-3">
             <CountInput label={QUANTITY_LABEL[kind]} value={quantity} onChange={setQuantity} required error={touched ? errors.quantity : undefined} />
-            <Input label="Tanggal check-in" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required error={touched ? errors.startDate : undefined} />
+            <div className="flex min-w-0 flex-col gap-2">
+              <Input label="Tanggal check-in" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} required error={touched ? errors.startDate : undefined} />
+              <DateShortcuts value={startDate} onPick={setStartDate} tomorrow />
+            </div>
           </div>
           {booking && nightsBeforeBooking !== null && nightsBeforeBooking > 0 && !errors.room && (
             <p className="rounded-lg bg-violet-50 px-3 py-2 text-sm text-violet-900" data-testid="quick-checkin-booking">
@@ -702,7 +793,7 @@ export function QuickCheckInModal({
             </div>
           )}
           <StayConfirm state={stayConfirm} showError={touched} />
-          <p className="text-xs text-slate-500">Add-on (listrik, laundry, dll.): pakai Form lengkap.</p>
+          {!simple && <p className="text-xs text-slate-500">Add-on (listrik, laundry, dll.): pakai Form lengkap.</p>}
         </div>
       )}
     </Modal>

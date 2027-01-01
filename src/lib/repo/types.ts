@@ -72,6 +72,19 @@ export const REVISE_CHECKOUT_STALE_MESSAGE = 'Tanggal check-out sewa ini baru sa
 export const REVISE_CHECKOUT_SAME_DATE_MESSAGE = 'Tanggal check-out sama dengan sebelumnya.'
 export const REVISE_CHECKOUT_BEFORE_START_MESSAGE = 'Tanggal check-out tidak boleh sebelum tanggal mulai sewa.'
 
+// Batalkan check-in yang salah input: the same texts as public.cancel_mistaken_checkin in supabase/schema.sql.
+export const CANCEL_CHECKIN_STAFF_MESSAGE = 'Hanya pemilik/admin yang dapat membatalkan check-in.'
+export const CANCEL_CHECKIN_INCOMPLETE_MESSAGE = 'Data pembatalan check-in tidak lengkap.'
+export const CANCEL_CHECKIN_NOT_ACTIVE_MESSAGE = 'Sewa ini sudah selesai atau sudah dibatalkan.'
+export const CANCEL_CHECKIN_STALE_MESSAGE = 'Tanggal masuk sewa ini baru saja diubah dari perangkat lain. Periksa data terbaru di layar, lalu coba lagi.'
+
+/** What public.cancel_mistaken_checkin answers: the money already recorded is kept, never deleted. */
+export interface CancelCheckinResult {
+  payments_kept: number
+  amount_kept: number
+  invoices_voided: number
+}
+
 /**
  * Rencana keluar (SPEC 7.8): the check constraint leases_planned_checkout_check (planned_checkout_date null or after
  * start_date). A start-date correction never moves the planned check-out, so one that would reach it is refused too.
@@ -198,6 +211,14 @@ export interface Repo {
    * (owner/admin or can_correct).
    */
   reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string, orgId?: string): Promise<void>
+
+  /**
+   * Cancel a check-in entered by mistake (SPEC 7.38), all or nothing and online only: the active lease becomes
+   * cancelled with a line in its notes, its invoices without any payment are voided, every payment stays. Refuses a
+   * lease that is not active, or whose check-in day is no longer `expectedStart` (StaleWriteError). Online this is the
+   * cancel_mistaken_checkin RPC (owner/admin or can_correct).
+   */
+  cancelMistakenCheckin(leaseId: string, expectedStart: string, orgId?: string): Promise<CancelCheckinResult>
 }
 
 /**
@@ -227,6 +248,8 @@ export interface OrgRepo {
   redateLease(input: RedateLeaseInput): Promise<void>
   /** see Repo.reviseCheckout; scoped to this organisation */
   reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string): Promise<void>
+  /** see Repo.cancelMistakenCheckin; scoped to this organisation */
+  cancelMistakenCheckin(leaseId: string, expectedStart: string): Promise<CancelCheckinResult>
   /** underlying unscoped repo, for the rare cross-org operations (organisation switcher, etc.) */
   readonly raw: Repo
 }
@@ -275,5 +298,6 @@ export function bindOrg(repo: Repo, orgId: string): OrgRepo {
     removeMember: (userId) => repo.removeMember(orgId, userId),
     redateLease: (input) => repo.redateLease(input, orgId),
     reviseCheckout: (leaseId, expectedCheckout, newCheckout) => repo.reviseCheckout(leaseId, expectedCheckout, newCheckout, orgId),
+    cancelMistakenCheckin: (leaseId, expectedStart) => repo.cancelMistakenCheckin(leaseId, expectedStart, orgId),
   }
 }

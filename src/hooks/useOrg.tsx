@@ -134,6 +134,7 @@ function refetchRoleOnRefusal(repo: OrgRepo, onRefused: () => void): OrgRepo {
     removeMember: watch(repo.removeMember),
     redateLease: watch(repo.redateLease),
     reviseCheckout: watch(repo.reviseCheckout),
+    cancelMistakenCheckin: watch(repo.cancelMistakenCheckin),
   }
 }
 

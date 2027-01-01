@@ -81,8 +81,8 @@ export interface CorrectionPlan {
   priceMessage: string | null
   /** the new start date, saved through redateLease; null = unchanged */
   newStart: string | null
-  /** the latest invoice's new amounts and/or last night; null = the invoice is not touched */
-  invoicePatch: { base_amount: number; discount_amount: number; period_end?: string } | null
+  /** the latest invoice's new amounts, last night and number of periods; null = the invoice is not touched */
+  invoicePatch: { base_amount: number; discount_amount: number; period_end?: string; quantity?: number } | null
   /** the new amount of the one rent payment; null = unchanged */
   paymentAmount: number | null
   /** lower the payment before the invoice: the database refuses a total below what is recorded as paid */
@@ -120,7 +120,7 @@ export function correctionDataChanged(base: CorrectionBase, lease: Lease, invoic
   const leaseKeys = ['price_per_period', 'deposit_amount', 'checkout_date'] as const
   if (leaseKeys.some((k) => (base.lease[k] ?? null) !== (lease[k] ?? null))) return true
   const fresh = correctionBase(lease, invoices, payments)
-  const amounts = ['id', 'base_amount', 'addons_amount', 'extra_amount', 'discount_amount', 'total_amount'] as const
+  const amounts = ['id', 'quantity', 'base_amount', 'addons_amount', 'extra_amount', 'discount_amount', 'total_amount'] as const
   if (amounts.some((k) => base.invoice?.[k] !== fresh.invoice?.[k])) return true
   const money = (rows: Payment[]) => rows.map((p) => `${p.id}:${p.amount}`).sort().join()
   return money(base.payments) !== money(fresh.payments)
@@ -238,8 +238,8 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
   if (invoice && sameUnit) {
     bonus = bonusPeriods(invoice, lease)
     const newPeriodEnd = (active ? endMoves : checkoutChanged) ? endDate : periodEndBefore
-    // counted from the dates when they are whole periods: an earlier correction moves the end but not `quantity` (the
-    // database does not let staff change it). A few extra days of a month are not another month: `quantity` then.
+    // counted from the dates when they are whole periods: a correction made before SPEC 7.38 moved the end but not
+    // `quantity`. A few extra days of a month are not another month: `quantity` then.
     const whole = wholePeriods(periodStart, newPeriodEnd, type)
     paidPeriods = Math.max(1, (whole ?? invoice.quantity) - bonus)
   }
@@ -261,10 +261,14 @@ export function planCorrection(base: CorrectionBase, form: CorrectionForm, ctx: 
 
   let invoicePatch: CorrectionPlan['invoicePatch'] = null
   if (invoice && (totalChanged || endMoves)) {
+    // SPEC 7.38: moved dates also set how many nights / weeks / months the invoice says (bonus periods included), so
+    // its label and picture show the right number; dates that are no whole number of periods leave it as it was
+    const periods = endMoves ? wholePeriods(periodStart, endDate, invoicePeriodType(invoice, lease)) : null
     invoicePatch = {
       base_amount: totalChanged ? form.total - fees + discount : invoice.base_amount,
       discount_amount: totalChanged ? discount : invoice.discount_amount,
       ...(endMoves ? { period_end: endDate } : {}),
+      ...(periods !== null && periods !== invoice.quantity ? { quantity: periods } : {}),
     }
   }
 
@@ -363,4 +367,9 @@ export function correctionNoteLine(changes: CorrectionChange[], skipped: string[
     (skipped.length > 0 ? `; peringatan dilewati: ${skipped.join(', ')}` : '') +
     (why ? `; alasan: ${why}` : '')
   )
+}
+
+/** SPEC 7.38: what is said after a check-in was cancelled; the money recorded stays. */
+export function cancelledText(amountKept: number): string {
+  return amountKept > 0 ? `Sewa dibatalkan. Uang ${formatRupiah(amountKept)} yang sudah tercatat tetap ada; pemilik akan memeriksanya.` : 'Sewa dibatalkan. Tidak ada uang yang tercatat.'
 }

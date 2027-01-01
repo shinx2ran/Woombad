@@ -28,8 +28,9 @@ afterEach(() => {
 })
 
 describe('AppShell: "Hanya input"', () => {
-  it('shows only Catat, Sewa and Pengaturan', () => {
-    expect(linked()).toEqual(['/catat', '/pengaturan', '/sewa'])
+  it('shows only Catat, Sewa, Daftar tunggu and Pengaturan', () => {
+    expect(linked()).toEqual(['/catat', '/daftar-tunggu', '/pengaturan', '/sewa'])
+    expect(document.querySelector('[data-input-only="true"]')).toBeTruthy()
   })
 
   it('keeps the staff menu for a normal staff member', () => {

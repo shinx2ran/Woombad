@@ -1,6 +1,8 @@
 import { useMemo, useRef, useState } from 'react'
 import { clsx } from 'clsx'
-import { Button, Input, Modal, MoneyInput, useToast } from '../../components/ui'
+import { Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, useSimpleUi, useToast } from '../../components/ui'
+import { moneySentence } from '../../domain/saveSentence'
+import { useSaveLock } from '../../hooks/useSaveLock'
 import { depositBalance } from '../../domain/billing'
 import { formatRupiah, todayISO } from '../../lib/format'
 import type { Expense, Invoice, Lease, Payment } from '../../types/db'
@@ -33,6 +35,8 @@ export interface ChargeModalProps {
   actions: Pick<LeaseActions, 'addCharge' | 'proofRequired' | 'withProof'>
   /** cancel, a save, and also a ChargeSavedError (the charge exists then, so the sheet must not stay to save it again) */
   onClose: () => void
+  /** opened from the check-out sheet, which comes back: no "Tersimpan" screen in between (SPEC 7.38) */
+  partOfCheckout?: boolean
 }
 
 const choiceClass = (selected: boolean) =>
@@ -46,8 +50,11 @@ const choiceClass = (selected: boolean) =>
  * paid-through date and the due date stay as they are. Paid now, from the deposit held, or later from the invoice list.
  * Every member may add one. Opened from Lainnya on the lease page and from the Checkout dialog.
  */
-export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments, expenses, actions, onClose }: ChargeModalProps) {
+export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments, expenses, actions, onClose, partOfCheckout }: ChargeModalProps) {
   const toast = useToast()
+  const { simple, showSaved } = useSimpleUi()
+  const [confirming, setConfirming] = useState(false)
+  const lock = useSaveLock()
   const today = todayISO()
   const held = useMemo(() => depositBalance(lease, payments, expenses).held, [lease, payments, expenses])
   const [description, setDescription] = useState('')
@@ -70,23 +77,28 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
     if (!chargePresetText(preset)) descriptionRef.current?.focus()
   }
 
-  const save = async () => {
+  const save = async (confirmed = false) => {
     setTouched(true)
-    if (hasChargeErrors(errors)) return
+    if (hasChargeErrors(errors)) return setConfirming(false)
     // only a charge paid now records a payment (SPEC 7.36)
-    if (payWith !== null && actions.proofRequired && !photo) return
+    if (payWith !== null && actions.proofRequired && !photo) return setConfirming(false)
+    if (simple && !confirmed) return setConfirming(true)
+    if (!lock.take()) return
     setSaving(true)
     try {
       const input = { description, amount, date }
       if (payWith !== null && photo) await actions.withProof('Biaya tambahan', photo, (proof) => actions.addCharge(lease, input, orgInvoices, payWith, proof))
       else await actions.addCharge(lease, input, orgInvoices, payWith)
-      toast.success(chargeSavedText(amount, payWith))
+      if (simple && !partOfCheckout) showSaved(`${chargeSavedText(amount, payWith)} Kamar ${roomName}.`)
+      else toast.success(chargeSavedText(amount, payWith))
       onClose()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal menyimpan biaya tambahan.')
       // the charge itself is saved: closing keeps it from being saved a second time
       if (err instanceof ChargeSavedError) onClose()
+      setConfirming(false)
     } finally {
+      lock.free()
       setSaving(false)
     }
   }
@@ -109,20 +121,37 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
   return (
     <Modal
       open
-      onClose={onClose}
-      title={`Biaya tambahan · Kamar ${roomName}`}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : `Biaya tambahan · Kamar ${roomName}`}
       size="sm"
       footer={
-        <>
-          <Button variant="ghost" size="lg" onClick={onClose}>
-            Batal
-          </Button>
-          <Button size="lg" onClick={() => void save()} loading={saving} disabled={saving}>
-            Simpan
-          </Button>
-        </>
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void save(true)} saving={saving} />
+        ) : (
+          <>
+            <Button variant="ghost" size="lg" onClick={onClose}>
+              Batal
+            </Button>
+            <Button size="lg" onClick={() => void save()} loading={saving} disabled={saving}>
+              {simple ? 'Simpan biaya' : 'Simpan'}
+            </Button>
+          </>
+        )
       }
     >
+      {confirming ? (
+        <ConfirmBody
+          sentence={moneySentence({
+            action: 'Biaya tambahan',
+            room: roomName,
+            tenant: tenantName,
+            amount,
+            method: payWith,
+            date,
+            extra: `Untuk: ${description.trim()}.`,
+          })}
+        />
+      ) : (
       <div className="space-y-4" data-testid="charge-sheet">
         <p className="text-sm text-slate-600">
           Biaya sekali untuk <strong className="text-slate-900">{tenantName}</strong>, bukan sewa: masa sewa dan jatuh tempo tidak berubah.
@@ -157,6 +186,7 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
         </div>
         <MoneyInput label="Jumlah" value={amount} onChange={setAmount} required error={touched ? errors.amount : undefined} />
         <Input label="Tanggal" type="date" value={date} min={lease.start_date} onChange={(e) => setDate(e.target.value)} required error={errors.date} />
+        <DateShortcuts value={date} onPick={setDate} min={lease.start_date} />
         <div className="flex flex-col gap-1">
           <span className="text-sm font-medium text-slate-700">Pembayaran</span>
           <div role="radiogroup" aria-label="Pembayaran" className="space-y-2">
@@ -175,6 +205,7 @@ export function ChargeModal({ lease, tenantName, roomName, orgInvoices, payments
           </p>
         )}
       </div>
+      )}
     </Modal>
   )
 }

@@ -54,7 +54,7 @@ import {
 } from './leaseUtils'
 import { validatePaymentEdit, type PaymentEditContext, type PaymentEditPatch } from './paymentEdit'
 import { REDATE_INACTIVE_MESSAGE, REDATE_STAFF_MESSAGE, planLeaseRedate, redateDataChanged, redateNoteLine, type LeaseRedatePlan } from './redate'
-import { CHARGE_SHAPE_MESSAGE, StaleWriteError } from '../../lib/repo/types'
+import { CANCEL_CHECKIN_STAFF_MESSAGE, CHARGE_SHAPE_MESSAGE, StaleWriteError, type CancelCheckinResult } from '../../lib/repo/types'
 import { runAsOfflineAction, runOnlineOnly } from '../../lib/offline/actionGroup'
 import { proofColumn, withProof, type Proof } from '../proof/proofUpload'
 import { onlineOnly, requireOnline } from '../../lib/offline/requireOnline'
@@ -675,12 +675,12 @@ export function useLeaseActions() {
 
     /**
      * `base_amount` (harga sewa of this invoice, SPEC 7.5) is optional: left out, the stored one stays. So is
-     * `period_end` (the last night), which only a correction of the check-out day moves (SPEC 7.37).
+     * `period_end` (the last night) and `quantity`, which only a correction of the check-out day moves (SPEC 7.37, 7.38).
      */
     async function updateInvoice(
       invoice: Invoice,
       payments: Payment[],
-      patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number; period_end?: string },
+      patch: { extra_amount: number; discount_amount: number; notes: string | null; base_amount?: number; period_end?: string; quantity?: number },
     ): Promise<void> {
       if (!canUpdateInvoices) throw new Error(STAFF_INVOICE_ERROR)
       const base = patch.base_amount ?? invoice.base_amount
@@ -695,6 +695,7 @@ export function useLeaseActions() {
       await repo.update('invoices', invoice.id, {
         ...(base !== invoice.base_amount ? { base_amount: base } : {}),
         ...(patch.period_end !== undefined && patch.period_end !== invoice.period_end ? { period_end: patch.period_end } : {}),
+        ...(patch.quantity !== undefined && patch.quantity !== invoice.quantity ? { quantity: patch.quantity } : {}),
         extra_amount: patch.extra_amount,
         discount_amount: patch.discount_amount,
         total_amount: total,
@@ -1123,6 +1124,7 @@ export function useLeaseActions() {
             extra_amount: current.extra_amount,
             notes: current.notes,
             period_end: patch.period_end,
+            quantity: patch.quantity,
           })
         }
         const paymentStep = async () => {
@@ -1190,6 +1192,20 @@ export function useLeaseActions() {
       }
     }
 
+    /**
+     * SPEC 7.38 'Batalkan check-in ini': a check-in entered by mistake (owner/admin or can_correct, needs the server).
+     * The database cancels the stay and voids its invoices without any payment; every payment stays.
+     */
+    async function cancelMistakenCheckin(lease: Lease): Promise<CancelCheckinResult> {
+      if (!corrects) throw new Error(CANCEL_CHECKIN_STAFF_MESSAGE)
+      try {
+        return await repo.cancelMistakenCheckin(lease.id, lease.start_date)
+      } finally {
+        // also after a refusal, so the screen shows what is stored now
+        await invalidate('leases', 'invoices', 'payments')
+      }
+    }
+
     return {
       isAdmin,
       canWriteInvoiceStatus,
@@ -1223,6 +1239,7 @@ export function useLeaseActions() {
       setPlannedCheckout: gated(setPlannedCheckout),
       redateLease: gated(redateLease),
       correctLease: gated(correctLease),
+      cancelMistakenCheckin: gated(cancelMistakenCheckin),
     }
   }, [repo, role, inputOnly, canCorrect, invalidate])
 }

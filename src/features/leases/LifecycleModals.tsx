@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import { clsx } from 'clsx'
-import { Button, Input, Modal, MoneyInput, Select, useToast } from '../../components/ui'
+import { Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, Select, useSimpleUi, useToast } from '../../components/ui'
+import { checkoutSentence } from '../../domain/saveSentence'
+import { useSaveLock } from '../../hooks/useSaveLock'
 import type { AddonBilling, AddonCatalogItem, Expense, Invoice, Lease, LeaseAddon, Payment, PeriodType, Room } from '../../types/db'
 import { ADDON_BILLINGS, ADDON_BILLING_LABEL, PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { depositBalance, outstandingFor, paidAmountFor } from '../../domain/billing'
@@ -116,6 +118,9 @@ export interface CheckoutModalProps {
   onDone?: (checkoutDate: string) => void
   /** a line above the sheet's fields: where this checkout sits in a longer flow (SPEC 7.24) */
   notice?: string
+  /** for the sentence a "Hanya input" member reads before saving (SPEC 7.38) */
+  roomName?: string
+  tenantName?: string
 }
 
 /**
@@ -125,8 +130,12 @@ export interface CheckoutModalProps {
  * starts at the tenant's Rencana keluar when one is recorded (SPEC 7.8), else today. An agreed deposit that was never
  * recorded as received is pointed out above the settlement, which only returns what was received (SPEC 7.15).
  */
-export function CheckoutModal({ open, onClose, lease, invoices, payments, expenses, actions, onRecordDeposit, onAddCharge, initialDate, onDone, notice }: CheckoutModalProps) {
+export function CheckoutModal({ open, onClose, lease, invoices, payments, expenses, actions, onRecordDeposit, onAddCharge, initialDate, onDone, notice, roomName, tenantName }: CheckoutModalProps) {
   const toast = useToast()
+  const { simple, showSaved } = useSimpleUi()
+  /** SPEC 7.38: the check-out in one sentence, for "Ubah" or "Simpan" */
+  const [confirming, setConfirming] = useState(false)
+  const lock = useSaveLock()
   const balance = useMemo(() => depositBalance(lease, payments, expenses), [lease, payments, expenses])
   const planned = plannedCheckoutOf(lease)
   const [date, setDate] = useState(initialDate ?? planned ?? todayISO())
@@ -141,6 +150,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
 
   useEffect(() => {
     if (!open) return
+    setConfirming(false)
     if (resumeRef.current) {
       resumeRef.current = false
       // the deposit held may have grown: keep the deductions typed when they still fit, refund the rest
@@ -173,12 +183,15 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   const needsAdmin = !actions.canEditInvoices && (future.toVoid.length > 0 || future.partial.length > 0)
 
   const takesDeposit = balance.held > 0 && (settlement.rent > 0 || settlement.damage > 0)
-  const submit = async () => {
-    if (dateError || settlementError || missing || needsAdmin) return
+  const submit = async (confirmed = false) => {
+    if (dateError || settlementError || missing || needsAdmin) return setConfirming(false)
     if (takesDeposit && actions.proofRequired && !photo) {
+      setConfirming(false)
       setPhotoMissing(true)
       return
     }
+    if (simple && !confirmed) return setConfirming(true)
+    if (!lock.take()) return
     setSaving(true)
     try {
       const save = (proof?: Proof) =>
@@ -192,12 +205,15 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
           ...(proof ? { proof } : {}),
         })
       await (takesDeposit && photo ? actions.withProof('Check-out', photo, save) : save())
-      toast.success('Checkout dicatat. Sewa selesai.')
+      if (simple) showSaved(`Check-out kamar ${roomName ?? ''}${tenantName ? `, atas nama ${tenantName},` : ''} tanggal ${formatDate(date)} sudah tersimpan.`)
+      else toast.success('Checkout dicatat. Sewa selesai.')
       onDone?.(date)
       onClose()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal mencatat checkout.')
+      setConfirming(false)
     } finally {
+      lock.free()
       setSaving(false)
     }
   }
@@ -205,19 +221,37 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title="Checkout penyewa"
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : 'Checkout penyewa'}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button onClick={submit} loading={saving} disabled={Boolean(dateError || settlementError) || missing || needsAdmin}>
-            Selesaikan checkout
-          </Button>
-        </>
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Batal
+            </Button>
+            <Button onClick={() => void submit()} loading={saving} disabled={Boolean(dateError || settlementError) || missing || needsAdmin}>
+              Selesaikan checkout
+            </Button>
+          </>
+        )
       }
     >
+      {confirming ? (
+        <ConfirmBody
+          sentence={checkoutSentence({
+            room: roomName ?? '',
+            tenant: tenantName,
+            checkoutDate: date,
+            held: Math.max(0, balance.held),
+            refund: settlement.refund,
+            rent: settlement.rent,
+            damage: settlement.damage,
+            owed: Math.max(0, rentCapacity - settlement.rent),
+          })}
+        />
+      ) : (
       <div className="space-y-4">
         {notice && (
           <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-900" data-testid="checkout-notice">
@@ -237,6 +271,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
               : 'Hari penyewa keluar kamar; malam itu tidak ditagih lagi.'
           }
         />
+        <DateShortcuts value={date} onPick={setDate} tomorrow />
         <div className="space-y-1 rounded-lg bg-slate-50 p-3 text-sm">
           <Row label="Check-out menjadi" value={formatDate(date)} />
           <Row label="Tagihan dibatalkan (mulai hari checkout atau sesudahnya)" value={future.toVoid.length} />
@@ -312,6 +347,7 @@ export function CheckoutModal({ open, onClose, lease, invoices, payments, expens
         <DepositSettlementForm balance={balance} value={settlement} onChange={setSettlement} rentCapacity={rentCapacity} error={settlementError} />
         {takesDeposit && <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />}
       </div>
+      )}
     </Modal>
   )
 }

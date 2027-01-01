@@ -129,6 +129,19 @@ Urutan peluncuran: **database dulu, aplikasi sesudahnya.**
    tanggal keluar gagal dengan pesan.
 3. Pemilik menyalakan **Boleh koreksi harga & tanggal** untuk staf yang dimaksud.
 
-Menyusul bila perlu: `quantity` tagihan ikut dikoreksi (tambahkan ke daftar kolom `invoices_correction_guard`, lalu kirim
-dari layar Koreksi).
+`quantity` tagihan yang ikut dikoreksi dikerjakan di SPEC 7.38 (di bawah).
 
+## Layar sederhana "Hanya input" (SPEC 7.38)
+
+Urutan peluncuran: **database dulu, aplikasi sesudahnya.**
+
+1. Database live, satu transaksi dengan `set local lock_timeout = '5s'`, tanpa `DROP`, sesudah dilatih di Postgres lokal
+   (`supabase/tests/run.sh`): kolom `waitlist.nik` dan `waitlist.tenant_prefill` beserta batasannya; `create or replace`
+   untuk `invoices_correction_guard` (kini menerima `quantity`); fungsi `cancel_mistaken_checkin` dan hak `execute`; isi
+   `supabase/schema.sql` adalah acuannya. Lalu `notify pgrst, 'reload schema';` dan periksa objek serta jumlah baris.
+2. Gabungkan aplikasi; pastikan HP staf sudah memuat versi baru. Aplikasi yang terbit lebih dulu: "Batalkan check-in ini",
+   koreksi tanggal yang mengubah jumlah malam, dan simpan daftar tunggu dengan NIK gagal dengan pesan.
+3. Pemilik menyalakan **Hanya input** dan **Boleh koreksi harga & tanggal** untuk staf yang dimaksud.
+
+Belum disederhanakan untuk "Hanya input": halaman daftar Sewa, Sewa baru (`/sewa/baru`), dan Pengaturan hanya mendapat
+ukuran huruf dan tombol besar.

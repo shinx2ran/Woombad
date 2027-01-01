@@ -2,7 +2,7 @@ import type { Insert, Row, TableName, Update } from '../../types/db'
 import { KTP_SCAN_ENGINES, TABLE_NAMES } from '../../types/db'
 import { newId } from '../ids'
 import { applyListOptions } from './listOptions'
-import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
   CODE_ALPHABET,
   DELETE_DENIED_MESSAGE,
@@ -22,6 +22,9 @@ import {
   REVISE_CHECKOUT_SAME_DATE_MESSAGE,
   REVISE_CHECKOUT_STALE_MESSAGE,
   StaleWriteError,
+  CANCEL_CHECKIN_INCOMPLETE_MESSAGE,
+  CANCEL_CHECKIN_NOT_ACTIVE_MESSAGE,
+  CANCEL_CHECKIN_STALE_MESSAGE,
   UPDATE_DENIED_MESSAGE,
   VOID_PAID_INVOICE_MESSAGE,
   formatCode,
@@ -34,6 +37,9 @@ import { formatDate, todayISO } from '../format'
 import { addDaysISO } from '../../domain/period'
 
 export const STORAGE_KEY = 'woombad.local.db.v1'
+
+/** the month names of the note lines the database writes */
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des']
 
 /** history_income has no insert right for members online (SPEC 7.34.1: an operator imports the rows with SQL). */
 export const HISTORY_INSERT_DENIED_MESSAGE = 'Data historis tidak dapat ditambahkan dari aplikasi. Minta operator mengimpornya.'
@@ -437,6 +443,47 @@ export class LocalRepo implements Repo {
   }
 
   /**
+   * Same checks, messages and result as public.cancel_mistaken_checkin: the active lease becomes cancelled, invoices
+   * without any payment are voided, every payment stays. The permission check is the caller's, as for redateLease.
+   */
+  async cancelMistakenCheckin(leaseId: string, expectedStart: string, orgId?: string): Promise<CancelCheckinResult> {
+    const lease = this.db.leases.find((l) => l.id === leaseId && (!orgId || l.org_id === orgId))
+    if (!lease) throw new Error(REDATE_NOT_FOUND_MESSAGE)
+    if (!isISODate(expectedStart)) throw new Error(CANCEL_CHECKIN_INCOMPLETE_MESSAGE)
+    if (lease.status !== 'active') throw new Error(CANCEL_CHECKIN_NOT_ACTIVE_MESSAGE)
+    if (lease.start_date !== expectedStart) throw new StaleWriteError(CANCEL_CHECKIN_STALE_MESSAGE)
+    const prevLeases = this.db.leases
+    const prevInvoices = this.db.invoices
+    const now = new Date().toISOString()
+    const own = new Set(prevInvoices.filter((i) => i.lease_id === lease.id).map((i) => i.id))
+    const paid = new Set(this.db.payments.map((p) => p.invoice_id))
+    const kept = this.db.payments.filter((p) => p.lease_id === lease.id || (p.invoice_id !== null && own.has(p.invoice_id)))
+    let voided = 0
+    this.db.invoices = prevInvoices.map((i) => {
+      if (!own.has(i.id) || i.status === 'void' || paid.has(i.id)) return i
+      voided++
+      return { ...i, status: 'void', updated_at: now }
+    })
+    const today = this.today()
+    const [year, month, day] = today.split('-').map(Number)
+    const note = `Check-in dibatalkan karena salah input (${day} ${SHORT_MONTHS[month - 1]} ${year})`
+    const yesterday = addDaysISO(today, -1)
+    let end = lease.end_date < yesterday ? lease.end_date : yesterday
+    if (end < lease.start_date) end = lease.start_date
+    this.db.leases = prevLeases.map((l) =>
+      l.id === lease.id ? { ...l, status: 'cancelled', end_date: end, notes: l.notes?.trim() ? `${l.notes.trim()}\n${note}` : note, updated_at: now } : l,
+    )
+    try {
+      this.save()
+    } catch (err) {
+      this.db.leases = prevLeases
+      this.db.invoices = prevInvoices
+      throw err
+    }
+    return { payments_kept: kept.length, amount_kept: kept.reduce((sum, p) => sum + p.amount, 0), invoices_voided: voided }
+  }
+
+  /**
    * Same checks, messages and result as public.revise_checkout: only the lease changes (checkout_date, end_date, a line
    * in the notes). Demo mode has one local owner, so the permission check is the caller's, as for redateLease.
    */
@@ -506,6 +553,8 @@ function withWaitlistDefaults(row: Record<string, unknown>): Record<string, unkn
     status: 'waiting',
     lease_id: null,
     created_by: null,
+    nik: null,
+    tenant_prefill: null,
   }
   const next = { ...row }
   for (const [k, v] of Object.entries(defaults)) if (next[k] === undefined) next[k] = v
@@ -535,6 +584,13 @@ function assertInvoiceRow(row: Record<string, unknown>): void {
   if (!ok) throw new Error(CHARGE_SHAPE_MESSAGE)
 }
 
+/** waitlist_tenant_prefill_check: a JSON object whose stored text is at most 4000 bytes. */
+function isWaitlistPrefill(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  // jsonb writes a space after every colon and comma: two more bytes per key than JSON.stringify
+  return new TextEncoder().encode(JSON.stringify(value)).length + 2 * Object.keys(value).length <= 4000
+}
+
 /** The CHECK constraints of public.waitlist. */
 function assertWaitlistRow(row: WaitlistEntry): void {
   if (typeof row.name !== 'string' || !row.name.trim()) throw new Error('Nama wajib diisi.')
@@ -543,6 +599,9 @@ function assertWaitlistRow(row: WaitlistEntry): void {
   if (row.max_price !== null && (!Number.isFinite(row.max_price) || row.max_price < 0)) throw new Error('Harga maksimal tidak boleh negatif.')
   if (!(WAITLIST_STATUSES as readonly string[]).includes(row.status)) throw new Error('Status daftar tunggu tidak valid.')
   if (row.wanted_from !== null && !isISODate(row.wanted_from)) throw new Error('Tanggal mulai tidak valid.')
+  // waitlist_nik_check and waitlist_tenant_prefill_check
+  if (row.nik != null && !(typeof row.nik === 'string' && /^\d{16}$/.test(row.nik))) throw new Error('NIK harus 16 angka.')
+  if (row.tenant_prefill != null && !isWaitlistPrefill(row.tenant_prefill)) throw new Error('Data hasil scan tidak valid atau terlalu besar.')
 }
 
 /** The CHECK constraints of the Kredit Claude settings (SPEC 7.17) and the Scan KTP reader (SPEC 7.19) on public.organizations. */

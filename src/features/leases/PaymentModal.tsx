@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { MessageCircle, Check } from 'lucide-react'
-import { Button, Input, Modal, MoneyInput, Select, Textarea, useToast } from '../../components/ui'
+import { Button, ConfirmBody, ConfirmFooter, DateShortcuts, Input, Modal, MoneyInput, Select, Textarea, useSimpleUi, useToast } from '../../components/ui'
+import { moneySentence } from '../../domain/saveSentence'
+import { useSaveLock } from '../../hooks/useSaveLock'
 import type { Expense, Invoice, Lease, PaymentMethod, Payment, Property, Room, Tenant } from '../../types/db'
 import { PAYMENT_METHODS, PAYMENT_METHOD_LABEL } from '../../types/db'
 import { chargeNote, depositBalance, isChargeInvoice, outstandingFor, validateRentPayment } from '../../domain/billing'
@@ -70,6 +72,10 @@ export function PaymentModal(props: PaymentModalProps) {
   const [photoMissing, setPhotoMissing] = useState(false)
   const [saving, setSaving] = useState(false)
   const [receipt, setReceipt] = useState<Receipt | null>(null)
+  const { simple, showSaved } = useSimpleUi()
+  /** SPEC 7.38: the payment in one sentence, for "Ubah" or "Simpan" */
+  const [confirming, setConfirming] = useState(false)
+  const lock = useSaveLock()
 
   const invoice = selectable.find((i) => i.id === invoiceId)
   const outstanding = invoice ? outstandingFor(invoice, payments) : 0
@@ -88,6 +94,7 @@ export function PaymentModal(props: PaymentModalProps) {
     setPhoto(null)
     setPhotoMissing(false)
     setReceipt(null)
+    setConfirming(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
@@ -108,12 +115,15 @@ export function PaymentModal(props: PaymentModalProps) {
     error = method === 'deposit' && amount > deposit.held ? `Jaminan yang dipegang hanya ${formatRupiah(deposit.held)}.` : null
   }
 
-  const submit = async () => {
-    if (!invoice || error) return
+  const submit = async (confirmed = false) => {
+    if (!invoice || error) return setConfirming(false)
     if (actions.proofRequired && !photo) {
+      setConfirming(false)
       setPhotoMissing(true)
       return
     }
+    if (simple && !confirmed) return setConfirming(true)
+    if (!lock.take()) return
     setSaving(true)
     try {
       const record = (proof?: Proof) =>
@@ -130,10 +140,10 @@ export function PaymentModal(props: PaymentModalProps) {
           ...(proof ? { proof } : {}),
         })
       const result = await (photo ? actions.withProof('Pembayaran sewa', photo, record) : record())
-      toast.success(result.remaining <= 0 ? 'Pembayaran dicatat (Lunas)' : 'Pembayaran dicatat (DP / Sebagian)')
+      if (!simple) toast.success(result.remaining <= 0 ? 'Pembayaran dicatat (Lunas)' : 'Pembayaran dicatat (DP / Sebagian)')
       if (result.excessRecorded > 0) toast.toast(`Kelebihan ${formatRupiah(result.excessRecorded)} dicatat sebagai Pemasukan Lain.`)
       if (result.excessWarning) toast.error(result.excessWarning, { durationMs: 12_000 })
-      setReceipt({
+      const saved: Receipt = {
         remaining: result.remaining,
         text: receiptText({
           tenantName: tenant?.full_name ?? 'Penyewa',
@@ -149,10 +159,28 @@ export function PaymentModal(props: PaymentModalProps) {
           forLabel: isChargeInvoice(invoice) ? chargeLineLabel(chargeNote(invoice)) : undefined,
           remaining: result.remaining,
         }),
-      })
+      }
+      if (!simple) return setReceipt(saved)
+      // SPEC 7.38: one "Tersimpan" screen; the WhatsApp receipt stays on offer there
+      const link = whatsappLink(tenant?.phone, saved.text)
+      showSaved(
+        <>
+          <p>
+            Pembayaran {formatRupiah(amount)} kamar {room?.name ?? '-'} sudah tersimpan. {saved.remaining > 0 ? `Sisa tagihan ${formatRupiah(saved.remaining)}.` : 'Tagihan lunas.'}
+          </p>
+          {link && (
+            <a href={link} target="_blank" rel="noreferrer" className="mt-4 flex min-h-14 items-center justify-center gap-2 rounded-lg border-2 border-emerald-800 px-4 font-semibold text-emerald-800">
+              <MessageCircle className="h-6 w-6" aria-hidden /> Kirim kwitansi via WhatsApp
+            </a>
+          )}
+        </>,
+      )
+      onClose()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal mencatat pembayaran.')
+      setConfirming(false)
     } finally {
+      lock.free()
       setSaving(false)
     }
   }
@@ -162,24 +190,45 @@ export function PaymentModal(props: PaymentModalProps) {
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title={receipt ? 'Pembayaran tercatat' : 'Catat pembayaran'}
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : receipt ? 'Pembayaran tercatat' : 'Catat pembayaran'}
       footer={
-        receipt ? (
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
+        ) : receipt ? (
           <Button onClick={onClose}>Selesai</Button>
         ) : (
           <>
             <Button variant="ghost" onClick={onClose}>
               Batal
             </Button>
-            <Button onClick={submit} loading={saving} disabled={Boolean(error) || !invoice}>
+            <Button onClick={() => void submit()} loading={saving} disabled={Boolean(error) || !invoice}>
               Simpan pembayaran
             </Button>
           </>
         )
       }
     >
-      {receipt ? (
+      {confirming ? (
+        <ConfirmBody
+          sentence={moneySentence({
+            action: 'Terima pembayaran',
+            room: room?.name,
+            tenant: tenant?.full_name,
+            amount,
+            method,
+            date: paidAt,
+            extra:
+              isExcess && excessAsOther
+                ? `Kelebihan ${formatRupiah(amount - outstanding)} dicatat sebagai pemasukan lain.`
+                : amount >= outstanding
+                  ? 'Tagihan menjadi lunas.'
+                  : isShort && settleWithDiscount
+                    ? `Selisih ${formatRupiah(outstanding - amount)} menjadi diskon; tagihan lunas.`
+                    : `Sisa tagihan sesudahnya ${formatRupiah(outstanding - amount)}.`,
+          })}
+        />
+      ) : receipt ? (
         <div className="space-y-4">
           <div className="flex items-start gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
             <Check className="mt-0.5 h-4 w-4 shrink-0" />
@@ -247,6 +296,7 @@ export function PaymentModal(props: PaymentModalProps) {
             hint={method === 'deposit' ? 'Memotong uang jaminan yang dipegang; dihitung sebagai pendapatan.' : undefined}
           />
           <Input label="Tanggal bayar" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required />
+          <DateShortcuts value={paidAt} onPick={setPaidAt} />
           <Textarea label="Catatan" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="opsional" />
           <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />
         </div>
@@ -262,11 +312,19 @@ export interface DepositModalProps {
   payments: Payment[]
   expenses: Expense[]
   actions: LeaseActions
+  /** for the sentence a "Hanya input" member reads before saving (SPEC 7.38) */
+  roomName?: string
+  tenantName?: string
+  /** opened from the check-out sheet, which comes back: no "Tersimpan" screen in between */
+  partOfCheckout?: boolean
 }
 
 /** Record deposit money received (payment kind='deposit', invoice_id null). */
-export function DepositModal({ open, onClose, lease, payments, expenses, actions }: DepositModalProps) {
+export function DepositModal({ open, onClose, lease, payments, expenses, actions, roomName, tenantName, partOfCheckout }: DepositModalProps) {
   const toast = useToast()
+  const { simple, showSaved } = useSimpleUi()
+  const [confirming, setConfirming] = useState(false)
+  const lock = useSaveLock()
   const balance = useMemo(() => depositBalance(lease, payments, expenses), [lease, payments, expenses])
   const [amount, setAmount] = useState(0)
   const [method, setMethod] = useState<PaymentMethod>('cash')
@@ -285,24 +343,31 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
     setNotes('Uang jaminan')
     setPhoto(null)
     setPhotoMissing(false)
+    setConfirming(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const submit = async () => {
+  const submit = async (confirmed = false) => {
     if (actions.proofRequired && !photo) {
+      setConfirming(false)
       setPhotoMissing(true)
       return
     }
+    if (simple && !confirmed) return setConfirming(true)
+    if (!lock.take()) return
     setSaving(true)
     try {
       const agreedAfter = balance.received + amount
       if (photo) await actions.withProof('Uang jaminan', photo, (proof) => actions.recordDeposit(lease, amount, method, paidAt, notes.trim() || null, agreedAfter, proof))
       else await actions.recordDeposit(lease, amount, method, paidAt, notes.trim() || null, agreedAfter)
-      toast.success('Deposit dicatat.')
+      if (simple && !partOfCheckout) showSaved(`Uang jaminan ${formatRupiah(amount)}${roomName ? ` kamar ${roomName}` : ''} sudah tersimpan.`)
+      else toast.success('Deposit dicatat.')
       onClose()
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal mencatat deposit.')
+      setConfirming(false)
     } finally {
+      lock.free()
       setSaving(false)
     }
   }
@@ -310,20 +375,27 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title="Catat deposit diterima"
+      onClose={confirming ? () => (saving ? undefined : setConfirming(false)) : onClose}
+      title={confirming ? 'Sudah benar?' : 'Catat deposit diterima'}
       size="sm"
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Batal
-          </Button>
-          <Button onClick={submit} loading={saving} disabled={amount <= 0}>
-            Simpan
-          </Button>
-        </>
+        confirming ? (
+          <ConfirmFooter onEdit={() => setConfirming(false)} onSave={() => void submit(true)} saving={saving} />
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Batal
+            </Button>
+            <Button onClick={() => void submit()} loading={saving} disabled={amount <= 0}>
+              {simple ? 'Simpan deposit' : 'Simpan'}
+            </Button>
+          </>
+        )
       }
     >
+      {confirming ? (
+        <ConfirmBody sentence={moneySentence({ action: 'Terima uang jaminan', room: roomName, tenant: tenantName, amount, method, date: paidAt })} />
+      ) : (
       <div className="space-y-4">
         <div className="rounded-lg bg-slate-50 p-3">
           <Row label="Deposit disepakati" value={formatRupiah(balance.agreed)} />
@@ -344,9 +416,11 @@ export function DepositModal({ open, onClose, lease, payments, expenses, actions
           options={PAYMENT_METHODS.filter((m) => m !== 'deposit').map((m) => ({ value: m, label: PAYMENT_METHOD_LABEL[m] }))}
         />
         <Input label="Tanggal" type="date" value={paidAt} onChange={(e) => setPaidAt(e.target.value)} required />
+        <DateShortcuts value={paidAt} onPick={setPaidAt} />
         <Input label="Catatan" value={notes} onChange={(e) => setNotes(e.target.value)} />
         <ProofPhotoField value={photo} onChange={setPhoto} required={actions.proofRequired} error={photoMissing ? PROOF_REQUIRED_MESSAGE : undefined} />
       </div>
+      )}
     </Modal>
   )
 }

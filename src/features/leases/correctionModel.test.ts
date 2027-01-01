@@ -80,12 +80,29 @@ function run(l: Lease, invoices: Invoice[], payments: Payment[], patch: Partial<
 }
 
 describe('planCorrection', () => {
+  // SPEC 7.38: the bill says the new number of nights, but only when the new stay is a whole number of periods
+  it('dates that stay leave the quantity alone', () => {
+    expect(run(lease(), [invoice()], [pay(450_000)], { total: 600_000 }).invoicePatch).not.toHaveProperty('quantity')
+  })
+
+  it('a shorter stay lowers the quantity: 2 nights', () => {
+    // 17 Okt .. leaving 19 Okt: nights 17 and 18
+    expect(run(lease(), [invoice()], [], { total: 300_000, checkoutDate: '2026-10-19' }).invoicePatch).toMatchObject({ period_end: '2026-10-18', quantity: 2 })
+  })
+
+  it('a month and a few days is not a whole number of months: the quantity stays', () => {
+    const monthly = lease({ period_type: 'monthly', price_per_period: 1_500_000, start_date: '2026-10-17', end_date: '2026-11-16' })
+    const bill = invoice({ period_type: 'monthly', period_end: '2026-11-16', quantity: 1, base_amount: 1_500_000, total_amount: 1_500_000 })
+    expect(run(monthly, [bill], [], { checkoutDate: '2026-11-20' }, { standardRate: 1_500_000 }).invoicePatch).not.toHaveProperty('quantity')
+    expect(run(monthly, [bill], [], { total: 3_000_000, checkoutDate: '2026-12-17' }, { standardRate: 1_500_000 }).invoicePatch).toMatchObject({ quantity: 2 })
+  })
+
   // Worked by hand: 3 nights 17–20 Okt, Rp 450.000, paid Rp 450.000. Really left on 21 Okt, price Rp 600.000.
   // New last night 20 Okt -> 4 nights; 600.000 / 4 = 150.000 per night; base = 600.000; 600.000 - 450.000 = 150.000 short.
   it('a night longer with a higher total: period end, price per night and selisih', () => {
     const plan = run(lease(), [invoice()], [pay(450_000)], { total: 600_000, checkoutDate: '2026-10-21' })
     expect(plan.error).toBeNull()
-    expect(plan.invoicePatch).toEqual({ base_amount: 600_000, discount_amount: 0, period_end: '2026-10-20' })
+    expect(plan.invoicePatch).toEqual({ base_amount: 600_000, discount_amount: 0, period_end: '2026-10-20', quantity: 4 })
     expect(plan.leasePatch).toEqual({ end_date: '2026-10-20' })
     expect(plan.moneyText).toBe('Kurang bayar Rp 150.000: tagih ke penyewa')
     expect(plan.changes.map((c) => [c.key, c.from, c.to])).toEqual([
