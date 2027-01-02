@@ -172,6 +172,8 @@ export class SupabaseRepo implements Repo {
       p_input_only: staff && access?.inputOnly === true,
       p_can_correct: staff && access?.canCorrect === true,
     })
+    // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was made
+    if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
     if (error) throw new Error(translateDbError(error))
     const row = (Array.isArray(data) ? data[0] : data) as { code: string; expires_at: string }
     return { code: formatCode(normalizeCode(row.code)), expiresAt: row.expires_at }

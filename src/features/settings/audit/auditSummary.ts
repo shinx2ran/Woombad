@@ -337,6 +337,11 @@ function enumText(map: Record<string, string>, value: string | null): string | n
   return value ? (map[value] ?? value) : null
 }
 
+/** "Hanya input" / "Boleh koreksi harga & tanggal" of a member or an invitation code, for those that are on */
+function staffAccess(data: Data): string[] {
+  return (['input_only', 'can_correct'] as const).filter((key) => data[key] === true).map((key) => COLUMN_LABEL[key])
+}
+
 function join(...parts: (string | null | undefined)[]): string | null {
   const kept = parts.filter((p): p is string => Boolean(p))
   return kept.length > 0 ? kept.join(' · ') : null
@@ -372,10 +377,11 @@ export function auditSubject(table: string, data: Data | null, resolve?: RefReso
       return join(str(data, 'name'), money(data, 'default_price'))
     case 'tenants':
       return str(data, 'full_name')
+    // a code, and the member who joins with it, can carry "Hanya input" and "Boleh koreksi" from the start (SPEC 7.40)
     case 'organization_members':
-      return join(str(data, 'email') ?? ref('user_id'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')))
+      return join(str(data, 'email') ?? ref('user_id'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')), ...staffAccess(data))
     case 'invitations':
-      return join(str(data, 'label') ?? str(data, 'email'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')))
+      return join(str(data, 'label') ?? str(data, 'email'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')), ...staffAccess(data))
     case 'waitlist': {
       const qty = asMoney(data.quantity)
       const type = str(data, 'period_type')

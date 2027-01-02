@@ -165,6 +165,13 @@ describe('summarizeAuditEntry', () => {
       'istri@x.id · Admin',
     )
     expect(summarizeAuditEntry(entry({ action: 'insert', table_name: 'invitations', new_data: { label: 'Pak Udin', email: null, role: 'staff' } })).subject).toBe('Pak Udin · Staf')
+    // a code that carries the two choices, and the member who joined with it, say so (SPEC 7.40)
+    expect(
+      summarizeAuditEntry(entry({ action: 'insert', table_name: 'invitations', new_data: { label: 'Bibi', email: null, role: 'staff', input_only: true, can_correct: true } })).subject,
+    ).toBe('Bibi · Staf · Hanya input · Boleh koreksi harga & tanggal')
+    expect(
+      summarizeAuditEntry(entry({ action: 'insert', table_name: 'organization_members', new_data: { user_id: 'u3', email: 'bibi@x.id', role: 'staff', input_only: false, can_correct: true } })).subject,
+    ).toBe('bibi@x.id · Staf · Boleh koreksi harga & tanggal')
     const role = summarizeAuditEntry(entry({ table_name: 'organization_members', old_data: { email: 'a@x.id', role: 'staff' }, new_data: { email: 'a@x.id', role: 'admin' } }))
     expect(role.tableLabel).toBe('Anggota')
     expect(role.changes).toEqual(['Peran: Staf → Admin'])

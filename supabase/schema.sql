@@ -354,6 +354,10 @@ begin
   end if;
   -- serialise per organisation so the limit holds under concurrent calls
   perform 1 from public.organizations o where o.id = p_org_id for no key update;
+  -- asked again behind the lock: a demotion (set_member_role holds the same lock) may have been committed while waiting
+  if not public.is_org_admin(p_org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat membuat kode undangan.';
+  end if;
   if (select count(*) from public.invitations i
       where i.org_id = p_org_id and i.accepted_at is null and i.expires_at > now()) >= 20 then
     raise exception 'Sudah ada 20 kode undangan aktif. Hapus kode yang tidak dipakai dulu.';

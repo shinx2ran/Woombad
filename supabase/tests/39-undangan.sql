@@ -104,3 +104,28 @@ begin
 end $$;
 
 select zz.check_structure('undangan-structure');
+
+-- An admin demoted while his call waits for the organisation lock gets no code: the role is asked again behind the lock.
+select zz.user('late', '99999999-3939-0000-0000-000000000009', 'late@undangan.test');
+select zz.join(zz.id('late'), zz.invite('c_late', zz.id('owner'), zz.id('org'), 'admin'));
+select zz.dbl_open('u1', zz.id('owner'));
+insert into zz.ids select 'pid_u2', ('00000000-0000-0000-0000-' || lpad(zz.dbl_open('u2', zz.id('late'))::text, 12, '0'))::uuid;
+select zz.dblink_exec('u1', 'begin');
+select * from zz.dblink('u1', format('select public.set_member_role(%L, %L, ''staff'')::text', zz.id('org'), zz.id('late'))) as t(r text);
+select zz.dblink_send_query('u2', format('select code from public.create_invitation_with_access(%L, ''staff'', ''terlambat'', false, true)', zz.id('org')));
+select zz.wait_for_lock((select right(v::text, 12)::int from zz.ids where k = 'pid_u2'));
+select zz.dblink_exec('u1', 'commit');
+do $$
+declare r text;
+begin
+  begin
+    select t.r into r from zz.dblink_get_result('u2') as t(r text);
+    r := 'val:' || coalesce(r, 'NULL');
+  exception when others then
+    r := 'err:' || sqlerrm;
+  end;
+  perform zz.chk('undangan-race', 'a call that waited for the caller''s demotion is refused', 'Hanya pemilik/admin', r);
+  perform zz.eq('undangan-race', 'and left no invitation behind', '0', (select count(*)::text from public.invitations where label = 'terlambat'));
+end $$;
+select zz.dblink_disconnect('u1');
+select zz.dblink_disconnect('u2');
