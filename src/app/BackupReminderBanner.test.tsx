@@ -94,6 +94,12 @@ describe('BackupReminderBanner', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
+  it('Mode Demo: hidden for staff too', () => {
+    org.role = 'staff'
+    renderAt()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
   it('can be dismissed for a few days', () => {
     renderAt()
     fireEvent.click(screen.getByRole('button', { name: 'Tutup pengingat' }))
