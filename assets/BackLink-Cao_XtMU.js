@@ -1,0 +1,1 @@
+import{Pt as e,Wt as t,_n as n}from"./useOrg-DGnuRrrr.js";import{si as r}from"./index-CG7T8H2u.js";var i=n();function a({to:n,className:a,children:o}){let s=t();return(0,i.jsx)(e,{to:n,className:a,onClick:e=>{e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey||r()===n&&(e.preventDefault(),s(-1))},children:o})}export{a as t};

@@ -1,0 +1,1 @@
+import{Xn as e}from"./deviceData-CNVnuUcW.js";import{ht as t}from"./useOrg-DGnuRrrr.js";import{o as n}from"./stayCheck-De1Ket88.js";import{B as r}from"./index-CG7T8H2u.js";function i(i,a,o=[]){let{simple:s}=t(),c=s?[...o,n(i,a,e())]:[];return r(c.filter(e=>e!==null))}export{i as t};

@@ -1,0 +1,1 @@
+function e(){let e=document.querySelectorAll(`[role="dialog"] .modal-panel`),t=e[e.length-1]?.querySelector(`[data-invalid]`);t&&(t.querySelector(`input, select, textarea`)?.focus(),t.scrollIntoView?.({block:`center`}))}export{e as t};
