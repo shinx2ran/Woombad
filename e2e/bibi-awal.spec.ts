@@ -80,10 +80,23 @@ const shortfalls = (root: Locator) =>
     }
     const targets = [...el.querySelectorAll('button, label:has(input[type="checkbox"], input[type="radio"])')].filter(shown)
     const label = (node: Element) => (node.getAttribute('aria-label') ?? node.textContent ?? '').trim().slice(0, 30)
+    // the part of it on screen: a button half scrolled out of the form ends where the form ends, its hidden rest is not
+    // near the button below the form
+    const seen = (node: Element) => {
+      const r = node.getBoundingClientRect()
+      const box = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }
+      for (let n = node.parentElement; n; n = n.parentElement) {
+        if (getComputedStyle(n).overflowY === 'visible') continue
+        const c = n.getBoundingClientRect()
+        box.top = Math.max(box.top, c.top)
+        box.bottom = Math.min(box.bottom, c.bottom)
+      }
+      return box
+    }
     targets.forEach((a, i) => {
       for (const b of targets.slice(i + 1)) {
         if (a.contains(b) || b.contains(a)) continue
-        const [p, q] = [a.getBoundingClientRect(), b.getBoundingClientRect()]
+        const [p, q] = [seen(a), seen(b)]
         const gap = Math.max(q.left - p.right, p.left - q.right, q.top - p.bottom, p.top - q.bottom)
         // under 0 = one is drawn over the other (the footer over a form that scrolls below it)
         if (gap >= 0 && gap < 11.5) out.push(`apart ${Math.round(gap)}px: ${label(a)} | ${label(b)}`)
