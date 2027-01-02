@@ -256,6 +256,9 @@ tersisa ada pada **pendaftaran & undangan** (siapa cepat dia dapat), **pembatasa
   4. Selain itu catat kegagalan di `join_attempts` dan **kembalikan `null` tanpa exception** (exception akan
   membatalkan transaksi sehingga catatan kegagalan ikut hilang). Klien memetakan `null` →
   'Kode tidak valid atau sudah kedaluwarsa.'. Kode kosong/terlalu pendek juga dihitung sebagai kegagalan.
+- `create_invitation_with_access(p_org_id uuid, p_role text, p_label text, p_input_only boolean, p_can_correct boolean)`:
+  sama dengan `create_invitation`, ditambah dua pilihan untuk kode staf yang langsung berlaku saat anggota bergabung
+  (7.40). `create_invitation` tetap ada untuk versi aplikasi lama dan membuat kode tanpa keduanya.
 - `create_invitation(p_org_id uuid, p_role text, p_label text) returns table(code text, expires_at timestamptz)`:
   admin saja; role `admin`/`staff`; kode acak dari `gen_random_uuid()` (bawaan PG13+), kedaluwarsa 7 hari; simpan
   `invitations (org_id, label, role, invited_by, expires_at)` + hash di tabel terpisah
@@ -2712,3 +2715,23 @@ dipakai juga oleh formulir check-in; `domain/priceCheck.ts`, 7.14):
 - **Perlu internet** (`audit_log` tidak disimpan di HP): tanpa internet tampil galat dengan **Coba lagi**. **Mode Demo
   tidak mencatat riwayat**, jadi halamannya kosong dan menyebutnya.
 - Uji: `features/reports/staffActivity.test.ts`, `StaffActivityPage.test.tsx`, `e2e/riwayat-staf.spec.ts`.
+
+### 7.40 Pilihan staf langsung di layar Undang (2 Jan 2027)
+
+Sebelumnya "Hanya input" dan "Boleh koreksi harga & tanggal" hanya bisa dinyalakan di baris anggota, setelah ia
+bergabung: di antaranya ia melihat aplikasi staf biasa. Sekarang pemilik/admin memilihnya saat membuat kode.
+
+- **Layar Undang anggota**: setelah peran **Staf** dipilih muncul kotak "Untuk staf ini" dengan dua pilihan (label dan
+  penjelasan yang sama dengan di daftar anggota), keduanya mati sampai dicentang. Untuk peran Admin kotak itu tidak ada
+  dan tidak ada pilihan yang dikirim, juga bila sempat dicentang untuk Staf lalu peran diganti.
+- **Layar kode** dan daftar **Undangan menunggu** menyebut apa yang dibawa kode: "Staf · Hanya input · Boleh koreksi
+  harga & tanggal".
+- **Basis data**: kolom `invitations.input_only` dan `invitations.can_correct` (awal false; CHECK
+  `invitations_staff_access_check`: hanya untuk peran staf). `create_invitation_with_access` menolak pilihan untuk kode
+  Admin ("Hanya staf yang bisa dibatasi ...") dan pilihan yang kosong; hanya pemilik/admin yang boleh memanggilnya.
+  `join_with_code` menyalin keduanya ke baris anggota baru. Orang yang sudah menjadi anggota dan memasukkan kode itu
+  tidak berubah, dan kodenya tetap menunggu orang yang dituju. Tabel `invitations` tetap tanpa izin INSERT/UPDATE untuk
+  pengguna: pilihan pada kode yang menunggu tidak bisa diubah, hanya dibatalkan.
+- Setelah bergabung, kedua pilihan tetap bisa diubah di daftar anggota seperti biasa (7.36.4, 7.37).
+- **Mode Demo**: pilihan tersimpan di baris undangan, tetapi undangan baru berfungsi di Mode Online.
+- Uji: `supabase/tests/39-undangan.sql`, `MembersCard.test.tsx`.

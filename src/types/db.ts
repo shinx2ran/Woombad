@@ -144,6 +144,10 @@ export interface Invitation extends BaseRow {
   /** legacy column from email invitations; always null for code invitations */
   email: string | null
   role: MemberRole
+  /** a staff code: the member is "Hanya input" from the moment of joining (absent on rows of older exports) */
+  input_only?: boolean
+  /** a staff code: the member may correct prices and dates from the moment of joining */
+  can_correct?: boolean
   invited_by: string | null
   expires_at: string
   accepted_at: string | null

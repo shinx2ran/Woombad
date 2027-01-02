@@ -1,12 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useBlocker } from 'react-router'
 import { Copy, KeyRound, Link2, MessageCircle, TriangleAlert } from 'lucide-react'
 import { Button, Input, Modal, useToast } from '../../../components/ui'
 import { MEMBER_ROLE_LABEL } from '../../../types/db'
-import type { CreatedInvitation } from '../../../lib/repo'
+import type { CreatedInvitation, InvitationAccess } from '../../../lib/repo'
 import { errorMessage } from '../../auth/networkError'
 import { RoleOptions } from './RoleOptions'
-import { NO_LABEL } from './permissions'
+import { CAN_CORRECT_HELP, CAN_CORRECT_LABEL, INPUT_ONLY_HELP, INPUT_ONLY_LABEL, NO_LABEL, invitationAccessText } from './permissions'
 import { COPY_FAILED_HINT, COPY_SELECTED_HINT, copyText } from './clipboard'
 import { buildInviteMessage, buildJoinUrl, formatExpiry, whatsappShareUrl } from './inviteLink'
 
@@ -16,10 +16,12 @@ const INVITE_ROLES: readonly InviteRole[] = ['admin', 'staff']
 interface Created extends CreatedInvitation {
   label: string | null
   role: InviteRole
+  access: InvitationAccess
 }
 
 /**
- * Two steps: who/role form, then the code. The plain code exists only in this dialog (the database keeps
+ * Two steps: who/role form, then the code. For a staff code the form also asks what the member is given on joining
+ * ("Hanya input", "Boleh koreksi harga & tanggal"), so a helper never sees the full staff app first. The plain code exists only in this dialog (the database keeps
  * a hash), so closing it before the code was sent or copied asks first, also on the Android Back button.
  * While the code is being created the dialog cannot be closed: the invitation would exist without its code.
  */
@@ -31,12 +33,15 @@ export function InviteModal({
 }: {
   orgName: string
   isLocalMode: boolean
-  onCreate: (role: InviteRole, label: string | null) => Promise<CreatedInvitation>
+  onCreate: (role: InviteRole, label: string | null, access: InvitationAccess) => Promise<CreatedInvitation>
   onClose: () => void
 }) {
   const [label, setLabel] = useState('')
   // no default: Admin and Staf differ a lot, so the owner picks one on purpose
   const [role, setRole] = useState<InviteRole | null>(null)
+  // staff only, both off until ticked; kept while the role is switched to Admin and back, sent only for Staf
+  const [inputOnly, setInputOnly] = useState(false)
+  const [canCorrect, setCanCorrect] = useState(false)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [created, setCreated] = useState<Created | null>(null)
@@ -66,9 +71,10 @@ export function InviteModal({
     setError(null)
     setCreating(true)
     const trimmed = label.trim() || null
+    const access: InvitationAccess = { inputOnly: role === 'staff' && inputOnly, canCorrect: role === 'staff' && canCorrect }
     try {
-      const result = await onCreate(role, trimmed)
-      setCreated({ ...result, label: trimmed, role })
+      const result = await onCreate(role, trimmed, access)
+      setCreated({ ...result, label: trimmed, role, access })
     } catch (err) {
       setError(errorMessage(err, 'Gagal membuat kode.'))
     } finally {
@@ -143,6 +149,14 @@ export function InviteModal({
             autoFocus
           />
           <RoleOptions label="Peran" roles={INVITE_ROLES} value={role} onChange={setRole} />
+          {role === 'staff' && (
+            <fieldset className="space-y-3 rounded-lg border border-slate-200 p-3">
+              <legend className="px-1 text-sm font-medium text-slate-700">Untuk staf ini</legend>
+              <AccessOption label={INPUT_ONLY_LABEL} help={INPUT_ONLY_HELP} checked={inputOnly} onChange={setInputOnly} />
+              <AccessOption label={CAN_CORRECT_LABEL} help={CAN_CORRECT_HELP} checked={canCorrect} onChange={setCanCorrect} />
+              <p className="text-xs text-slate-500">Berlaku begitu ia bergabung. Bisa diubah kapan saja di daftar anggota.</p>
+            </fieldset>
+          )}
           {!role && <p className="text-xs text-slate-500">Pilih peran dulu, lalu tekan Buat kode.</p>}
           {error && (
             <p role="alert" className="text-sm text-red-600">
@@ -153,6 +167,30 @@ export function InviteModal({
         </form>
       )}
     </Modal>
+  )
+}
+
+/** One choice of a staff code: a tick box with its explanation; the whole row is the target. */
+function AccessOption({ label, help, checked, onChange }: { label: string; help: string; checked: boolean; onChange: (value: boolean) => void }) {
+  const helpId = useId()
+  return (
+    <label className="flex cursor-pointer items-start gap-3">
+      <input
+        type="checkbox"
+        role="switch"
+        className="mt-0.5 h-5 w-5 shrink-0 accent-brand-700"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        aria-label={label}
+        aria-describedby={helpId}
+      />
+      <span className="min-w-0">
+        <span className="block text-sm font-medium text-slate-900">{label}</span>
+        <span id={helpId} className="block text-xs text-slate-600">
+          {help}
+        </span>
+      </span>
+    </label>
   )
 }
 
@@ -178,6 +216,7 @@ function InviteResult({ created, orgName, onSent }: { created: Created; orgName:
       <p className="text-sm text-slate-600">
         Untuk: {created.label ? <strong className="text-slate-900">{created.label}</strong> : NO_LABEL} ·{' '}
         {MEMBER_ROLE_LABEL[created.role]}
+        {invitationAccessText(created.access)}
       </p>
       <div>
         <input

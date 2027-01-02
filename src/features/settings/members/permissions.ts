@@ -42,6 +42,11 @@ export const CAN_CORRECT_LABEL = 'Boleh koreksi harga & tanggal'
 export const CAN_CORRECT_HELP =
   'Boleh membetulkan harga, deposit, tanggal masuk dan tanggal keluar yang sudah tersimpan. Juga uang yang sudah tercatat diterima (hanya selama sewanya masih berjalan), dan membatalkan check-in yang salah (paling lama 7 hari). Setiap koreksi tercatat di Riwayat perubahan dan di Cek uang.'
 
+/** " · Hanya input · Boleh koreksi harga & tanggal" after the role of a staff code; '' when it carries neither */
+export function invitationAccessText(access: { inputOnly?: boolean; canCorrect?: boolean }): string {
+  return [access.inputOnly && INPUT_ONLY_LABEL, access.canCorrect && CAN_CORRECT_LABEL].filter(Boolean).map((t) => ` · ${t}`).join('')
+}
+
 export const INPUT_ONLY_LABEL = 'Hanya input'
 export const INPUT_ONLY_HELP =
   'Hanya bisa mencatat: tempel pesan, check-in, check-out, pembayaran, perpanjang, biaya tambahan, daftar tunggu, pengeluaran. Tidak melihat laporan dan pengaturan kos.'

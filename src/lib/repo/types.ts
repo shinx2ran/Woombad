@@ -201,6 +201,12 @@ export interface RedateLeaseInput {
   note: string | null
 }
 
+/** What a staff invitation code gives the member on joining (both false for an admin code). */
+export interface InvitationAccess {
+  inputOnly: boolean
+  canCorrect: boolean
+}
+
 export interface CreatedInvitation {
   /** plain code, formatted 'ABCD-EFGH'; shown once, the database keeps only a hash */
   code: string
@@ -255,8 +261,11 @@ export interface Repo {
   /** Offline queue only (OfflineRepo): see Outbox.settleUpload. A repo without a queue has nothing waiting. */
   settleUpload?(path: string): Promise<'queued' | 'clear'>
 
-  /** Admin only. Creates a one-time invitation code for the role; `label` says who it is for. */
-  createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation>
+  /**
+   * Admin only. Creates a one-time invitation code for the role; `label` says who it is for. `access` (staff only) is
+   * what the member is given on joining: "Hanya input" and "Boleh koreksi harga & tanggal".
+   */
+  createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null, access?: InvitationAccess): Promise<CreatedInvitation>
   /** Owner only. Refuses to demote the last owner. */
   setMemberRole(orgId: string, userId: string, role: MemberRole): Promise<void>
   /** Owner/admin only, staff members only, never yourself: limit a member to recording ("Hanya input"). */
@@ -308,7 +317,7 @@ export interface OrgRepo {
   removeFile(bucket: StorageBucket, path: string): Promise<void>
   /** see Repo.settleUpload */
   settleUpload(path: string): Promise<'queued' | 'clear'>
-  createInvitation(role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation>
+  createInvitation(role: 'admin' | 'staff', label: string | null, access?: InvitationAccess): Promise<CreatedInvitation>
   setMemberRole(userId: string, role: MemberRole): Promise<void>
   setMemberInputOnly(userId: string, inputOnly: boolean): Promise<void>
   setMemberCanCorrect(userId: string, value: boolean): Promise<void>
@@ -360,7 +369,7 @@ export function bindOrg(repo: Repo, orgId: string): OrgRepo {
     getFileUrl: (bucket, path) => repo.getFileUrl(bucket, path),
     removeFile: (bucket, path) => repo.removeFile(bucket, path),
     settleUpload: async (path) => (await repo.settleUpload?.(path)) ?? 'clear',
-    createInvitation: (role, label) => repo.createInvitation(orgId, role, label),
+    createInvitation: (role, label, access) => repo.createInvitation(orgId, role, label, access),
     setMemberRole: (userId, role) => repo.setMemberRole(orgId, userId, role),
     setMemberInputOnly: (userId, inputOnly) => repo.setMemberInputOnly(orgId, userId, inputOnly),
     setMemberCanCorrect: (userId, value) => repo.setMemberCanCorrect(orgId, userId, value),

@@ -110,9 +110,9 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
         <InviteModal
           orgName={org.name}
           isLocalMode={isLocalMode}
-          onCreate={async (role, label) => {
+          onCreate={async (role, label, access) => {
             await requireOnline(repo)
-            const created = await repo.createInvitation(role, label)
+            const created = await repo.createInvitation(role, label, access)
             void invalidate('invitations')
             return created
           }}

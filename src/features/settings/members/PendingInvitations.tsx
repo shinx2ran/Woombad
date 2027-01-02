@@ -3,7 +3,7 @@ import { Badge, ConfirmDialog, useToast } from '../../../components/ui'
 import { formatDate } from '../../../lib/format'
 import { MEMBER_ROLE_LABEL, type Invitation } from '../../../types/db'
 import { errorMessage } from '../../auth/networkError'
-import { NO_LABEL, isInvitationExpired } from './permissions'
+import { NO_LABEL, invitationAccessText, isInvitationExpired } from './permissions'
 
 /** Invitations not used yet. The codes themselves cannot be shown again (only a hash is stored). */
 export function PendingInvitations({
@@ -44,7 +44,10 @@ export function PendingInvitations({
               <div className="min-w-0">
                 <p className={inv.label ? 'truncate font-medium text-slate-800' : 'truncate text-slate-500'}>{inv.label || NO_LABEL}</p>
                 <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500">
-                  <span>{MEMBER_ROLE_LABEL[inv.role]}</span>
+                  <span>
+                    {MEMBER_ROLE_LABEL[inv.role]}
+                    {invitationAccessText({ inputOnly: inv.input_only, canCorrect: inv.can_correct })}
+                  </span>
                   <span aria-hidden>·</span>
                   {expired ? <Badge tone="danger">Kedaluwarsa</Badge> : <span>berlaku s/d {formatDate(inv.expires_at)}</span>}
                 </p>

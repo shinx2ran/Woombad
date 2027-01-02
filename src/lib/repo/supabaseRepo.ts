@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Insert, Row, TableName, Update } from '../../types/db'
-import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, InvitationAccess, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
@@ -162,8 +162,18 @@ export class SupabaseRepo implements Repo {
     return data as string
   }
 
-  async createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation> {
-    const { data, error } = await this.sb.rpc('create_invitation', { p_org_id: orgId, p_role: role, p_label: label?.trim() || null })
+  async createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null, access?: InvitationAccess): Promise<CreatedInvitation> {
+    // only a staff code carries them (the database refuses them on an admin code)
+    const staff = role === 'staff'
+    const { data, error } = await this.sb.rpc('create_invitation_with_access', {
+      p_org_id: orgId,
+      p_role: role,
+      p_label: label?.trim() || null,
+      p_input_only: staff && access?.inputOnly === true,
+      p_can_correct: staff && access?.canCorrect === true,
+    })
+    // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was made
+    if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
     if (error) throw new Error(translateDbError(error))
     const row = (Array.isArray(data) ? data[0] : data) as { code: string; expires_at: string }
     return { code: formatCode(normalizeCode(row.code)), expiresAt: row.expires_at }

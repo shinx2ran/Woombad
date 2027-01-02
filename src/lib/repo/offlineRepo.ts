@@ -9,7 +9,7 @@ import { droppedScanUsage, insertPolicy, isStandaloneInsert, queueInsert, queueU
 import { getOutbox, Outbox, OfflineRefusedError, overlayRow, overlayRows, type OutboxEntry } from '../offline/outbox'
 import { OutboxSync, type SyncOptions } from '../offline/sync'
 import { isProofFile } from './proofFiles'
-import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, InvitationAccess, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 
 /**
  * The rows of a queueable table get their id on the device (the feature layer leaves it to the database). Without it a
@@ -331,8 +331,8 @@ export class OfflineRepo implements Repo {
   removeFile(bucket: StorageBucket, path: string): Promise<void> {
     return this.onlineOnly(() => this.remote.removeFile(bucket, path))
   }
-  createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation> {
-    return this.onlineOnly(() => this.remote.createInvitation(orgId, role, label))
+  createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null, access?: InvitationAccess): Promise<CreatedInvitation> {
+    return this.onlineOnly(() => this.remote.createInvitation(orgId, role, label, access))
   }
   setMemberRole(orgId: string, userId: string, role: MemberRole): Promise<void> {
     return this.onlineOnly(() => this.remote.setMemberRole(orgId, userId, role))
