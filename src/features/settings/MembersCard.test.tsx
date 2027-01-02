@@ -185,7 +185,7 @@ describe('MembersCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
 
     expect(((await screen.findByLabelText('Kode undangan')) as HTMLInputElement).value).toBe('ABCD-EFGH')
-    expect(repo.createInvitation).toHaveBeenCalledWith('admin', 'Istri')
+    expect(repo.createInvitation).toHaveBeenCalledWith('admin', 'Istri', { inputOnly: false, canCorrect: false })
     expect(screen.getByText(/hanya ditampilkan sekali/)).toBeTruthy()
     expect(screen.getByText(/Berlaku sampai 19 Okt 2099/)).toBeTruthy()
 
@@ -215,8 +215,57 @@ describe('MembersCard', () => {
     expect(create.disabled).toBe(false)
     fireEvent.click(create)
     await screen.findByLabelText('Kode undangan')
-    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null)
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: false })
     expect(screen.getByText(/Untuk: \(tanpa keterangan\)/)).toBeTruthy()
+  })
+
+  it('offers "Hanya input" and "Boleh koreksi" on the invite screen for a staff code only', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER] })
+    fireEvent.click(screen.getByRole('button', { name: /Undang/ }))
+    // nothing to tick before a role is picked, and nothing for an admin
+    expect(screen.queryAllByRole('switch')).toEqual([])
+    fireEvent.click(screen.getByRole('radio', { name: /Admin – akses penuh/ }))
+    expect(screen.queryAllByRole('switch')).toEqual([])
+
+    fireEvent.click(screen.getByRole('radio', { name: /Staf/ }))
+    const inputOnly = screen.getByRole('switch', { name: 'Hanya input' }) as HTMLInputElement
+    const canCorrect = screen.getByRole('switch', { name: 'Boleh koreksi harga & tanggal' }) as HTMLInputElement
+    expect([inputOnly.checked, canCorrect.checked]).toEqual([false, false])
+    fireEvent.click(inputOnly)
+    fireEvent.click(canCorrect)
+    fireEvent.change(screen.getByLabelText('Untuk siapa?'), { target: { value: 'Bibi' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
+
+    await screen.findByLabelText('Kode undangan')
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', 'Bibi', { inputOnly: true, canCorrect: true })
+    // the code screen says what the code carries
+    expect(screen.getByText(/Staf · Hanya input · Boleh koreksi harga & tanggal/)).toBeTruthy()
+  })
+
+  it('sends neither choice for an admin code, also when they were ticked for Staf first', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER] })
+    fireEvent.click(screen.getByRole('button', { name: /Undang/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /Staf/ }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Hanya input' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Boleh koreksi harga & tanggal' }))
+    fireEvent.click(screen.getByRole('radio', { name: /Admin – akses penuh/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
+
+    await screen.findByLabelText('Kode undangan')
+    expect(repo.createInvitation).toHaveBeenCalledWith('admin', null, { inputOnly: false, canCorrect: false })
+    expect(screen.queryByText(/Hanya input/)).toBeNull()
+  })
+
+  it('sends one choice alone when only that one is ticked', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER] })
+    fireEvent.click(screen.getByRole('button', { name: /Undang/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /Staf/ }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Boleh koreksi harga & tanggal' }))
+    fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
+
+    await screen.findByLabelText('Kode undangan')
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: true })
+    expect(screen.getByText(/Staf · Boleh koreksi harga & tanggal/)).toBeTruthy()
   })
 
   it('asks before closing a code that was not sent yet', async () => {
@@ -285,6 +334,23 @@ describe('MembersCard', () => {
     await goBack()
     expect(router.state.location.pathname).toBe('/dashboard')
     expect(screen.queryByText('Tutup tanpa mengirim kode?')).toBeNull()
+  })
+
+
+  it('shows what a waiting staff code carries', async () => {
+    setup({
+      role: 'owner',
+      members: [OWNER],
+      invitations: [
+        { ...invitation('i1', 'Bibi', '2099-10-19T12:00:00Z'), input_only: true, can_correct: true },
+        invitation('i2', 'Pak Udin', '2099-10-19T12:00:00Z'),
+      ],
+    })
+    expect(await screen.findByText('Staf · Hanya input · Boleh koreksi harga & tanggal')).toBeTruthy()
+    // a code without them (and a row from before the columns existed) shows the role alone
+    const udin = screen.getByText('Pak Udin').closest('li') as HTMLElement
+    expect(within(udin).getByText('Staf')).toBeTruthy()
+    expect(within(udin).queryByText(/Hanya input/)).toBeNull()
   })
 
   it('lists pending invitations with expiry and cancels them', async () => {

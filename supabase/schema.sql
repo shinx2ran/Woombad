@@ -107,6 +107,18 @@ alter table public.invitations alter column email drop not null;
 alter table public.invitations add column if not exists label text;
 alter table public.invitations add column if not exists expires_at timestamptz not null default now() + interval '7 days';
 alter table public.invitations add column if not exists accepted_by uuid references auth.users(id) on delete set null;
+-- what the new member is given on joining, for a staff code: "Hanya input" and "Boleh koreksi harga & tanggal" (the
+-- owner ticks them while making the code, so the member never sees the full staff app first). Added without dropping
+-- anything.
+alter table public.invitations add column if not exists input_only boolean not null default false;
+alter table public.invitations add column if not exists can_correct boolean not null default false;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.invitations'::regclass and conname = 'invitations_staff_access_check') then
+    alter table public.invitations add constraint invitations_staff_access_check
+      check ((not input_only and not can_correct) or role = 'staff');
+  end if;
+end $$;
 -- v0.2 kept one pending invitation per email; codes have no email
 drop index if exists public.invitations_pending_unique;
 do $$
@@ -268,7 +280,7 @@ begin
     h := public.hash_code(p_code);
 
     -- the row lock makes a code usable once, even when two people enter it at the same moment
-    select i.id, i.org_id, i.role, i.invited_by into inv
+    select i.id, i.org_id, i.role, i.invited_by, i.input_only, i.can_correct into inv
       from public.invitation_codes c
       join public.invitations i on i.id = c.invitation_id
      where c.code_hash = h and i.accepted_at is null and i.expires_at > now()
@@ -277,8 +289,10 @@ begin
     -- removal or demotion committed meanwhile counts)
     if found and exists (select 1 from public.organization_members m
                           where m.org_id = inv.org_id and m.user_id = inv.invited_by and m.role in ('owner', 'admin')) then
-      insert into public.organization_members (org_id, user_id, email, role)
-      values (inv.org_id, me, (select u.email from auth.users u where u.id = me), inv.role)
+      -- a staff code carries "Hanya input" and "Boleh koreksi" as its maker ticked them (create_invitation_with_access)
+      insert into public.organization_members (org_id, user_id, email, role, input_only, can_correct)
+      values (inv.org_id, me, (select u.email from auth.users u where u.id = me), inv.role,
+              inv.role = 'staff' and inv.input_only, inv.role = 'staff' and inv.can_correct)
       on conflict (org_id, user_id) do nothing;
       get diagnostics added = row_count;
       -- already a member: leave the code for the person it was made for
@@ -308,7 +322,9 @@ end $$;
 
 -- Admin only: a one-time code (8 characters, valid 7 days) for a new admin/staff member. It works
 -- only while its maker is still an owner/admin. The plain code is returned once; only its hash is stored.
-create or replace function public.create_invitation(p_org_id uuid, p_role text, p_label text)
+-- create_invitation_with_access also says what a staff member is given on joining; create_invitation (the older call,
+-- kept for app versions that do not send the two choices) makes a code without them.
+create or replace function public.create_invitation_with_access(p_org_id uuid, p_role text, p_label text, p_input_only boolean, p_can_correct boolean)
 returns table (code text, expires_at timestamptz)
 language plpgsql security definer set search_path = public, pg_temp as $$
 #variable_conflict use_column
@@ -330,6 +346,12 @@ begin
   if char_length(clean_label) > 60 then
     raise exception 'Keterangan maksimal 60 karakter.';
   end if;
+  if p_input_only is null or p_can_correct is null then
+    raise exception 'Pilihan tidak valid.';
+  end if;
+  if (p_input_only or p_can_correct) and p_role <> 'staff' then
+    raise exception 'Hanya staf yang bisa dibatasi "Hanya input" atau diberi izin koreksi.';
+  end if;
   -- serialise per organisation so the limit holds under concurrent calls
   perform 1 from public.organizations o where o.id = p_org_id for no key update;
   if (select count(*) from public.invitations i
@@ -337,8 +359,8 @@ begin
     raise exception 'Sudah ada 20 kode undangan aktif. Hapus kode yang tidak dipakai dulu.';
   end if;
 
-  insert into public.invitations as i (org_id, label, role, invited_by)
-  values (p_org_id, clean_label, p_role, auth.uid())
+  insert into public.invitations as i (org_id, label, role, invited_by, input_only, can_correct)
+  values (p_org_id, clean_label, p_role, auth.uid(), p_input_only, p_can_correct)
   returning i.id, i.expires_at into inv_id, inv_expires;
 
   loop
@@ -363,6 +385,12 @@ begin
 
   return query select new_code, inv_expires;
 end $$;
+
+create or replace function public.create_invitation(p_org_id uuid, p_role text, p_label text)
+returns table (code text, expires_at timestamptz)
+language sql security definer set search_path = public, pg_temp as $$
+  select c.code, c.expires_at from public.create_invitation_with_access(p_org_id, p_role, p_label, false, false) c;
+$$;
 
 -- Owner only. The organisation always keeps at least one owner.
 create or replace function public.set_member_role(p_org_id uuid, p_user_id uuid, p_role text)
@@ -2277,6 +2305,7 @@ grant select, insert on public.scan_usage to service_role;
 grant execute on function public.ensure_membership() to authenticated;
 grant execute on function public.join_with_code(text) to authenticated;
 grant execute on function public.create_invitation(uuid, text, text) to authenticated;
+grant execute on function public.create_invitation_with_access(uuid, text, text, boolean, boolean) to authenticated;
 grant execute on function public.set_member_role(uuid, uuid, text) to authenticated;
 grant execute on function public.set_member_input_only(uuid, uuid, boolean) to authenticated;
 grant execute on function public.set_member_can_correct(uuid, uuid, boolean) to authenticated;

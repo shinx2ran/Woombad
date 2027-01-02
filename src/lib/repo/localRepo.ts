@@ -2,7 +2,7 @@ import type { Insert, Row, TableName, Update } from '../../types/db'
 import { KTP_SCAN_ENGINES, TABLE_NAMES } from '../../types/db'
 import { newId } from '../ids'
 import { applyListOptions } from './listOptions'
-import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, InvitationAccess, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
   CHECKOUT_DATE_REQUIRED_MESSAGE,
   CHECKOUT_TOO_FAR_MESSAGE,
@@ -526,7 +526,7 @@ export class LocalRepo implements Repo {
     return org.id
   }
 
-  async createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null): Promise<CreatedInvitation> {
+  async createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null, access?: InvitationAccess): Promise<CreatedInvitation> {
     const bytes = new Uint8Array(8)
     crypto.getRandomValues(bytes)
     const code = Array.from(bytes, (b) => CODE_ALPHABET[b % CODE_ALPHABET.length]).join('')
@@ -536,6 +536,8 @@ export class LocalRepo implements Repo {
       label: label?.trim() || null,
       email: null,
       role,
+      input_only: role === 'staff' && access?.inputOnly === true,
+      can_correct: role === 'staff' && access?.canCorrect === true,
       invited_by: null,
       expires_at: expiresAt,
       accepted_at: null,
