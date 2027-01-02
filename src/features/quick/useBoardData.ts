@@ -8,6 +8,11 @@ export interface BoardData {
   rooms: Room[]
   tenants: Tenant[]
   invoices: Invoice[]
+  /**
+   * every invoice of the organisation, only for invoice numbering: `invoices` holds one kos for a member limited to it
+   * (SPEC 7.41), and numbers are unique across the organisation
+   */
+  orgInvoices: Invoice[]
   payments: Payment[]
   leaseAddons: LeaseAddon[]
   tenantById: Map<string, Tenant>
@@ -27,6 +32,7 @@ export function useBoardData(): BoardData {
   const rooms = useTable('rooms')
   const tenants = useTable('tenants')
   const invoices = useTable('invoices')
+  const orgInvoices = useTable('invoices', undefined, { everyKos: true })
   const payments = useTable('payments')
   const leaseAddons = useTable('lease_addons')
 
@@ -43,6 +49,7 @@ export function useBoardData(): BoardData {
     rooms: rooms.data ?? [],
     tenants: tenants.data ?? [],
     invoices: invoices.data ?? [],
+    orgInvoices: orgInvoices.data ?? [],
     payments: payments.data ?? [],
     leaseAddons: leaseAddons.data ?? [],
     tenantById,

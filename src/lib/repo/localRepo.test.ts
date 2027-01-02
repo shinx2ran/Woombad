@@ -3,6 +3,7 @@ import { LocalRepo, emptyLocalDb } from './localRepo'
 import {
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
+  KOS_HELD_BY_MEMBER_MESSAGE,
   LEASE_OVERLAP_MESSAGE,
   REVISE_CHECKOUT_BEFORE_START_MESSAGE,
   REVISE_CHECKOUT_FUTURE_MESSAGE,
@@ -121,6 +122,66 @@ describe('LocalRepo: "Boleh koreksi harga & tanggal"', () => {
     expect((await bibi()).can_correct).toBe(true)
     await repo.setMemberRole('org-1', 'bibi', 'admin')
     expect((await bibi()).can_correct).toBe(false)
+  })
+})
+
+describe('LocalRepo: "Staf untuk satu kos" (SPEC 7.41)', () => {
+  async function twoOrgs() {
+    const repo = new LocalRepo(emptyLocalDb())
+    const kos = { address: null, notes: null, payment_info: null, logo_path: null }
+    await repo.insert('properties', { ...kos, id: 'k1', org_id: 'org-1', name: 'Kos Melati' })
+    await repo.insert('properties', { ...kos, id: 'asing', org_id: 'org-2', name: 'Kos Lain' })
+    await repo.insert('organization_members', { org_id: 'org-1', user_id: 'owner', email: null, role: 'owner' })
+    await repo.insert('organization_members', { org_id: 'org-1', user_id: 'bibi', email: null, role: 'staff' })
+    return repo
+  }
+  const bibi = async (repo: LocalRepo) => (await repo.list('organization_members', { where: { user_id: 'bibi' } }))[0]
+
+  it('ties staff only to a kos of the organisation; null and a role other than staff lift it', async () => {
+    const repo = await twoOrgs()
+    await expect(repo.setMemberProperty('org-1', 'owner', 'k1')).rejects.toThrow('Hanya staf yang bisa dibatasi ke satu kos.')
+    await expect(repo.setMemberProperty('org-1', 'nobody', 'k1')).rejects.toThrow('Anggota tidak ditemukan.')
+    await expect(repo.setMemberProperty('org-1', 'bibi', 'asing')).rejects.toThrow('Kos tidak ditemukan.')
+
+    await repo.setMemberProperty('org-1', 'bibi', 'k1')
+    expect((await bibi(repo)).property_id).toBe('k1')
+    await repo.setMemberProperty('org-1', 'bibi', null)
+    expect((await bibi(repo)).property_id).toBeNull()
+
+    await repo.setMemberProperty('org-1', 'bibi', 'k1')
+    await repo.setMemberRole('org-1', 'bibi', 'staff')
+    expect((await bibi(repo)).property_id).toBe('k1')
+    await repo.setMemberRole('org-1', 'bibi', 'admin')
+    expect((await bibi(repo)).property_id).toBeNull()
+  })
+
+  it('stores the kos of a staff code and refuses one on an admin code or of another organisation', async () => {
+    const repo = await twoOrgs()
+    const access = { inputOnly: false, canCorrect: false }
+    await repo.createInvitation('org-1', 'staff', 'Bibi', { ...access, propertyId: 'k1' })
+    await repo.createInvitation('org-1', 'staff', 'Semua', access)
+    await expect(repo.createInvitation('org-1', 'admin', null, { ...access, propertyId: 'k1' })).rejects.toThrow('Hanya staf yang bisa dibatasi ke satu kos.')
+    await expect(repo.createInvitation('org-1', 'staff', null, { ...access, propertyId: 'asing' })).rejects.toThrow('Kos tidak ditemukan.')
+    const codes = await repo.list('invitations')
+    expect(codes.map((i) => [i.label, i.property_id]).sort()).toEqual([
+      ['Bibi', 'k1'],
+      ['Semua', null],
+    ])
+  })
+
+  it('a kos a member is tied to cannot be deleted (ON DELETE RESTRICT: access must never widen)', async () => {
+    const repo = await twoOrgs()
+    await repo.setMemberProperty('org-1', 'bibi', 'k1')
+    await expect(repo.remove('properties', 'k1')).rejects.toThrow(KOS_HELD_BY_MEMBER_MESSAGE)
+    await repo.setMemberProperty('org-1', 'bibi', null)
+    // a waiting code holds it too; a used one does not, and lets go of it
+    await repo.createInvitation('org-1', 'staff', null, { inputOnly: false, canCorrect: false, propertyId: 'k1' })
+    await expect(repo.remove('properties', 'k1')).rejects.toThrow(KOS_HELD_BY_MEMBER_MESSAGE)
+    const [code] = await repo.list('invitations')
+    await repo.update('invitations', code.id, { accepted_at: new Date().toISOString() })
+    await repo.remove('properties', 'k1')
+    expect(await repo.get('properties', 'k1')).toBeNull()
+    expect((await repo.get('invitations', code.id))?.property_id).toBeNull()
   })
 })
 

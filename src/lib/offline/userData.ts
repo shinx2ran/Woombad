@@ -11,6 +11,8 @@ export interface CachedMembership {
   inputOnly?: boolean
   /** may correct saved prices and dates; absent in a copy stored before the flag existed (a staff member: false) */
   canCorrect?: boolean
+  /** a staff member tied to one kos (SPEC 7.41); null or absent: all kos */
+  propertyId?: string | null
 }
 
 const INPUT_ONLY_KEY = 'woombad.inputOnly'

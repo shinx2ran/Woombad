@@ -128,10 +128,10 @@ begin
     (select string_agg(tgrelid::regclass::text || ':' || tgtype, ',' order by tgrelid::regclass::text) from pg_trigger where tgname in ('invoices_correction_guard', 'payments_correction_guard')));
   perform zz.eq('structure', 'update policies: who', 'expenses:is_org_admin,invoices:can_correct_terms,payments:can_correct_terms',
     (select string_agg(tablename || ':' || substring(qual from '(is_org_admin|can_correct_terms)'), ',' order by tablename) from pg_policies
-      where schemaname = 'public' and cmd = 'UPDATE' and tablename in ('expenses', 'invoices', 'payments') and qual = with_check));
+      where schemaname = 'public' and cmd = 'UPDATE' and tablename in ('expenses', 'invoices', 'payments') and permissive = 'PERMISSIVE' and qual = with_check));
   perform zz.eq('structure', 'delete policies: owner/admin only', 'invoices:(is_org_admin(org_id)),payments:(is_org_admin(org_id))',
     (select string_agg(tablename || ':(' || replace(qual, 'public.', '') || ')', ',' order by tablename) from pg_policies
-      where schemaname = 'public' and cmd = 'DELETE' and tablename in ('invoices', 'payments')));
+      where schemaname = 'public' and cmd = 'DELETE' and tablename in ('invoices', 'payments') and permissive = 'PERMISSIVE'));
 end $$;
 
 -- who may set the flag

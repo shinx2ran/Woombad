@@ -75,7 +75,8 @@ export function IntakePage() {
   const waitlist = useTable('waitlist')
   const data = useBoardData()
   // only her first screen asks: was the expense she left typed saved after all?
-  const expenses = useTable('expenses', undefined, { enabled: simple })
+  // (of every kos: it may have been saved as "Bersama" before she was tied to one, SPEC 7.41)
+  const expenses = useTable('expenses', undefined, { enabled: simple, everyKos: true })
   const toast = useToast()
   const invalidate = useInvalidate()
   const queryClient = useQueryClient()

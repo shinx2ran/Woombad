@@ -25,6 +25,11 @@ begin
   perform zz.ok('upgrade-data', 'properties.logo_path added, empty for the old kos', (select logo_path is null from public.properties));
   perform zz.eq('upgrade-data', 'owner can set a kos logo on the old kos', 'ok:1', zz.att(o, format('update public.properties set logo_path = %L', org || '/logo.png')));
   perform zz.eq('upgrade-data', 'owner uploads into the new logos bucket', 'ok:1', zz.att(o, format('insert into storage.objects (bucket_id, name) values (%L, %L)', 'logos', org || '/logo.png')));
+  -- Staf untuk satu kos (SPEC 7.41): the columns arrive empty, so every old member and invitation keeps every kos
+  perform zz.eq('upgrade-data', 'no old member or invitation is tied to a kos', '0', (select ((select count(*) from public.organization_members where property_id is not null)
+    + (select count(*) from public.invitations where property_id is not null))::text));
+  perform zz.eq('upgrade-data', 'staff from v0.2 still sees the kos and its room', 'val:1/1', zz.val(zz.id('v2staff'),
+    'select (select count(*) from public.properties) || ''/'' || (select count(*) from public.rooms)'));
   perform zz.eq('upgrade-data', 'no history for old rows', '0', (select count(*)::text from public.audit_log));
   -- v0.2 email invitations
   perform zz.eq('upgrade-invitations', 'accepted email invitations kept', '2', (select count(*)::text from public.invitations where accepted_at is not null and email is not null));

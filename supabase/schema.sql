@@ -86,6 +86,17 @@ begin
       check (not can_correct or role = 'staff');
   end if;
 end $$;
+-- Staf untuk satu kos (SPEC 7.41), likewise staff only: the one kos this member sees and records; null = every kos.
+-- set_member_property sets it, set_member_role clears it. The foreign key to properties follows that table (below).
+-- Added without dropping anything.
+alter table public.organization_members add column if not exists property_id uuid;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.organization_members'::regclass and conname = 'organization_members_property_check') then
+    alter table public.organization_members add constraint organization_members_property_check
+      check (property_id is null or role = 'staff');
+  end if;
+end $$;
 
 -- One row per invitation code. The code itself lives (hashed) in invitation_codes.
 create table if not exists public.invitations (
@@ -117,6 +128,15 @@ begin
   if not exists (select 1 from pg_constraint where conrelid = 'public.invitations'::regclass and conname = 'invitations_staff_access_check') then
     alter table public.invitations add constraint invitations_staff_access_check
       check ((not input_only and not can_correct) or role = 'staff');
+  end if;
+end $$;
+-- ... and the one kos the new staff member is tied to (SPEC 7.41); null = every kos. Foreign key: after properties (below).
+alter table public.invitations add column if not exists property_id uuid;
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.invitations'::regclass and conname = 'invitations_property_check') then
+    alter table public.invitations add constraint invitations_property_check
+      check (property_id is null or role = 'staff');
   end if;
 end $$;
 -- v0.2 kept one pending invitation per email; codes have no email
@@ -212,6 +232,24 @@ returns boolean language sql stable security definer set search_path = public, p
   );
 $$;
 
+-- Staf untuk satu kos (SPEC 7.41): the one kos the caller is tied to in this organisation; null = no limit (or no member)
+create or replace function public.member_property(p_org_id uuid)
+returns uuid language sql stable security definer set search_path = public, pg_temp as $$
+  select m.property_id from public.organization_members m
+   where m.org_id = p_org_id and m.user_id = auth.uid() and m.role = 'staff';
+$$;
+
+-- true for a member without such a limit, and for a tied member only for the own kos: never for another one, nor for a
+-- row without a kos (null); used by the restrictive policies
+create or replace function public.can_use_property(p_org_id uuid, p_property_id uuid)
+returns boolean language sql stable security definer set search_path = public, pg_temp as $$
+  select exists (
+    select 1 from public.organization_members m
+    where m.org_id = p_org_id and m.user_id = auth.uid()
+      and (m.role <> 'staff' or m.property_id is null or m.property_id = p_property_id)
+  );
+$$;
+
 -- Same normalisation as the client (normalizeCode): upper case, letters and digits only.
 create or replace function public.normalize_code(p_code text)
 returns text language sql immutable set search_path = public, pg_temp as $$
@@ -279,20 +317,22 @@ begin
   if char_length(public.normalize_code(p_code)) >= 8 then
     h := public.hash_code(p_code);
 
-    -- the row lock makes a code usable once, even when two people enter it at the same moment
-    select i.id, i.org_id, i.role, i.invited_by, i.input_only, i.can_correct into inv
+    -- the row lock makes a code usable once, even when two people enter it at the same moment. "No key": a kos being
+    -- deleted looks at the codes tied to it, and must not wait for this one while the insert below waits for that kos
+    select i.id, i.org_id, i.role, i.invited_by, i.input_only, i.can_correct, i.property_id into inv
       from public.invitation_codes c
       join public.invitations i on i.id = c.invitation_id
      where c.code_hash = h and i.accepted_at is null and i.expires_at > now()
-       for update of i;
+       for no key update of i;
     -- a code only works while whoever made it may still invite (checked after the lock, so a
     -- removal or demotion committed meanwhile counts)
     if found and exists (select 1 from public.organization_members m
                           where m.org_id = inv.org_id and m.user_id = inv.invited_by and m.role in ('owner', 'admin')) then
-      -- a staff code carries "Hanya input" and "Boleh koreksi" as its maker ticked them (create_invitation_with_access)
-      insert into public.organization_members (org_id, user_id, email, role, input_only, can_correct)
+      -- a staff code carries "Hanya input", "Boleh koreksi" and the one kos as its maker chose them (create_invitation_for_kos)
+      insert into public.organization_members (org_id, user_id, email, role, input_only, can_correct, property_id)
       values (inv.org_id, me, (select u.email from auth.users u where u.id = me), inv.role,
-              inv.role = 'staff' and inv.input_only, inv.role = 'staff' and inv.can_correct)
+              inv.role = 'staff' and inv.input_only, inv.role = 'staff' and inv.can_correct,
+              case when inv.role = 'staff' then inv.property_id end)
       on conflict (org_id, user_id) do nothing;
       get diagnostics added = row_count;
       -- already a member: leave the code for the person it was made for
@@ -322,9 +362,10 @@ end $$;
 
 -- Admin only: a one-time code (8 characters, valid 7 days) for a new admin/staff member. It works
 -- only while its maker is still an owner/admin. The plain code is returned once; only its hash is stored.
--- create_invitation_with_access also says what a staff member is given on joining; create_invitation (the older call,
--- kept for app versions that do not send the two choices) makes a code without them.
-create or replace function public.create_invitation_with_access(p_org_id uuid, p_role text, p_label text, p_input_only boolean, p_can_correct boolean)
+-- create_invitation_for_kos also says what a staff member is given on joining, and the one kos he is tied to (SPEC 7.41;
+-- null = every kos). create_invitation_with_access and create_invitation (the older calls, kept for app versions that do
+-- not send those choices) make a code without them.
+create or replace function public.create_invitation_for_kos(p_org_id uuid, p_role text, p_label text, p_input_only boolean, p_can_correct boolean, p_property_id uuid)
 returns table (code text, expires_at timestamptz)
 language plpgsql security definer set search_path = public, pg_temp as $$
 #variable_conflict use_column
@@ -352,6 +393,9 @@ begin
   if (p_input_only or p_can_correct) and p_role <> 'staff' then
     raise exception 'Hanya staf yang bisa dibatasi "Hanya input" atau diberi izin koreksi.';
   end if;
+  if p_property_id is not null and p_role <> 'staff' then
+    raise exception 'Hanya staf yang bisa dibatasi ke satu kos.';
+  end if;
   -- serialise per organisation so the limit holds under concurrent calls
   perform 1 from public.organizations o where o.id = p_org_id for no key update;
   -- asked again behind the lock: a demotion (set_member_role holds the same lock) may have been committed while waiting
@@ -362,9 +406,12 @@ begin
       where i.org_id = p_org_id and i.accepted_at is null and i.expires_at > now()) >= 20 then
     raise exception 'Sudah ada 20 kode undangan aktif. Hapus kode yang tidak dipakai dulu.';
   end if;
+  if p_property_id is not null and not exists (select 1 from public.properties k where k.org_id = p_org_id and k.id = p_property_id) then
+    raise exception 'Kos tidak ditemukan.';
+  end if;
 
-  insert into public.invitations as i (org_id, label, role, invited_by, input_only, can_correct)
-  values (p_org_id, clean_label, p_role, auth.uid(), p_input_only, p_can_correct)
+  insert into public.invitations as i (org_id, label, role, invited_by, input_only, can_correct, property_id)
+  values (p_org_id, clean_label, p_role, auth.uid(), p_input_only, p_can_correct, p_property_id)
   returning i.id, i.expires_at into inv_id, inv_expires;
 
   loop
@@ -390,10 +437,16 @@ begin
   return query select new_code, inv_expires;
 end $$;
 
+create or replace function public.create_invitation_with_access(p_org_id uuid, p_role text, p_label text, p_input_only boolean, p_can_correct boolean)
+returns table (code text, expires_at timestamptz)
+language sql security definer set search_path = public, pg_temp as $$
+  select c.code, c.expires_at from public.create_invitation_for_kos(p_org_id, p_role, p_label, p_input_only, p_can_correct, null) c;
+$$;
+
 create or replace function public.create_invitation(p_org_id uuid, p_role text, p_label text)
 returns table (code text, expires_at timestamptz)
 language sql security definer set search_path = public, pg_temp as $$
-  select c.code, c.expires_at from public.create_invitation_with_access(p_org_id, p_role, p_label, false, false) c;
+  select c.code, c.expires_at from public.create_invitation_for_kos(p_org_id, p_role, p_label, false, false, null) c;
 $$;
 
 -- Owner only. The organisation always keeps at least one owner.
@@ -418,10 +471,11 @@ begin
      and (select count(*) from public.organization_members where org_id = p_org_id and role = 'owner') <= 1 then
     raise exception 'Tidak dapat mengubah peran pemilik terakhir.';
   end if;
-  -- "Hanya input" and "Boleh koreksi" belong to staff only: any other role clears them (in the same update, for the
-  -- check constraints)
+  -- "Hanya input", "Boleh koreksi" and the one kos belong to staff only: any other role clears them (in the same update,
+  -- for the check constraints)
   update public.organization_members
-     set role = p_role, input_only = input_only and p_role = 'staff', can_correct = can_correct and p_role = 'staff'
+     set role = p_role, input_only = input_only and p_role = 'staff', can_correct = can_correct and p_role = 'staff',
+         property_id = case when p_role = 'staff' then property_id end
    where org_id = p_org_id and user_id = p_user_id and role <> p_role;
   -- staff cannot invite: codes they made earlier stop working
   if p_role = 'staff' then
@@ -487,6 +541,34 @@ begin
    where org_id = p_org_id and user_id = p_user_id and can_correct <> p_can_correct;
 end $$;
 
+-- Owner/admin: tie a staff member to one kos (SPEC 7.41), or open every kos again (null). Nobody changes their own.
+create or replace function public.set_member_property(p_org_id uuid, p_user_id uuid, p_property_id uuid)
+returns void language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  target_role text;
+begin
+  -- serialise with role changes of the same organisation (set_member_role)
+  perform 1 from public.organizations where id = p_org_id for no key update;
+  if not public.is_org_admin(p_org_id) then
+    raise exception 'Hanya pemilik/admin yang dapat mengatur akses anggota.';
+  end if;
+  if p_user_id = auth.uid() then
+    raise exception 'Tidak dapat mengubah akses diri sendiri.';
+  end if;
+  select role into target_role from public.organization_members where org_id = p_org_id and user_id = p_user_id;
+  if target_role is null then
+    raise exception 'Anggota tidak ditemukan.';
+  end if;
+  if target_role <> 'staff' then
+    raise exception 'Hanya staf yang bisa dibatasi ke satu kos.';
+  end if;
+  if p_property_id is not null and not exists (select 1 from public.properties k where k.org_id = p_org_id and k.id = p_property_id) then
+    raise exception 'Kos tidak ditemukan.';
+  end if;
+  update public.organization_members set property_id = p_property_id
+   where org_id = p_org_id and user_id = p_user_id and property_id is distinct from p_property_id;
+end $$;
+
 create or replace function public.remove_member(p_org_id uuid, p_user_id uuid)
 returns void language plpgsql security definer set search_path = public, pg_temp as $$
 declare
@@ -545,6 +627,38 @@ create table if not exists public.properties (
 -- storage path of the kos logo (bucket logos), shown on invoices (added after v0.3; the create above is a
 -- no-op on an existing installation)
 alter table public.properties add column if not exists logo_path text;
+
+-- Staf untuk satu kos (SPEC 7.41): the kos a staff member, or a waiting staff code, is tied to (columns above). On delete
+-- RESTRICT, never SET NULL: null means every kos, so deleting the kos would open the others to that member. Added without
+-- dropping anything.
+do $$
+begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.organization_members'::regclass and conname = 'organization_members_property_fkey') then
+    alter table public.organization_members add constraint organization_members_property_fkey
+      foreign key (org_id, property_id) references public.properties (org_id, id) on delete restrict;
+  end if;
+  if not exists (select 1 from pg_constraint where conrelid = 'public.invitations'::regclass and conname = 'invitations_property_fkey') then
+    alter table public.invitations add constraint invitations_property_fkey
+      foreign key (org_id, property_id) references public.properties (org_id, id) on delete restrict;
+  end if;
+end $$;
+
+-- A code that was used, or that expired, gives nobody anything any more, and no screen lists the used ones: it must not
+-- keep its kos from being deleted. Its property_id is cleared when the kos goes (the history keeps the old value); a
+-- waiting code and a member still hold the kos. Expired for an hour, so that no join that began while the code was valid
+-- can still be running and read the cleared column as "every kos".
+create or replace function public.properties_release_dead_codes()
+returns trigger language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  update public.invitations set property_id = null
+   where org_id = old.org_id and property_id = old.id
+     and (accepted_at is not null or expires_at < now() - interval '1 hour');
+  return old;
+end $$;
+
+create or replace trigger properties_release_dead_codes
+  before delete on public.properties
+  for each row execute function public.properties_release_dead_codes();
 
 create table if not exists public.rooms (
   id uuid primary key default gen_random_uuid(),
@@ -970,10 +1084,11 @@ declare
 begin
   if p_invoice is null then return; end if;
   -- locked: a total being corrected on another phone is waited for, else this would compare with the old one
-  select id, org_id, total_amount, status into inv from public.invoices where id = p_invoice for no key update;
+  select id, org_id, property_id, total_amount, status into inv from public.invoices where id = p_invoice for no key update;
   if not found then return; end if;
-  -- callable through RPC too, so guard it (auth.uid() is null only for the operator)
-  if auth.uid() is not null and not public.is_org_member(inv.org_id) then
+  -- callable through RPC too, so guard it (auth.uid() is null only for the operator); a staff member tied to another kos
+  -- (SPEC 7.41) is answered like someone who is no member
+  if auth.uid() is not null and not public.can_use_property(inv.org_id, inv.property_id) then
     raise exception 'Tidak memiliki akses.';
   end if;
   if inv.status = 'void' then return; end if;
@@ -1487,6 +1602,10 @@ create trigger invoices_insert_guard
 -- them (another device): nothing is written and the app reloads. Mode Demo mirrors this in LocalRepo.redateLease.
 -- A planned check-out (planned_checkout_date, SPEC 7.8) is never moved: a new start on or after it is refused by
 -- leases_planned_checkout_check, which rolls the whole correction back (the app refuses it before calling).
+-- A staff member tied to another kos (SPEC 7.41) gets 'Sewa tidak ditemukan.' here and in revise_checkout: the row lock
+-- needs the right to update the lease, which leases_one_kos_update takes away. Row-level security hides a row from an
+-- update without an error, so both also look at what the update reached: a limit set while the call waited for a lock, or a
+-- bill stored under another kos, must not end in "saved" with nothing, or half of it, written.
 create or replace function public.redate_lease(
   p_lease_id uuid,
   p_expected_start date,
@@ -1576,6 +1695,14 @@ begin
            else btrim(notes, E' \t\r\n') || E'\n' || v_note
          end
    where id = l.id;
+  if not found then
+    raise exception 'Sewa tidak ditemukan.';
+  end if;
+  if exists (select 1 from public.invoices i
+               join jsonb_to_recordset(p_invoices) as g(id uuid, period_start date, period_end date, due_date date) on g.id = i.id
+              where i.lease_id = l.id and (i.period_start, i.period_end, i.due_date) is distinct from (g.period_start, g.period_end, g.due_date)) then
+    raise exception 'Sebagian tagihan sewa ini tidak bisa Anda ubah (mis. tercatat di kos lain). Minta pemilik/admin yang mengoreksinya.';
+  end if;
 end $$;
 
 -- ---------- check-out date correction ----------
@@ -1652,6 +1779,9 @@ begin
            else btrim(notes, E' \t\r\n') || E'\n' || v_note
          end
    where id = l.id;
+  if not found then
+    raise exception 'Sewa tidak ditemukan.';
+  end if;
 end $$;
 
 -- ---------- check-in entered by mistake ----------
@@ -1666,13 +1796,15 @@ end $$;
 -- Security definer, unlike redate_lease and revise_checkout: a corrector may not void invoices, and this function is the
 -- only way through that rule (invoices_correction_guard). Row-level security therefore does not apply here, so the caller is
 -- checked against the lease's own organisation before anything is read or locked; someone who is no member is told the
--- same as for a lease that does not exist. auth.uid() is still the caller, so the history names him.
+-- same as for a lease that does not exist, and so is a staff member tied to another kos (SPEC 7.41). auth.uid() is still
+-- the caller, so the history names him.
 -- SQLSTATE WB002 = the start date changed since the screen read it: nothing is written.
 create or replace function public.cancel_mistaken_checkin(p_lease_id uuid, p_expected_start date)
 returns jsonb language plpgsql security definer set search_path = public, pg_temp as $$
 declare
   l public.leases%rowtype;
   v_org uuid;
+  v_property uuid;
   v_payments int;
   v_amount bigint;
   v_voided int;
@@ -1682,8 +1814,8 @@ declare
   v_months constant text[] := array['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'];
   v_today constant date := (now() at time zone 'Asia/Jakarta')::date;
 begin
-  select org_id into v_org from public.leases where id = p_lease_id;
-  if v_org is null or (auth.uid() is not null and not public.is_org_member(v_org)) then
+  select org_id, property_id into v_org, v_property from public.leases where id = p_lease_id;
+  if v_org is null or (auth.uid() is not null and not public.can_use_property(v_org, v_property)) then
     raise exception 'Sewa tidak ditemukan.';
   end if;
   if auth.uid() is not null and not public.can_correct_terms(v_org) then
@@ -1693,7 +1825,8 @@ begin
     raise exception 'Data pembatalan check-in tidak lengkap.';
   end if;
   select * into l from public.leases where id = p_lease_id for update;
-  if not found then
+  -- the kos is asked again behind the lock: the lease may have been moved while waiting
+  if not found or (auth.uid() is not null and not public.can_use_property(l.org_id, l.property_id)) then
     raise exception 'Sewa tidak ditemukan.';
   end if;
   if l.status <> 'active' then
@@ -1708,6 +1841,12 @@ begin
   end if;
   -- a payment being saved on another phone holds its invoice: wait for it, so the statements below see it
   perform 1 from public.invoices where lease_id = l.id for update;
+  -- a bill stored under another kos than the stay's is not this member's to void, as in redate_lease (also a limit that
+  -- was set during that wait)
+  if auth.uid() is not null
+     and exists (select 1 from public.invoices i where i.lease_id = l.id and not public.can_use_property(i.org_id, i.property_id)) then
+    raise exception 'Sebagian tagihan sewa ini tidak bisa Anda ubah (mis. tercatat di kos lain). Minta pemilik/admin yang mengoreksinya.';
+  end if;
 
   update public.invoices i set status = 'void'
    where i.lease_id = l.id and i.status <> 'void'
@@ -2027,7 +2166,7 @@ drop policy if exists members_insert on public.organization_members;
 drop policy if exists members_update on public.organization_members;
 drop policy if exists members_delete on public.organization_members;
 
--- invitations: admins see and delete them; they are created by create_invitation()
+-- invitations: admins see and delete them; they are created by create_invitation_for_kos()
 drop policy if exists invitations_all on public.invitations;
 drop policy if exists invitations_select on public.invitations;
 create policy invitations_select on public.invitations for select using (public.is_org_admin(org_id));
@@ -2140,6 +2279,63 @@ begin
   loop
     if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = p.tbl and policyname = p.name) then
       execute format('create policy %I on public.%I as restrictive %s', p.name, p.tbl, p.rule);
+    end if;
+  end loop;
+end $$;
+
+-- "Staf untuk satu kos" (organization_members.property_id, SPEC 7.41): RESTRICTIVE policies again, so nothing changes for
+-- anyone without such a limit. A tied member sees the own kos and its rooms only, and adds, changes or deletes rows of the
+-- own kos only, on both sides of an update: a row cannot be moved out of the kos, nor one of another kos into it.
+-- What the row says must be true: property_id on leases, invoices and payments is a copy that nothing else compares with
+-- the room, the lease or the invoice it points at, so row_in_my_kos() asks for the kos of those too.
+--  * expenses and waitlist without a kos ("Bersama", "Kos mana saja") concern every kos: not hers to add or change;
+--  * tenants are shared by all kos (a guest may come back in another one): hers are those of the own kos and those
+--    without a kos; deleting stays as it was;
+--  * a statement that was already waiting for a row when the limit was set is judged by what it saw at its start, as with
+--    remove_member; the next one is limited;
+--  * reading leases, invoices, payments, expenses, tenants and waitlist stays open on purpose: the guards above (deposit
+--    held, ended stay, cancelled stay) run as the caller and count on seeing every row, and the app numbers invoices, which
+--    are unique per organisation, from all of them. The app shows her the own kos only.
+-- Created once; nothing is dropped.
+
+-- For a member tied to one kos: do the room, lease and invoice a row points at (null = it points at none) belong to that
+-- kos? True at once for everyone else: this only ever takes away, so who may write at all is the other policies' answer.
+create or replace function public.row_in_my_kos(p_org_id uuid, p_room_id uuid, p_lease_id uuid, p_invoice_id uuid)
+returns boolean language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+  v_kos uuid := public.member_property(p_org_id);
+begin
+  if v_kos is null then return true; end if;
+  return (p_room_id is null or exists (select 1 from public.rooms r where r.id = p_room_id and r.org_id = p_org_id and r.property_id = v_kos))
+    and (p_lease_id is null or exists (select 1 from public.leases l where l.id = p_lease_id and l.org_id = p_org_id and l.property_id = v_kos))
+    and (p_invoice_id is null or exists (select 1 from public.invoices i where i.id = p_invoice_id and i.org_id = p_org_id and i.property_id = v_kos));
+end $$;
+
+do $$
+declare
+  p record;
+  v_own constant text := 'public.can_use_property(org_id, property_id)';
+  v_name text;
+begin
+  for p in
+    -- seen = the row as it is (select, update, delete); written = the row as it will be (insert, update)
+    select v.tbl, c.cmd, v.seen, v.written from (values
+      ('properties', array['select'], 'public.can_use_property(org_id, id)', null),
+      ('rooms', array['select', 'insert', 'update', 'delete'], v_own, v_own),
+      ('leases', array['insert', 'update', 'delete'], v_own, v_own || ' and public.row_in_my_kos(org_id, room_id, null, null)'),
+      ('lease_addons', array['insert', 'update', 'delete'], 'public.row_in_my_kos(org_id, null, lease_id, null)', 'public.row_in_my_kos(org_id, null, lease_id, null)'),
+      ('invoices', array['insert', 'update', 'delete'], v_own, v_own || ' and public.row_in_my_kos(org_id, null, lease_id, null)'),
+      ('payments', array['insert', 'update', 'delete'], v_own, v_own || ' and public.row_in_my_kos(org_id, null, lease_id, invoice_id)'),
+      ('expenses', array['insert', 'update', 'delete'], v_own, v_own || ' and public.row_in_my_kos(org_id, null, lease_id, null)'),
+      ('waitlist', array['insert', 'update', 'delete'], v_own, v_own || ' and public.row_in_my_kos(org_id, null, lease_id, null)'),
+      ('tenants', array['insert', 'update'], 'property_id is null or ' || v_own, 'property_id is null or ' || v_own)
+    ) as v(tbl, cmds, seen, written), unnest(v.cmds) as c(cmd)
+  loop
+    v_name := p.tbl || '_one_kos_' || p.cmd;
+    if not exists (select 1 from pg_policies where schemaname = 'public' and tablename = p.tbl and policyname = v_name) then
+      execute format('create policy %I on public.%I as restrictive for %s', v_name, p.tbl, p.cmd)
+        || case when p.cmd <> 'insert' then ' using (' || p.seen || ')' else '' end
+        || case when p.cmd in ('insert', 'update') then ' with check (' || p.written || ')' else '' end;
     end if;
   end loop;
 end $$;
@@ -2310,9 +2506,11 @@ grant execute on function public.ensure_membership() to authenticated;
 grant execute on function public.join_with_code(text) to authenticated;
 grant execute on function public.create_invitation(uuid, text, text) to authenticated;
 grant execute on function public.create_invitation_with_access(uuid, text, text, boolean, boolean) to authenticated;
+grant execute on function public.create_invitation_for_kos(uuid, text, text, boolean, boolean, uuid) to authenticated;
 grant execute on function public.set_member_role(uuid, uuid, text) to authenticated;
 grant execute on function public.set_member_input_only(uuid, uuid, boolean) to authenticated;
 grant execute on function public.set_member_can_correct(uuid, uuid, boolean) to authenticated;
+grant execute on function public.set_member_property(uuid, uuid, uuid) to authenticated;
 grant execute on function public.remove_member(uuid, uuid) to authenticated;
 grant execute on function public.recalc_invoice_status(uuid) to authenticated;
 grant execute on function public.redate_lease(uuid, date, date, date, jsonb, text) to authenticated;
@@ -2324,6 +2522,9 @@ grant execute on function public.is_org_admin(uuid) to authenticated;
 grant execute on function public.is_org_owner(uuid) to authenticated;
 grant execute on function public.is_input_only(uuid) to authenticated;
 grant execute on function public.can_correct_terms(uuid) to authenticated;
+grant execute on function public.member_property(uuid) to authenticated;
+grant execute on function public.can_use_property(uuid, uuid) to authenticated;
+grant execute on function public.row_in_my_kos(uuid, uuid, uuid, uuid) to authenticated;
 grant execute on function public.path_org_id(text) to authenticated;
 grant execute on function public.invoice_status_for(bigint, bigint) to authenticated;
 -- the scheduled keep-alive ping uses the public key, i.e. the anon role

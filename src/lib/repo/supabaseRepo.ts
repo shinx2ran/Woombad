@@ -4,6 +4,7 @@ import type { CancelCheckinResult, CreatedInvitation, InvitationAccess, ListOpti
 import {
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
+  KOS_HELD_BY_MEMBER_MESSAGE,
   DEADLOCK_MESSAGE,
   LEASE_OVERLAP_MESSAGE,
   NotMemberError,
@@ -39,7 +40,7 @@ export function translateDbError(error: string | DbError): string {
   }
   // 23503 on a delete ("update or delete on table ...", details "... is still referenced ...") = ON DELETE RESTRICT
   if ((code === '23503' || /violates foreign key constraint/i.test(message)) && /^update or delete on table|still referenced/i.test(`${message}\n${details ?? ''}`)) {
-    return IN_USE_MESSAGE
+    return /(organization_members|invitations)_property_fkey/.test(message) ? KOS_HELD_BY_MEMBER_MESSAGE : IN_USE_MESSAGE
   }
   // leases_overlap_guard (SQLSTATE WB003): a double booking of a room (SPEC 7.7)
   if (code === 'WB003') return LEASE_OVERLAP_MESSAGE
@@ -165,12 +166,13 @@ export class SupabaseRepo implements Repo {
   async createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null, access?: InvitationAccess): Promise<CreatedInvitation> {
     // only a staff code carries them (the database refuses them on an admin code)
     const staff = role === 'staff'
-    const { data, error } = await this.sb.rpc('create_invitation_with_access', {
+    const { data, error } = await this.sb.rpc('create_invitation_for_kos', {
       p_org_id: orgId,
       p_role: role,
       p_label: label?.trim() || null,
       p_input_only: staff && access?.inputOnly === true,
       p_can_correct: staff && access?.canCorrect === true,
+      p_property_id: staff ? (access?.propertyId ?? null) : null,
     })
     // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was made
     if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
@@ -191,6 +193,13 @@ export class SupabaseRepo implements Repo {
 
   async setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void> {
     const { error } = await this.sb.rpc('set_member_can_correct', { p_org_id: orgId, p_user_id: userId, p_can_correct: value })
+    if (error) throw new Error(translateDbError(error))
+  }
+
+  async setMemberProperty(orgId: string, userId: string, propertyId: string | null): Promise<void> {
+    const { error } = await this.sb.rpc('set_member_property', { p_org_id: orgId, p_user_id: userId, p_property_id: propertyId })
+    // the app went out before schema.sql was re-run on the project; nothing changed
+    if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
     if (error) throw new Error(translateDbError(error))
   }
 

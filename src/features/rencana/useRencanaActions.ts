@@ -72,12 +72,14 @@ export interface BookStayResult {
 }
 
 export function useRencanaActions() {
-  const { repo, role } = useOrg()
+  const { repo, role, memberPropertyId } = useOrg()
   const actions = useLeaseActions()
   const invalidate = useInvalidate()
 
   return useMemo(() => {
     const isAdmin = role === 'owner' || role === 'admin'
+    // SPEC 7.41: a limited member's entry is for her kos, whatever a restored note still says
+    const ownKos = (form: WaitlistForm): WaitlistForm => (memberPropertyId ? { ...form, propertyId: memberPropertyId } : form)
 
     /** The fresh conflict message for the room and stay, naming the tenant of the booking in the way; null when free. */
     async function freshConflict(room: Room, startDate: string, periodType: PeriodType, quantity: number, today: string): Promise<string | null> {
@@ -175,7 +177,7 @@ export function useRencanaActions() {
 
     async function addEntrySteps(form: WaitlistForm): Promise<WaitlistEntry> {
       try {
-        return await repo.insert('waitlist', formToWaitlistInsert(form))
+        return await repo.insert('waitlist', formToWaitlistInsert(ownKos(form)))
       } finally {
         await invalidate('waitlist')
       }
@@ -187,7 +189,7 @@ export function useRencanaActions() {
 
     async function updateEntrySteps(entry: WaitlistEntry, form: WaitlistForm): Promise<WaitlistEntry> {
       try {
-        return await repo.update('waitlist', entry.id, formToWaitlistPatch(form, entry))
+        return await repo.update('waitlist', entry.id, formToWaitlistPatch(ownKos(form), entry))
       } finally {
         await invalidate('waitlist')
       }
@@ -226,7 +228,7 @@ export function useRencanaActions() {
     }
 
     return { isAdmin, canDeleteEntries: isAdmin, bookStay, addEntry, updateEntry, setEntryStatus, removeEntry }
-  }, [repo, role, actions, invalidate])
+  }, [repo, role, memberPropertyId, actions, invalidate])
 }
 
 export type RencanaActions = ReturnType<typeof useRencanaActions>

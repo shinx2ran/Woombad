@@ -4,6 +4,7 @@ import { clsx } from 'clsx'
 import { ArrowLeft, Check, ChevronDown, ChevronUp, PenLine, Plus, ScanLine, Search, Trash2, Users } from 'lucide-react'
 import { Badge, Button, Card, CardBody, CardHeader, CountInput, ErrorState, Input, LoadingState, MoneyInput, PageHeader, Select, Textarea, useToast } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
+import { mayChangeTenant, TENANT_OF_OTHER_KOS_MESSAGE } from '../../hooks/kosLimit'
 import { useInvalidate } from '../../hooks/useTable'
 import type { AddonBilling, Lease, LeaseAddon, PaymentMethod, PeriodType, Tenant } from '../../types/db'
 import { ADDON_BILLINGS, ADDON_BILLING_LABEL, ID_TYPES, ID_TYPE_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
@@ -93,7 +94,7 @@ function Section({ step, title, children, hint, done }: { step: number; title: s
  * `?scan=1` deep links are honoured.
  */
 export function NewLeasePage() {
-  const { properties, selectedPropertyId, repo, isLocalMode, inputOnly } = useOrg()
+  const { properties, selectedPropertyId, repo, isLocalMode, inputOnly, memberPropertyId } = useOrg()
   const data = useLeaseData()
   const actions = useLeaseActions()
   const invalidate = useInvalidate()
@@ -186,6 +187,11 @@ export function NewLeasePage() {
   const matched = byDocument && !sameDocument(refusedFor, scannedDocument(card)) ? byDocument : null
   const tenant = tenantMode === 'existing' ? data.tenantById.get(tenantId) : (matched ?? undefined)
   const isNewTenant = tenantMode === 'new' && !matched
+  /** SPEC 7.41: the scan holds something that record lacks, and this member may not write it: said, not dropped silently */
+  const matchedNotKept =
+    matched !== null &&
+    !mayChangeTenant(matched, memberPropertyId) &&
+    ((scanned !== null && card !== null && Object.keys(scanFillsTenant(matched, card)).length > 0) || (scanImage !== null && !matched.ktp_image_path))
 
   const periodPreview = useMemo(() => {
     try {
@@ -330,6 +336,8 @@ export function NewLeasePage() {
    * scan, and the document photo when he has none (Mode Online).
    */
   const completeMatched = async (existing: Tenant) => {
+    // a limited member leaves the record of another kos' tenant as it is (SPEC 7.41)
+    if (!mayChangeTenant(existing, memberPropertyId)) return
     const fill = scanned && card ? scanFillsTenant(existing, card) : null
     if (fill && Object.keys(fill).length > 0) {
       try {
@@ -403,7 +411,7 @@ export function NewLeasePage() {
         )
       }
       const { invoice } = await actions.insertFromDraft(
-        { lease, addons: leaseAddons, quantity: qty, existingInvoices: [], orgInvoices: data.invoices, ...(credit > 0 ? { discountAmount: credit } : {}) },
+        { lease, addons: leaseAddons, quantity: qty, existingInvoices: [], orgInvoices: data.orgInvoices, ...(credit > 0 ? { discountAmount: credit } : {}) },
         credit > 0 ? `Potongan sisa ${creditNights > 0 ? `${creditNights} malam ` : ''}sewa sebelumnya yang sudah dibayar` : null,
       )
       if (payMode !== 'none' && payAmount > 0) {
@@ -688,6 +696,11 @@ export function NewLeasePage() {
                     >
                       Bukan dia?
                     </button>
+                    {matchedNotKept && (
+                      <p role="status" className="mt-2 font-semibold text-amber-900" data-testid="new-lease-not-kept">
+                        {TENANT_OF_OTHER_KOS_MESSAGE}
+                      </p>
+                    )}
                   </div>
                 )}
                 {!matched && extraScanned.length > 0 && <p className="text-xs text-slate-500">Juga disimpan dari scan: {extraScanned.join(', ')}.</p>}

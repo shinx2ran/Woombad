@@ -61,8 +61,8 @@ begin
       where a.attrelid = 'public.organization_members'::regclass and a.attname = 'input_only'));
   perform zz.eq('structure', 'every member starts without the flag', '0',
     (select count(*)::text from public.organization_members where input_only));
-  perform zz.eq('structure', 'the restrictive policies', 'expenses:SELECT,history_income:SELECT,lease_addons:DELETE,organizations:UPDATE,payments:INSERT,rooms:UPDATE,tenants:DELETE',
-    (select string_agg(tablename || ':' || cmd, ',' order by tablename) from pg_policies where schemaname = 'public' and permissive = 'RESTRICTIVE'));
+  perform zz.eq('structure', 'the restrictive policies of Hanya input', 'expenses:SELECT,history_income:SELECT,lease_addons:DELETE,organizations:UPDATE,payments:INSERT,rooms:UPDATE,tenants:DELETE',
+    (select string_agg(tablename || ':' || cmd, ',' order by tablename) from pg_policies where schemaname = 'public' and permissive = 'RESTRICTIVE' and policyname like '%\_input\_only\_%'));
   perform zz.chk('structure', 'the check refuses the flag on an admin, even for the operator', '^err:23514',
     zz.su(format('update public.organization_members set input_only = true where user_id = %L returning 1', zz.id('admin'))));
   perform zz.chk('structure', 'the check refuses the flag on an owner', '^err:23514',

@@ -78,7 +78,7 @@ do $$ begin
   perform zz.eq('A-structure', 'waitlist policies: members read/add/change, admins delete',
     'DELETE:is_org_admin,INSERT:is_org_member,SELECT:is_org_member,UPDATE:is_org_member',
     (select string_agg(cmd || ':' || substring(coalesce(qual, with_check) from 'is_org_(?:member|admin)'), ',' order by cmd)
-       from pg_policies where schemaname = 'public' and tablename = 'waitlist'));
+       from pg_policies where schemaname = 'public' and tablename = 'waitlist' and permissive = 'PERMISSIVE'));
   perform zz.ok('A-structure', 'waitlist: authenticated may select/insert/update/delete, nothing more',
     has_table_privilege('authenticated', 'public.waitlist', 'SELECT,INSERT,UPDATE,DELETE')
     and not has_table_privilege('authenticated', 'public.waitlist', 'TRUNCATE,REFERENCES,TRIGGER'));

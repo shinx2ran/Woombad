@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { MemberRole, Organization, Property } from '../types/db'
 import { getRepo, bindOrg, LocalRepo, NotMemberError, OfflineRepo, type OrgRepo } from '../lib/repo'
@@ -30,6 +30,12 @@ interface OrgContextValue {
    * database enforces the same, can_correct_terms)
    */
   canCorrect: boolean
+  /**
+   * "Staf untuk satu kos" (SPEC 7.41): the only kos this staff member sees and records, else null (the database enforces
+   * the same). When set, `properties` holds that kos alone, the selection is forced to it and useTable/useRow drop the
+   * rows of other kos.
+   */
+  memberPropertyId: string | null
   repo: OrgRepo
   properties: Property[]
   /** currently selected property filter for list pages / dashboard */
@@ -101,6 +107,7 @@ async function fetchMembership(repo: ReturnType<typeof getRepo>, userId: string,
     role,
     inputOnly: role === 'staff' && members[0]?.input_only === true,
     canCorrect: role !== 'staff' || members[0]?.can_correct === true,
+    propertyId: role === 'staff' ? (members[0]?.property_id ?? null) : null,
   }
 }
 
@@ -132,6 +139,7 @@ function refetchRoleOnRefusal(repo: OrgRepo, onRefused: () => void): OrgRepo {
     setMemberRole: watch(repo.setMemberRole),
     setMemberInputOnly: watch(repo.setMemberInputOnly),
     setMemberCanCorrect: watch(repo.setMemberCanCorrect),
+    setMemberProperty: watch(repo.setMemberProperty),
     removeMember: watch(repo.removeMember),
     redateLease: watch(repo.redateLease),
     reviseCheckout: watch(repo.reviseCheckout),
@@ -216,26 +224,45 @@ export function OrgProvider({ children, fallback }: { children: ReactNode; fallb
     }
   }, [])
 
-  const properties = propertiesQuery.data ?? []
-  // Reset selection if the stored property no longer exists.
+  // SPEC 7.41: the one kos of a limited staff member; only staff can have one
+  const memberPropertyId = membership.data?.role === 'staff' ? (membership.data.propertyId ?? null) : null
+  const allProperties = propertiesQuery.data
+  const properties = useMemo(() => {
+    const list = allProperties ?? []
+    return memberPropertyId ? list.filter((p) => p.id === memberPropertyId) : list
+  }, [allProperties, memberPropertyId])
+  // Reset selection if the stored property no longer exists. Not for a limited member: her kos overrides the stored
+  // selection without rewriting it (the phone may be shared).
   useEffect(() => {
+    if (memberPropertyId) return
     if (selectedPropertyId !== 'all' && propertiesQuery.isSuccess && !properties.some((p) => p.id === selectedPropertyId)) {
       setSelectedPropertyId('all')
     }
-  }, [selectedPropertyId, properties, propertiesQuery.isSuccess, setSelectedPropertyId])
+  }, [memberPropertyId, selectedPropertyId, properties, propertiesQuery.isSuccess, setSelectedPropertyId])
+
+  // the limit changed on another phone while the app was open: what was read under the old one is read again
+  const seenLimit = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    if (!membership.data || !orgId) return
+    if (seenLimit.current !== undefined && seenLimit.current !== memberPropertyId) void queryClient.invalidateQueries({ queryKey: ['org', orgId] })
+    seenLimit.current = memberPropertyId
+  }, [membership.data, orgId, memberPropertyId, queryClient])
 
   const value = useMemo<OrgContextValue | null>(() => {
     if (!membership.data || !repo) return null
-    const propertyFilterIds = selectedPropertyId === 'all' ? properties.map((p) => p.id) : [selectedPropertyId]
-    const financePropertyIds = selectedPropertyId === 'all' ? undefined : [selectedPropertyId]
+    // her kos even when the list does not hold it (never "all")
+    const selected = memberPropertyId ?? selectedPropertyId
+    const propertyFilterIds = selected === 'all' ? properties.map((p) => p.id) : [selected]
+    const financePropertyIds = selected === 'all' ? undefined : [selected]
     return {
       org: membership.data.org,
       role: membership.data.role,
       inputOnly: membership.data.role === 'staff' && membership.data.inputOnly === true,
       canCorrect: membership.data.role === 'owner' || membership.data.role === 'admin' || membership.data.canCorrect === true,
+      memberPropertyId,
       repo,
       properties,
-      selectedPropertyId,
+      selectedPropertyId: selected,
       setSelectedPropertyId,
       propertyFilterIds,
       financePropertyIds,
@@ -249,7 +276,7 @@ export function OrgProvider({ children, fallback }: { children: ReactNode; fallb
       },
       isLocalMode: repo.mode === 'local',
     }
-  }, [membership.data, repo, properties, selectedPropertyId, setSelectedPropertyId, queryClient, orgId])
+  }, [membership.data, memberPropertyId, repo, properties, selectedPropertyId, setSelectedPropertyId, queryClient, orgId])
 
   if (membership.isError && membership.error instanceof NotMemberError) {
     return <JoinOrganization onJoined={() => void queryClient.invalidateQueries({ queryKey: ['membership', userId] })} />

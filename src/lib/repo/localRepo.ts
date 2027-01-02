@@ -31,6 +31,7 @@ import {
   CODE_ALPHABET,
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
+  KOS_HELD_BY_MEMBER_MESSAGE,
   LEASE_OVERLAP_MESSAGE,
   PLANNED_CHECKOUT_BEFORE_START_MESSAGE,
   REDATE_BAD_PERIOD_MESSAGE,
@@ -139,6 +140,13 @@ const rec = (r: unknown) => r as Record<string, unknown>
  * Browser-only persistence (localStorage). Used for "Mode Demo" when Supabase is not configured,
  * and for unit tests. Data never leaves the device.
  */
+const ONLY_STAFF_ONE_KOS_MESSAGE = 'Hanya staf yang bisa dibatasi ke satu kos.'
+
+/** A code that was used, or that expired an hour ago or more: it gives nobody anything any more. */
+function isDeadCode(invitation: { accepted_at: string | null; expires_at: string }): boolean {
+  return Boolean(invitation.accepted_at) || Date.parse(invitation.expires_at) < Date.now() - 60 * 60 * 1000
+}
+
 export interface LocalRepoOptions {
   /** the device's today ('YYYY-MM-DD') for the double-booking guard; tests pin it */
   today?: () => string
@@ -286,10 +294,15 @@ export class LocalRepo implements Repo {
     // like SupabaseRepo: deleting nothing is an error, never a silent success
     if (idx < 0) throw new Error(DELETE_DENIED_MESSAGE)
     if (this.isReferenced(table, id)) throw new Error(IN_USE_MESSAGE)
+    if (table === 'properties' && this.isHeldByMember(id)) throw new Error(KOS_HELD_BY_MEMBER_MESSAGE)
     rows.splice(idx, 1)
     // history_income -> properties: ON DELETE SET NULL (and never blocks the delete)
     if (table === 'properties') {
       this.db.history_income = this.db.history_income.map((h) => (h.property_id === id ? { ...h, property_id: null } : h))
+    }
+    // properties_release_dead_codes: a used or expired code does not keep its kos from being deleted
+    if (table === 'properties') {
+      this.db.invitations = this.db.invitations.map((i) => (i.property_id === id ? { ...i, property_id: null } : i))
     }
     // waitlist -> properties / leases: ON DELETE SET NULL (property_id) / (lease_id)
     if (table === 'properties' || table === 'leases') {
@@ -497,6 +510,14 @@ export class LocalRepo implements Repo {
     }
   }
 
+  /** SPEC 7.41: ON DELETE RESTRICT too; deleting a kos must never widen a member's access to all kos */
+  private isHeldByMember(propertyId: string): boolean {
+    return (
+      this.db.organization_members.some((r) => r.property_id === propertyId) ||
+      this.db.invitations.some((r) => r.property_id === propertyId && !isDeadCode(r))
+    )
+  }
+
   async ensureMembership(user: { id: string; email: string | null }): Promise<string> {
     const [org] = this.db.organizations
     if (!org) throw new Error('Data demo belum tersedia.')
@@ -538,6 +559,7 @@ export class LocalRepo implements Repo {
       role,
       input_only: role === 'staff' && access?.inputOnly === true,
       can_correct: role === 'staff' && access?.canCorrect === true,
+      property_id: role === 'staff' ? this.kosOfOrg(orgId, access?.propertyId ?? null) : this.noKosFor(access?.propertyId ?? null),
       invited_by: null,
       expires_at: expiresAt,
       accepted_at: null,
@@ -554,9 +576,10 @@ export class LocalRepo implements Repo {
       throw new Error('Tidak dapat mengubah peran pemilik terakhir.')
     }
     target.role = role
-    // set_member_role: "Hanya input" and "Boleh koreksi" belong to staff only
+    // set_member_role: "Hanya input", "Boleh koreksi" and the one kos belong to staff only
     if (role !== 'staff' && target.input_only) target.input_only = false
     if (role !== 'staff' && target.can_correct) target.can_correct = false
+    if (role !== 'staff' && target.property_id) target.property_id = null
     this.save()
   }
 
@@ -576,6 +599,27 @@ export class LocalRepo implements Repo {
     if (target.role !== 'staff') throw new Error('Hanya staf yang perlu diberi izin koreksi.')
     target.can_correct = value
     this.save()
+  }
+
+  /** Same checks as public.set_member_property; the caller's own role and id are the database's to check. */
+  async setMemberProperty(orgId: string, userId: string, propertyId: string | null): Promise<void> {
+    const target = this.db.organization_members.find((m) => m.org_id === orgId && m.user_id === userId)
+    if (!target) throw new Error('Anggota tidak ditemukan.')
+    if (target.role !== 'staff') throw new Error(ONLY_STAFF_ONE_KOS_MESSAGE)
+    target.property_id = this.kosOfOrg(orgId, propertyId)
+    this.save()
+  }
+
+  /** null (all kos), or the id of a kos of this organisation */
+  private kosOfOrg(orgId: string, propertyId: string | null): string | null {
+    if (propertyId !== null && !this.db.properties.some((p) => p.id === propertyId && p.org_id === orgId)) throw new Error('Kos tidak ditemukan.')
+    return propertyId
+  }
+
+  /** create_invitation_for_kos: a kos on a code that is not for staff is refused */
+  private noKosFor(propertyId: string | null): null {
+    if (propertyId !== null) throw new Error(ONLY_STAFF_ONE_KOS_MESSAGE)
+    return null
   }
 
   async removeMember(orgId: string, userId: string): Promise<void> {

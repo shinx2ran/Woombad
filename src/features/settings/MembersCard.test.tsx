@@ -5,17 +5,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryRouter } from 'react-router'
 import { ToastProvider } from '../../components/ui'
-import type { Invitation, MemberRole, OrganizationMember } from '../../types/db'
+import type { Invitation, MemberRole, OrganizationMember, Property } from '../../types/db'
 
 const org = { id: 'org-1', name: 'Kos Melati', created_by: 'me', created_at: '2026-01-01T00:00:00Z' }
-const orgState: { role: MemberRole; isLocalMode: boolean; repo: ReturnType<typeof fakeRepo> | null } = {
+const orgState: { role: MemberRole; isLocalMode: boolean; repo: ReturnType<typeof fakeRepo> | null; properties: Property[] } = {
   role: 'owner',
   isLocalMode: false,
   repo: null,
+  properties: [],
 }
 
 vi.mock('../../hooks/useOrg', () => ({
-  useOrg: () => ({ org, role: orgState.role, isLocalMode: orgState.isLocalMode, repo: orgState.repo }),
+  useOrg: () => ({ org, role: orgState.role, isLocalMode: orgState.isLocalMode, repo: orgState.repo, properties: orgState.properties }),
 }))
 
 import { MembersCard } from './MembersCard'
@@ -52,6 +53,7 @@ function fakeRepo(members: OrganizationMember[], invitations: Invitation[] = [])
     setMemberRole: vi.fn(async () => undefined),
     setMemberInputOnly: vi.fn(async () => undefined),
     setMemberCanCorrect: vi.fn(async () => undefined),
+    setMemberProperty: vi.fn(async () => undefined),
     removeMember: vi.fn(async () => undefined),
   }
 }
@@ -59,7 +61,8 @@ function fakeRepo(members: OrganizationMember[], invitations: Invitation[] = [])
 let router: ReturnType<typeof createMemoryRouter>
 const goBack = () => act(() => router.navigate(-1))
 
-function setup(opts: { role: MemberRole; members: OrganizationMember[]; invitations?: Invitation[]; isLocalMode?: boolean }) {
+function setup(opts: { role: MemberRole; members: OrganizationMember[]; invitations?: Invitation[]; isLocalMode?: boolean; properties?: Property[] }) {
+  orgState.properties = opts.properties ?? []
   orgState.role = opts.role
   orgState.isLocalMode = opts.isLocalMode ?? false
   orgState.repo = fakeRepo(opts.members, opts.invitations)
@@ -185,7 +188,7 @@ describe('MembersCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
 
     expect(((await screen.findByLabelText('Kode undangan')) as HTMLInputElement).value).toBe('ABCD-EFGH')
-    expect(repo.createInvitation).toHaveBeenCalledWith('admin', 'Istri', { inputOnly: false, canCorrect: false })
+    expect(repo.createInvitation).toHaveBeenCalledWith('admin', 'Istri', { inputOnly: false, canCorrect: false, propertyId: null })
     expect(screen.getByText(/hanya ditampilkan sekali/)).toBeTruthy()
     expect(screen.getByText(/Berlaku sampai 19 Okt 2099/)).toBeTruthy()
 
@@ -215,7 +218,7 @@ describe('MembersCard', () => {
     expect(create.disabled).toBe(false)
     fireEvent.click(create)
     await screen.findByLabelText('Kode undangan')
-    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: false })
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: false, propertyId: null })
     expect(screen.getByText(/Untuk: \(tanpa keterangan\)/)).toBeTruthy()
   })
 
@@ -237,7 +240,7 @@ describe('MembersCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
 
     await screen.findByLabelText('Kode undangan')
-    expect(repo.createInvitation).toHaveBeenCalledWith('staff', 'Bibi', { inputOnly: true, canCorrect: true })
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', 'Bibi', { inputOnly: true, canCorrect: true, propertyId: null })
     // the code screen says what the code carries
     expect(screen.getByText(/Staf · Hanya input · Boleh koreksi harga & tanggal/)).toBeTruthy()
   })
@@ -252,7 +255,7 @@ describe('MembersCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
 
     await screen.findByLabelText('Kode undangan')
-    expect(repo.createInvitation).toHaveBeenCalledWith('admin', null, { inputOnly: false, canCorrect: false })
+    expect(repo.createInvitation).toHaveBeenCalledWith('admin', null, { inputOnly: false, canCorrect: false, propertyId: null })
     expect(screen.queryByText(/Hanya input/)).toBeNull()
   })
 
@@ -264,7 +267,7 @@ describe('MembersCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
 
     await screen.findByLabelText('Kode undangan')
-    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: true })
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: true, propertyId: null })
     expect(screen.getByText(/Staf · Boleh koreksi harga & tanggal/)).toBeTruthy()
   })
 
@@ -380,5 +383,103 @@ describe('MembersCard', () => {
     expect(screen.queryByRole('button', { name: /^Atur/ })).toBeNull()
     expect(screen.queryByRole('switch')).toBeNull()
     expect(repo.list).not.toHaveBeenCalledWith('invitations', expect.anything())
+  })
+
+  // SPEC 7.41 "Staf untuk satu kos"
+  const KOS = (id: string, name: string): Property => ({ ...base, id, name, address: null, notes: null, payment_info: null, logo_path: null, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' })
+  const TWO_KOS = [KOS('k1', 'Kos Melati'), KOS('k2', 'Kos Anggrek')]
+
+  it('offers the kos of a staff member, never your own or an admin\'s, and saves it at once', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER, ADMIN, STAFF], properties: TWO_KOS })
+    const select = (await screen.findByRole('combobox', { name: 'Kos: penjaga@contoh.id' })) as HTMLSelectElement
+    expect(screen.getAllByRole('combobox')).toHaveLength(1)
+    expect(select.value).toBe('')
+    expect([...select.options].map((o) => o.text)).toEqual(['Semua kos', 'Kos Melati', 'Kos Anggrek'])
+
+    fireEvent.change(select, { target: { value: 'k2' } })
+    await waitFor(() => expect(repo.setMemberProperty).toHaveBeenCalledWith('s', 'k2'))
+    expect(await screen.findByText('penjaga@contoh.id sekarang hanya untuk Kos Anggrek.')).toBeTruthy()
+  })
+
+  it('lifts the limit with "Semua kos" and shows a refusal under the choice', async () => {
+    const limited = { ...STAFF, property_id: 'k1' }
+    const repo = setup({ role: 'admin', members: [OTHER_OWNER, member('me', 'saya@contoh.id', 'admin'), limited], properties: TWO_KOS })
+    const select = (await screen.findByRole('combobox', { name: 'Kos: penjaga@contoh.id' })) as HTMLSelectElement
+    expect(select.value).toBe('k1')
+    fireEvent.change(select, { target: { value: '' } })
+    await waitFor(() => expect(repo.setMemberProperty).toHaveBeenCalledWith('s', null))
+    expect(await screen.findByText('penjaga@contoh.id kembali untuk semua kos.')).toBeTruthy()
+
+    repo.setMemberProperty.mockRejectedValueOnce(new Error('Kos tidak ditemukan.'))
+    await waitFor(() => expect(select.disabled).toBe(false))
+    fireEvent.change(select, { target: { value: 'k2' } })
+    expect((await screen.findByRole('alert')).textContent).toBe('Kos tidak ditemukan.')
+    await waitFor(() => expect(select.value).toBe('k1'))
+  })
+
+  it('shows no kos choice with one kos, unless the member already has a limit, and none to staff', async () => {
+    setup({ role: 'owner', members: [OWNER, STAFF], properties: [KOS('k1', 'Kos Melati')] })
+    await screen.findByText('penjaga@contoh.id')
+    expect(screen.queryByRole('combobox')).toBeNull()
+    cleanup()
+
+    setup({ role: 'owner', members: [OWNER, { ...STAFF, property_id: 'k1' }], properties: [KOS('k1', 'Kos Melati')] })
+    expect(await screen.findByRole('combobox', { name: 'Kos: penjaga@contoh.id' })).toBeTruthy()
+    cleanup()
+
+    setup({ role: 'staff', members: [OTHER_OWNER, member('me', 'saya@contoh.id', 'staff'), STAFF], properties: TWO_KOS })
+    await screen.findByText('penjaga@contoh.id')
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('makes a staff code for one kos, and "Semua kos" or an Admin code sends none', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER], properties: TWO_KOS })
+    fireEvent.click(screen.getByRole('button', { name: /Undang/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /Staf/ }))
+    const select = screen.getByRole('combobox', { name: 'Kos' }) as HTMLSelectElement
+    expect(select.value).toBe('')
+    expect(screen.getByText('Hanya melihat dan mencatat untuk kos ini.')).toBeTruthy()
+    fireEvent.change(select, { target: { value: 'k1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
+
+    await screen.findByLabelText('Kode undangan')
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: false, propertyId: 'k1' })
+    expect(screen.getByText(/Staf · Kos Melati/)).toBeTruthy()
+    cleanup()
+
+    const other = setup({ role: 'owner', members: [OWNER], properties: TWO_KOS })
+    fireEvent.click(screen.getByRole('button', { name: /Undang/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /Staf/ }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Kos' }), { target: { value: 'k2' } })
+    fireEvent.click(screen.getByRole('radio', { name: /Admin – akses penuh/ }))
+    expect(screen.queryByRole('combobox', { name: 'Kos' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
+    await screen.findByLabelText('Kode undangan')
+    expect(other.createInvitation).toHaveBeenCalledWith('admin', null, { inputOnly: false, canCorrect: false, propertyId: null })
+  })
+
+  it('asks for no kos on an invitation when there is only one', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER], properties: [KOS('k1', 'Kos Melati')] })
+    fireEvent.click(screen.getByRole('button', { name: /Undang/ }))
+    fireEvent.click(screen.getByRole('radio', { name: /Staf/ }))
+    expect(screen.queryByRole('combobox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: /Buat kode/ }))
+    await screen.findByLabelText('Kode undangan')
+    expect(repo.createInvitation).toHaveBeenCalledWith('staff', null, { inputOnly: false, canCorrect: false, propertyId: null })
+  })
+
+  it('names the kos of a pending code, and nothing for a kos it does not know', async () => {
+    setup({
+      role: 'owner',
+      members: [OWNER],
+      properties: TWO_KOS,
+      invitations: [
+        { ...invitation('i1', 'Bibi', '2099-10-19T12:00:00Z'), property_id: 'k2' },
+        { ...invitation('i2', 'Pak Udin', '2099-10-19T12:00:00Z'), property_id: 'hilang' },
+      ],
+    })
+    const line = async (label: string) => (await screen.findByText(label)).closest('li')?.textContent ?? ''
+    expect(await line('Bibi')).toContain('Staf · Kos Anggrek·')
+    expect(await line('Pak Udin')).toContain('Staf·berlaku')
   })
 })

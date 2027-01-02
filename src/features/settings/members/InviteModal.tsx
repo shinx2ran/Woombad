@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useBlocker } from 'react-router'
 import { Copy, KeyRound, Link2, MessageCircle, TriangleAlert } from 'lucide-react'
-import { Button, Input, Modal, useToast } from '../../../components/ui'
-import { MEMBER_ROLE_LABEL } from '../../../types/db'
+import { Button, Input, Modal, Select, useToast } from '../../../components/ui'
+import { MEMBER_ROLE_LABEL, type Property } from '../../../types/db'
 import type { CreatedInvitation, InvitationAccess } from '../../../lib/repo'
 import { errorMessage } from '../../auth/networkError'
 import { RoleOptions } from './RoleOptions'
-import { CAN_CORRECT_HELP, CAN_CORRECT_LABEL, INPUT_ONLY_HELP, INPUT_ONLY_LABEL, NO_LABEL, invitationAccessText } from './permissions'
+import { ALL_KOS_LABEL, CAN_CORRECT_HELP, CAN_CORRECT_LABEL, INPUT_ONLY_HELP, INPUT_ONLY_LABEL, NO_LABEL, ONE_KOS_HELP, ONE_KOS_LABEL, invitationAccessText } from './permissions'
 import { COPY_FAILED_HINT, COPY_SELECTED_HINT, copyText } from './clipboard'
 import { buildInviteMessage, buildJoinUrl, formatExpiry, whatsappShareUrl } from './inviteLink'
 
@@ -17,22 +17,27 @@ interface Created extends CreatedInvitation {
   label: string | null
   role: InviteRole
   access: InvitationAccess
+  /** the name of the code's one kos, null for all kos */
+  kosName: string | null
 }
 
 /**
  * Two steps: who/role form, then the code. For a staff code the form also asks what the member is given on joining
- * ("Hanya input", "Boleh koreksi harga & tanggal"), so a helper never sees the full staff app first. The plain code exists only in this dialog (the database keeps
+ * ("Hanya input", "Boleh koreksi harga & tanggal", one kos when there are two or more), so a helper never sees the full staff app first. The plain code exists only in this dialog (the database keeps
  * a hash), so closing it before the code was sent or copied asks first, also on the Android Back button.
  * While the code is being created the dialog cannot be closed: the invitation would exist without its code.
  */
 export function InviteModal({
   orgName,
   isLocalMode,
+  properties,
   onCreate,
   onClose,
 }: {
   orgName: string
   isLocalMode: boolean
+  /** the kos of the organisation: with two or more, a staff code can be for one of them (SPEC 7.41) */
+  properties: Property[]
   onCreate: (role: InviteRole, label: string | null, access: InvitationAccess) => Promise<CreatedInvitation>
   onClose: () => void
 }) {
@@ -42,6 +47,8 @@ export function InviteModal({
   // staff only, both off until ticked; kept while the role is switched to Admin and back, sent only for Staf
   const [inputOnly, setInputOnly] = useState(false)
   const [canCorrect, setCanCorrect] = useState(false)
+  /** '' = all kos */
+  const [propertyId, setPropertyId] = useState('')
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [created, setCreated] = useState<Created | null>(null)
@@ -71,10 +78,12 @@ export function InviteModal({
     setError(null)
     setCreating(true)
     const trimmed = label.trim() || null
-    const access: InvitationAccess = { inputOnly: role === 'staff' && inputOnly, canCorrect: role === 'staff' && canCorrect }
+    // only a kos that is offered on this screen: with one kos there is no choice
+    const kos = role === 'staff' && properties.length > 1 ? properties.find((p) => p.id === propertyId) : undefined
+    const access: InvitationAccess = { inputOnly: role === 'staff' && inputOnly, canCorrect: role === 'staff' && canCorrect, propertyId: kos?.id ?? null }
     try {
       const result = await onCreate(role, trimmed, access)
-      setCreated({ ...result, label: trimmed, role, access })
+      setCreated({ ...result, label: trimmed, role, access, kosName: kos?.name ?? null })
     } catch (err) {
       setError(errorMessage(err, 'Gagal membuat kode.'))
     } finally {
@@ -154,6 +163,15 @@ export function InviteModal({
               <legend className="px-1 text-sm font-medium text-slate-700">Untuk staf ini</legend>
               <AccessOption label={INPUT_ONLY_LABEL} help={INPUT_ONLY_HELP} checked={inputOnly} onChange={setInputOnly} />
               <AccessOption label={CAN_CORRECT_LABEL} help={CAN_CORRECT_HELP} checked={canCorrect} onChange={setCanCorrect} />
+              {properties.length > 1 && (
+                <Select
+                  label={ONE_KOS_LABEL}
+                  value={propertyId}
+                  onChange={(e) => setPropertyId(e.target.value)}
+                  options={[{ value: '', label: ALL_KOS_LABEL }, ...properties.map((p) => ({ value: p.id, label: p.name }))]}
+                  hint={ONE_KOS_HELP}
+                />
+              )}
               <p className="text-xs text-slate-500">Berlaku begitu ia bergabung. Bisa diubah kapan saja di daftar anggota.</p>
             </fieldset>
           )}
@@ -216,7 +234,7 @@ function InviteResult({ created, orgName, onSent }: { created: Created; orgName:
       <p className="text-sm text-slate-600">
         Untuk: {created.label ? <strong className="text-slate-900">{created.label}</strong> : NO_LABEL} ·{' '}
         {MEMBER_ROLE_LABEL[created.role]}
-        {invitationAccessText(created.access)}
+        {invitationAccessText(created.access, created.kosName)}
       </p>
       <div>
         <input

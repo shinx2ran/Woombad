@@ -13,7 +13,7 @@ import { requireOnline } from '../../lib/offline/requireOnline'
 // ---------------------------------------------------------------- Members
 
 export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; currentUserId: string }) {
-  const { repo, role: myRole, org, isLocalMode } = useOrg()
+  const { repo, role: myRole, org, isLocalMode, properties } = useOrg()
   const toast = useToast()
   const qc = useQueryClient()
   const invalidate = useInvalidate()
@@ -53,6 +53,7 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
             members={members.data}
             myRole={myRole}
             currentUserId={currentUserId}
+            properties={properties}
             onChangeRole={async (member, role) => {
               await requireOnline(repo)
               await repo.setMemberRole(member.user_id, role)
@@ -79,6 +80,15 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
               )
               await invalidate('organization_members')
             }}
+            onSetProperty={async (member, propertyId) => {
+              await requireOnline(repo)
+              await repo.setMemberProperty(member.user_id, propertyId)
+              const kos = properties.find((p) => p.id === propertyId)?.name ?? 'satu kos'
+              toast.success(
+                propertyId ? `${member.email ?? 'Anggota'} sekarang hanya untuk ${kos}.` : `${member.email ?? 'Anggota'} kembali untuk semua kos.`,
+              )
+              await invalidate('organization_members')
+            }}
             onRemove={async (member) => {
               await requireOnline(repo)
               await repo.removeMember(member.user_id)
@@ -91,6 +101,7 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
         {isAdmin && (invitations.data?.length ?? 0) > 0 && (
           <PendingInvitations
             invitations={invitations.data ?? []}
+            properties={properties}
             onCancel={async (inv) => {
               try {
                 await requireOnline(repo)
@@ -110,6 +121,7 @@ export function MembersCard({ isAdmin, currentUserId }: { isAdmin: boolean; curr
         <InviteModal
           orgName={org.name}
           isLocalMode={isLocalMode}
+          properties={properties}
           onCreate={async (role, label, access) => {
             await requireOnline(repo)
             const created = await repo.createInvitation(role, label, access)

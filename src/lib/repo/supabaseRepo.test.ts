@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { SupabaseRepo, translateDbError } from './supabaseRepo'
-import { DELETE_DENIED_MESSAGE, IN_USE_MESSAGE, UPDATE_DENIED_MESSAGE, CHARGE_SHAPE_MESSAGE } from './types'
+import { DELETE_DENIED_MESSAGE, IN_USE_MESSAGE, KOS_HELD_BY_MEMBER_MESSAGE, UPDATE_DENIED_MESSAGE, CHARGE_SHAPE_MESSAGE } from './types'
 
 type Result = { data: unknown; error: { message: string; code?: string; details?: string } | null }
 
@@ -38,6 +38,11 @@ describe('translateDbError', () => {
       // callers that only kept the message text
       expect(translateDbError(e.message)).toBe(IN_USE_MESSAGE)
     }
+  })
+
+  it('a kos that only a limited staff member or a waiting code holds says so (SPEC 7.41)', () => {
+    expect(translateDbError(fk('properties', 'organization_members_property_fkey', 'organization_members'))).toBe(KOS_HELD_BY_MEMBER_MESSAGE)
+    expect(translateDbError(fk('properties', 'invitations_property_fkey', 'invitations'))).toBe(KOS_HELD_BY_MEMBER_MESSAGE)
   })
 
   it('leaves other errors as they were', () => {

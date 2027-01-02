@@ -2735,3 +2735,55 @@ bergabung: di antaranya ia melihat aplikasi staf biasa. Sekarang pemilik/admin m
 - Setelah bergabung, kedua pilihan tetap bisa diubah di daftar anggota seperti biasa (7.36.4, 7.37).
 - **Mode Demo**: pilihan tersimpan di baris undangan, tetapi undangan baru berfungsi di Mode Online.
 - Uji: `supabase/tests/39-undangan.sql`, `MembersCard.test.tsx`.
+
+### 7.41 Staf untuk satu kos (2 Jan 2027)
+
+Pemilik/admin bisa mengikat seorang **staf** ke satu kos: ia hanya melihat dan mencatat untuk kos itu. Kosong (`null`) =
+semua kos, seperti sebelumnya, dan itu keadaan awal setiap anggota. Pemilik dan admin selalu melihat semua kos.
+
+- **Kolom**: `organization_members.property_id` dan `invitations.property_id` (CHECK `..._property_check`: hanya untuk peran
+  staf). FK `(org_id, property_id)` ke `properties` memakai **ON DELETE RESTRICT**, bukan SET NULL: kosong berarti semua kos,
+  jadi menghapus kos tidak boleh diam-diam membuka kos lain. Kos yang masih dipegang seorang staf atau sebuah kode yang
+  menunggu tidak bisa dihapus (23503). Kode yang sudah terpakai, atau kedaluwarsa lebih dari satu jam, tidak menahan:
+  trigger `properties_release_dead_codes` mengosongkan kosnya saat kos dihapus (nilai lama tetap ada di riwayat).
+- **Mengatur**: `set_member_property(p_org_id, p_user_id, p_property_id)`, pemilik/admin saja, target harus staf, tidak untuk
+  diri sendiri, kos harus milik organisasi itu ("Kos tidak ditemukan."); `null` melepas batas. Peran pemanggil diperiksa
+  setelah kunci organisasi didapat. `set_member_role` mengosongkan kos bila perannya bukan staf lagi.
+- **Kode undangan**: `create_invitation_for_kos(..., p_property_id)` membawa kos; `join_with_code` menyalinnya ke anggota baru.
+  Kode admin dengan kos ditolak ("Hanya staf yang bisa dibatasi ke satu kos."). `create_invitation_with_access` dan
+  `create_invitation` tetap ada untuk versi aplikasi lama dan membuat kode untuk semua kos.
+- **Membaca**: `properties` dan `rooms` dibatasi oleh database ke kosnya saja.
+- **Menulis**: kebijakan RESTRICTIVE `<tabel>_one_kos_<perintah>` pada rooms, leases, lease_addons, invoices, payments,
+  expenses, waitlist dan tenants. Untuk update, baris lama **dan** baris baru harus milik kosnya: baris tidak bisa
+  dipindah keluar, baris kos lain tidak bisa ditarik masuk. `property_id` pada sewa, tagihan dan pembayaran hanyalah
+  salinan, jadi `row_in_my_kos` juga memeriksa kos dari kamar, sewa dan tagihan yang dirujuk (pengeluaran dan daftar tunggu: sewanya).
+  - Pengeluaran "Bersama" dan calon penyewa "Kos mana saja" (`property_id` kosong) menyangkut semua kos: staf ini tidak
+    bisa menambah atau mengubahnya.
+  - Penyewa dipakai bersama: ia boleh menambah dan mengubah penyewa kosnya dan penyewa tanpa kos.
+- **Fungsi**: `redate_lease`, `revise_checkout` dan `cancel_mistaken_checkin` menjawab "Sewa tidak ditemukan." untuk sewa kos
+  lain, `recalc_invoice_status` "Tidak memiliki akses."; tidak ada yang berubah. RLS menyembunyikan baris dari sebuah update
+  tanpa galat, jadi `redate_lease` dan `revise_checkout` juga memeriksa hasil tulisannya: batas yang dipasang saat panggilan
+  menunggu kunci tidak berakhir dengan "tersimpan" palsu. Bila tagihan sewa itu tercatat di kos lain (data impor), koreksi
+  tanggal dan pembatalan check-in ditolak utuh ("Sebagian tagihan sewa ini tidak bisa Anda ubah ..."); pemilik/admin bisa.
+- **Aplikasi**: halaman Penyewa staf ini berisi penyewa kosnya, penyewa tanpa kos, dan penyewa kos lain yang punya sewa di
+  kosnya (tidak ada pilihan "Semua kos" untuk mencari lebih jauh). Saat check-in, pesan kamar, atau sewa baru atas nama
+  penyewa kos lain, layar berkata bahwa NIK, data, dan foto KTP dari isian itu tidak disimpan. Menghapus kos yang masih
+  dipegang staf atau kode menyebut sebabnya dan ke mana harus pergi (Pengaturan, bagian Anggota).
+- Pembantu: `member_property(org)` (kos pemanggil, `null` = tanpa batas) dan `can_use_property(org, kos)`.
+- **Belum dibatasi di versi ini** (sengaja, versi kecil yang aman):
+  1. Sewa, tagihan, pembayaran, pengeluaran, penyewa, daftar tunggu dan data historis kos lain **masih terbaca lewat API**;
+     aplikasi yang menyaring tampilannya. Penjaga database (jaminan yang dipegang, sewa yang sudah selesai atau
+     dibatalkan) dan nomor tagihan (unik per organisasi, dihitung di HP) perlu melihat semua baris: menyembunyikannya
+     membuat penjaga itu lolos keliru dan nomor bertabrakan. Jadi ini pembatas kerja, bukan kerahasiaan angka.
+     "Hanya input" tetap berlaku di atasnya (7.36.4).
+  2. **Penyewa dan foto tidak terikat ke satu kos**: menghapus penyewa tanpa sewa mengikuti aturan lama (staf biasa boleh, juga
+     penyewa kos lain; "Hanya input" tidak), sewa di kosnya boleh memakai penyewa kos lain yang datang lagi, dan path
+     foto KTP, struk dan bukti hanya memuat organisasi.
+  3. **Pemeriksaan foto bukti** (Edge Function `check-proof`, 7.36): HP setiap anggota, juga staf ini, meminta pemeriksaan ulang
+     foto yang masih "pending" dari semua kos. Yang ditulis hanya putusan sistem (`proof_status`, `proof_note`,
+     `proof_checked_at`), bukan pilihan anggota itu.
+  4. **Satu perintah yang sudah menunggu kunci baris** saat batas dipasang masih dinilai dengan keadaan waktu ia mulai, sama
+     seperti saat anggota dihapus (`remove_member`); perintah berikutnya sudah dibatasi.
+- Uji: `supabase/tests/40-satu-kos.sql` (dua kos, tiap tabel dari kedua sisi, baris yang berbohong soal kosnya, RPC, kode,
+  hapus kos, dua sesi bersamaan, skema dijalankan ulang); `src/features/satuKos.pages.test.tsx` (nomor tagihan, kos yang dicatat,
+  penyewa kos lain, halaman Penyewa, pengeluaran), `src/hooks/useOrg.satuKos.test.tsx`, `e2e/satu-kos.spec.ts`.

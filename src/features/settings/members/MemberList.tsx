@@ -2,7 +2,7 @@ import { useId, useState } from 'react'
 import { ChevronRight, Trash2 } from 'lucide-react'
 import { Badge, Button, Modal } from '../../../components/ui'
 import { formatDate } from '../../../lib/format'
-import { MEMBER_ROLE_LABEL, MEMBER_ROLES, type MemberRole, type OrganizationMember } from '../../../types/db'
+import { MEMBER_ROLE_LABEL, MEMBER_ROLES, type MemberRole, type OrganizationMember, type Property } from '../../../types/db'
 import { errorMessage } from '../../auth/networkError'
 import { RoleOptions } from './RoleOptions'
 import {
@@ -10,6 +10,10 @@ import {
   canRemoveMember,
   canSetCanCorrect,
   canSetInputOnly,
+  canSetMemberProperty,
+  ALL_KOS_LABEL,
+  ONE_KOS_HELP,
+  ONE_KOS_LABEL,
   CAN_CORRECT_HELP,
   CAN_CORRECT_LABEL,
   INPUT_ONLY_HELP,
@@ -26,17 +30,22 @@ export function MemberList({
   members,
   myRole,
   currentUserId,
+  properties,
   onChangeRole,
   onSetInputOnly,
   onSetCanCorrect,
+  onSetProperty,
   onRemove,
 }: {
   members: OrganizationMember[]
   myRole: MemberRole
   currentUserId: string
+  /** the kos of the organisation, for the one kos of a staff member (SPEC 7.41) */
+  properties: Property[]
   onChangeRole: (member: OrganizationMember, role: MemberRole) => Promise<void>
   onSetInputOnly: (member: OrganizationMember, inputOnly: boolean) => Promise<void>
   onSetCanCorrect: (member: OrganizationMember, value: boolean) => Promise<void>
+  onSetProperty: (member: OrganizationMember, propertyId: string | null) => Promise<void>
   onRemove: (member: OrganizationMember) => Promise<void>
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -92,6 +101,9 @@ export function MemberList({
                   checked={m.can_correct === true}
                   onChange={(value) => onSetCanCorrect(m, value)}
                 />
+              )}
+              {canSetMemberProperty(myRole, m, currentUserId) && (properties.length > 1 || m.property_id) && (
+                <MemberKos name={memberName(m)} value={m.property_id ?? null} properties={properties} onChange={(value) => onSetProperty(m, value)} />
               )}
             </li>
           )
@@ -152,6 +164,63 @@ function MemberSwitch({ label, help, name, checked, onChange }: { label: string;
       </p>
       {error && (
         <p role="alert" className="mt-1 pl-6 text-xs text-red-600">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+/** The one kos of a staff member (SPEC 7.41): saved at once like the switches above it. */
+function MemberKos({ name, value, properties, onChange }: { name: string; value: string | null; properties: Property[]; onChange: (value: string | null) => Promise<void> }) {
+  const id = useId()
+  /** undefined = nothing on its way */
+  const [pending, setPending] = useState<string | null | undefined>(undefined)
+  const [error, setError] = useState<string | null>(null)
+  const shown = pending === undefined ? value : pending
+
+  const change = async (next: string | null) => {
+    setError(null)
+    setPending(next)
+    try {
+      await onChange(next)
+    } catch (err) {
+      setError(errorMessage(err, 'Gagal menyimpan.'))
+    } finally {
+      setPending(undefined)
+    }
+  }
+
+  return (
+    <div className="pb-2.5">
+      <div className="flex items-center gap-2">
+        <label htmlFor={id} className="text-sm font-medium text-slate-800">
+          {ONE_KOS_LABEL}
+        </label>
+        <select
+          id={id}
+          className="h-9 min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2 text-sm text-slate-900 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-200 disabled:opacity-60"
+          value={shown ?? ''}
+          disabled={pending !== undefined}
+          onChange={(e) => void change(e.target.value || null)}
+          aria-label={`${ONE_KOS_LABEL}: ${name}`}
+          aria-describedby={`${id}-help`}
+        >
+          <option value="">{ALL_KOS_LABEL}</option>
+          {properties.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+          {/* a limit whose kos is not in the list must not read as "Semua kos" */}
+          {shown && !properties.some((p) => p.id === shown) && <option value={shown}>Kos lain</option>}
+        </select>
+      </div>
+      <p id={`${id}-help`} className="mt-0.5 text-xs text-slate-500">
+        {shown ? ONE_KOS_HELP : 'Melihat dan mencatat untuk semua kos.'}
+      </p>
+      {error && (
+        <p role="alert" className="mt-1 text-xs text-red-600">
           {error}
         </p>
       )}

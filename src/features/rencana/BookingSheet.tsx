@@ -27,6 +27,7 @@ import { PriceConfirm } from '../leases/PriceConfirm'
 import { rateText, type PlannedStay } from './availability'
 import { useRencanaActions } from './useRencanaActions'
 import { useOrg } from '../../hooks/useOrg'
+import { mayChangeTenant, TENANT_OF_OTHER_KOS_MESSAGE } from '../../hooks/kosLimit'
 import { useInvalidate } from '../../hooks/useTable'
 import { ProofPhotoField } from '../proof/ProofPhotoField'
 import { PROOF_REQUIRED_MESSAGE, withProof, type Proof } from '../proof/proofUpload'
@@ -56,7 +57,7 @@ export interface BookingSheetProps {
  */
 export function BookingSheet({ room, property, stay, rate, entry, tenants, tenantById, orgInvoices, onClose }: BookingSheetProps) {
   const actions = useRencanaActions()
-  const { repo, inputOnly } = useOrg()
+  const { repo, inputOnly, memberPropertyId } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
   const navigate = useNavigate()
@@ -93,6 +94,10 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
   const typedIdType = card !== null && scannedDocument(card) !== null ? card.id_type : null
   const tenantId = resolveScanTenant({ sameName, byDocument, choice: tenantChoice, newChoice: NEW_TENANT, scanned: ownCard, typedIdType, named: tenantsNamed(tenants, name) })
   const existing = tenantId ? tenantById.get(tenantId) ?? null : null
+  // what the record lacks; a limited member leaves the record of another kos' tenant as it is (SPEC 7.41)
+  const missingOnRecord = existing && card ? scanFillsTenant(existing, card) : null
+  const mayFill = existing !== null && mayChangeTenant(existing, memberPropertyId)
+  const notKept = !mayFill && missingOnRecord !== null && Object.keys(missingOnRecord).length > 0
   const offered = byDocument ? [byDocument] : sameName
   const numberLabel = card?.id_type === 'ktp' ? 'NIK' : 'Nomor paspor'
   const plan = planStayBooking(stay.start, stay.periodType, stay.quantity, total)
@@ -143,7 +148,7 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
       })
       const { lease, invoice, waitlistError } = await (dp > 0 && photo ? withProof(repo, `Booking ${room.name}`, photo, book, () => invalidate('payments')) : book())
       // the matched tenant gets what the record lacks; never failing the saved booking
-      const fill = existing && card ? scanFillsTenant(existing, card) : null
+      const fill = mayFill ? missingOnRecord : null
       if (existing && fill && Object.keys(fill).length > 0) {
         try {
           await runAsOfflineAction('Penghuni', () => repo.update('tenants', existing.id, fill))
@@ -260,6 +265,11 @@ export function BookingSheet({ room, property, stay, rate, entry, tenants, tenan
           <p className="text-sm text-slate-600">
             Penyewa lama: {existing.full_name}
             {existing.phone ? ` · ${existing.phone}` : ' · HP belum diisi'}
+          </p>
+        )}
+        {notKept && (
+          <p role="status" className="rounded-lg bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900" data-testid="booking-not-kept">
+            {TENANT_OF_OTHER_KOS_MESSAGE}
           </p>
         )}
 
