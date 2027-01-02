@@ -9,6 +9,7 @@ vi.mock('../../hooks/useOfflineQueue', () => ({
   countUnsent: async () => queue.unsent,
 }))
 
+import { SimpleUiContext } from '../../components/ui/simpleUi'
 import { AboutCard } from './AboutCard'
 
 const onSignOut = vi.fn(async () => undefined)
@@ -53,5 +54,36 @@ describe('AboutCard: Keluar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Keluar' }))
     await waitFor(() => expect(onSignOut).toHaveBeenCalledTimes(1))
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+// SPEC 7.38: Pengaturan is one of the pages of a "Hanya input" member, who may not get back in by herself
+describe('AboutCard for a "Hanya input" member', () => {
+  const simple = (repoMode: 'supabase' | 'local') =>
+    render(
+      <MemoryRouter>
+        <SimpleUiContext.Provider value={{ simple: true, showSaved: () => {} }}>
+          <AboutCard onSignOut={onSignOut} email="a@b.c" repoMode={repoMode} />
+        </SimpleUiContext.Provider>
+      </MemoryRouter>,
+    )
+
+  it.each(['supabase', 'local'] as const)('"Keluar" asks first also with nothing unsent (%s)', async (repoMode) => {
+    simple(repoMode)
+    fireEvent.click(screen.getByRole('button', { name: 'Keluar' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Keluar dari akun?')
+    expect(onSignOut).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Jangan keluar' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(onSignOut).not.toHaveBeenCalled()
+  })
+
+  it('has no way to /reset-sandi, which is not one of her pages; everyone else keeps the link', () => {
+    simple('supabase')
+    expect(screen.queryByRole('link')).toBeNull()
+    cleanup()
+    view('supabase')
+    expect(screen.getByRole('link', { name: 'Ganti kata sandi' }).getAttribute('href')).toBe('/reset-sandi')
   })
 })

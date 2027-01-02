@@ -54,9 +54,10 @@ export function expenseInitial(entry: IntakeExpense, today: string): ExpenseDraf
   }
 }
 
-/** Extra charges have no step in the quick check-in: they are added on the lease afterwards. */
-export function extraReminder(extra: IntakeExtra): string {
-  return `Biaya tambahan belum tercatat: ${extra.name} ${formatRupiah(extra.amount)}. Setelah check-in, buka sewa itu lalu pilih Biaya tambahan.`
+/** Extra charges have no step in the quick check-in: they are added on the lease afterwards (`simple`: SPEC 7.38). */
+export function extraReminder(extra: IntakeExtra, simple = false): string {
+  const how = simple ? 'tekan “Pembayaran & biaya” di layar awal, pilih kamarnya, lalu “Tambah biaya”.' : 'buka sewa itu lalu pilih Biaya tambahan.'
+  return `Biaya tambahan belum tercatat: ${extra.name} ${formatRupiah(extra.amount)}. Setelah check-in, ${how}`
 }
 
 /** The rooms (of the kos shown) a read room name can be: one, several (same name in two kos) or none. */

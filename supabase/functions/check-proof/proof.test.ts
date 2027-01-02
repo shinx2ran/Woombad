@@ -151,6 +151,25 @@ describe('decideProof', () => {
   })
 })
 
+describe('decideProof: how it was paid', () => {
+  const paid = (...methods: string[]) => methods.map((method, i) => ({ amount: i === 0 ? 950_000 : 0, paid_at: '2026-12-28', method }))
+
+  it('a photo of cash does not confirm money recorded as a transfer, nor a receipt money recorded as cash', () => {
+    expect(decideProof(cash(), paid('transfer'))).toMatchObject({ status: 'mismatch', note: 'Foto menunjukkan uang tunai Rp 950.000, tetapi dicatat sebagai transfer.' })
+    expect(decideProof(cash(), paid('qris'))).toMatchObject({ status: 'mismatch', note: 'Foto menunjukkan uang tunai Rp 950.000, tetapi dicatat sebagai QRIS.' })
+    expect(decideProof(read(), paid('cash'))).toMatchObject({ status: 'mismatch', note: 'Foto menunjukkan bukti transfer Rp 950.000, tetapi dicatat sebagai tunai.' })
+    // one of the payments on the photo is enough
+    expect(decideProof(cash(), paid('cash', 'transfer')).status).toBe('mismatch')
+  })
+
+  it('the way it was recorded confirms; a deposit deduction or "Lainnya" says nothing', () => {
+    expect(decideProof(cash(), paid('cash')).status).toBe('match')
+    expect(decideProof(read(), paid('transfer', 'qris')).status).toBe('match')
+    expect(decideProof(cash(), paid('cash', 'deposit')).status).toBe('match')
+    expect(decideProof(read(), paid('other')).status).toBe('match')
+  })
+})
+
 describe('the request', () => {
   const path = `${ORG}/bukti/1b2c.jpg`
 
@@ -205,12 +224,12 @@ function payments(rows: SharedPayment[]) {
 
 const PATH = `${ORG}/bukti/1b2c.jpg`
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0])
-const row = (id: string, amount: number, proof_status: string | null = 'pending', proof_note: string | null = null): SharedPayment => ({ id, amount, paid_at: '2026-12-28', proof_status, proof_note })
+const row = (id: string, amount: number, proof_status: string | null = 'pending', proof_note: string | null = null): SharedPayment => ({ id, amount, paid_at: '2026-12-28', method: 'transfer', proof_status, proof_note })
 
 /** one check of the rows the table holds now; `during` changes the table while the photo is being read */
 function check(db: ReturnType<typeof payments>, options: { isAdmin?: boolean; file?: Uint8Array | 'missing' | 'failed'; report?: ProofRead; during?: () => void } = {}) {
   const calls = { model: 0, download: 0 }
-  const before = db.table.map(({ id, amount, paid_at, proof_status, proof_note }) => ({ id, amount, paid_at, proof_status, proof_note }))
+  const before = db.table.map(({ id, amount, paid_at, method, proof_status, proof_note }) => ({ id, amount, paid_at, method, proof_status, proof_note }))
   const result = checkSharedPhoto({
     orgId: ORG,
     proofPath: PATH,
@@ -218,7 +237,7 @@ function check(db: ReturnType<typeof payments>, options: { isAdmin?: boolean; fi
     isAdmin: options.isAdmin ?? false,
     store: {
       update: db.update,
-      current: async () => ({ data: db.table.map(({ id, amount }) => ({ id, amount })), error: null }),
+      current: async () => ({ data: db.table.map(({ id, amount, paid_at, method }) => ({ id, amount, paid_at, method })), error: null }),
       download: async () => {
         calls.download++
         return options.file ?? JPEG
@@ -237,6 +256,8 @@ describe('checkSharedPhoto: what is written', () => {
   it.each([
     ['changed amount', (db: ReturnType<typeof payments>) => void (db.table[1].amount = 900_000)],
     ['appeared', (db: ReturnType<typeof payments>) => void db.table.push({ ...row('late', 5_000_000), org_id: ORG, proof_path: PATH })],
+    ['changed method', (db: ReturnType<typeof payments>) => void (db.table[1].method = 'cash')],
+    ['changed day', (db: ReturnType<typeof payments>) => void (db.table[1].paid_at = '2026-11-28')],
     ['disappeared', (db: ReturnType<typeof payments>) => void db.table.splice(1, 1)],
   ])('writes nothing for the group when a payment %s while the photo was read', async (_what, change) => {
     const db = payments([row('rent', 750_000), row('deposit', 200_000)])

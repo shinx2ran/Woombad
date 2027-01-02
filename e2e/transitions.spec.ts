@@ -164,7 +164,8 @@ test.describe('Transisi halaman & jendela (SPEC 7.9)', () => {
     await countTransitions(page)
     await loginDemo(page)
     await page.goto('pengeluaran')
-    await page.getByRole('button', { name: 'Catat pengeluaran' }).click()
+    // the header's button; a month without expenses (the 1st, say) shows a second one in the empty state
+    await page.getByRole('button', { name: 'Catat pengeluaran' }).first().click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
     expect(await dialog.locator('.modal-panel').evaluate((el) => getComputedStyle(el).animationName)).toBe('sheet-in')
@@ -238,7 +239,8 @@ test.describe('Kurangi gerakan (SPEC 7.9)', () => {
     await page.waitForURL(/\/sewa$/)
     expect(await transitions(page)).toBe(0)
     await page.goto('pengeluaran')
-    await page.getByRole('button', { name: 'Catat pengeluaran' }).click()
+    // the header's button; a month without expenses (the 1st, say) shows a second one in the empty state
+    await page.getByRole('button', { name: 'Catat pengeluaran' }).first().click()
     expect(await page.getByRole('dialog').locator('.modal-panel').evaluate((el) => getComputedStyle(el).animationName)).toBe('none')
     await page.getByRole('dialog').getByRole('button', { name: 'Tutup' }).click()
     await expect(page.getByRole('dialog')).toHaveCount(0)

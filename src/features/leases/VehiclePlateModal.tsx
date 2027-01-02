@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Button, Modal, useToast } from '../../components/ui'
+import { CancelButton, Button, Modal, useToast } from '../../components/ui'
 import { normalizePlate } from '../../domain/plate'
 import type { Lease } from '../../types/db'
 import { PlateInput } from './PlateInput'
@@ -45,9 +45,9 @@ export function VehiclePlateModal({ lease, tenantName, roomName, actions, onClos
       size="sm"
       footer={
         <>
-          <Button variant="ghost" size="lg" onClick={onClose}>
+          <CancelButton size="lg" onClick={onClose}>
             Batal
-          </Button>
+          </CancelButton>
           <Button size="lg" onClick={() => void save()} loading={saving} disabled={saving || next === current}>
             Simpan
           </Button>

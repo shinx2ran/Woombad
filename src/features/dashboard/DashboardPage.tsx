@@ -13,6 +13,8 @@ import { ExpiringList } from './ExpiringList'
 import { VacantRoomsCard } from './VacantRoomsCard'
 import { RecentPaymentsCard } from './RecentPaymentsCard'
 import { ProofCheckCard } from './ProofCheckCard'
+import { CashCheckCard } from './CashCheckCard'
+import { StaffActivityCard } from './StaffActivityCard'
 import { CashflowChart } from './CashflowChart'
 import { useIsDesktop } from './useIsDesktop'
 import { WaitlistCard } from '../rencana/WaitlistCard'
@@ -63,6 +65,8 @@ export function DashboardPage() {
             <QuickActions />
           </div>
           {isAdmin && <ProofCheckCard items={data.proofs} />}
+          {isAdmin && <CashCheckCard />}
+          {isAdmin && <StaffActivityCard />}
           <WaitlistCard />
           <RoomBoard />
           <StatGrid data={data} singleProperty={selected !== null} />

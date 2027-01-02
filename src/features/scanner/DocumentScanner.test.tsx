@@ -23,6 +23,7 @@ const engine: ScanEngineContext = {
   isLocalMode: false,
   showsCost: true,
   online: true,
+  inputOnly: false,
   recordClaudeScan: vi.fn(async () => undefined),
 }
 vi.mock('./useScanEngine', () => ({ useScanEngine: () => engine }))
@@ -65,7 +66,7 @@ describe('DocumentScanner', () => {
     recognize.mockReset()
     recognizeClaude.mockReset()
     vi.mocked(engine.recordClaudeScan).mockClear()
-    Object.assign(engine, { defaultEngine: 'tesseract', isLocalMode: false, showsCost: true, online: true })
+    Object.assign(engine, { defaultEngine: 'tesseract', isLocalMode: false, showsCost: true, online: true, inputOnly: false })
     vi.unstubAllGlobals()
   })
 

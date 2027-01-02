@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { fillMoney } from './money'
+import { fillMoney, tickStayCheck } from './money'
 
 async function loginDemo(page: Page) {
   await page.goto('/login')
@@ -27,6 +27,7 @@ test.describe('Ubah pembayaran & tagihan (SPEC 7.5)', () => {
     await form.getByLabel('Jumlah malam').click()
     await page.keyboard.type('2')
     await fillMoney(form.getByLabel('Total bayar'), '360000')
+    await tickStayCheck(form)
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
   })

@@ -15,6 +15,8 @@ function mount(path: string) {
         element: <InputOnlyGuard />,
         children: [
           { path: '/catat', element: <p>Halaman Catat</p> },
+          { path: '/sewa', element: <p>Daftar Sewa</p> },
+          { path: '/sewa/baru', element: <p>Sewa Baru</p> },
           { path: '/sewa/:id', element: <p>Halaman Sewa</p> },
           { path: '/laporan', element: <p>Halaman Laporan</p> },
           { path: '*', element: <p>Halaman lain</p> },
@@ -33,10 +35,11 @@ afterEach(() => {
 })
 
 describe('InputOnlyGuard', () => {
-  it.each(['/', '/laporan', '/penyewa', '/tidak-ada'])('sends an input-only member from %s to /catat', async (path) => {
+  it.each(['/', '/laporan', '/penyewa', '/tidak-ada', '/sewa', '/sewa/', '/sewa?urut=kamar', '/sewa/baru', '/sewa/baru/', '/sewa/BARU', '/sewa/%62aru', '/sewa/baru?tenant=t&room=r&jenis=daily'])('sends an input-only member from %s to /catat', async (path) => {
     const router = mount(path)
     expect(await screen.findByText('Halaman Catat')).toBeTruthy()
     expect(router.state.location.pathname).toBe('/catat')
+    expect(router.state.location.search).toBe('')
   })
 
   it('leaves an allowed page alone, and guards a later navigation too', async () => {

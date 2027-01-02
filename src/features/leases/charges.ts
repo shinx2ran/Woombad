@@ -18,6 +18,9 @@ export const CHARGE_DESCRIPTION_MAX = 200
 /** note written on a payment made together with the charge */
 export const CHARGE_PAYMENT_NOTE = 'Biaya tambahan'
 
+/** SPEC 7.38: a "Hanya input" member's charge that is paid now */
+export const CHARGE_DATE_FUTURE_MESSAGE = 'Biaya yang dibayar sekarang tidak boleh bertanggal setelah hari ini.'
+
 /** How the charge is settled when it is saved: paid now in cash/transfer/QRIS, from the held deposit, or later (null). */
 export type ChargePayWith = Extract<PaymentMethod, 'cash' | 'transfer' | 'qris' | 'deposit'> | null
 export const CHARGE_CASH_METHODS = ['cash', 'transfer', 'qris'] as const satisfies readonly PaymentMethod[]
@@ -102,12 +105,13 @@ export function chargePayWithLabel(payWith: ChargePayWith): string {
   return payWith === 'deposit' ? 'Potong jaminan' : PAYMENT_METHOD_LABEL[payWith]
 }
 
-/** The dialog's one-line summary of what saving does with the money; null until there is an amount. */
-export function chargeSummaryText(amount: number, payWith: ChargePayWith, depositHeld: number): string | null {
+/** The dialog's one-line summary of what saving does with the money; null until there is an amount (`simple`: SPEC 7.38). */
+export function chargeSummaryText(amount: number, payWith: ChargePayWith, depositHeld: number, simple = false): string | null {
   if (!Number.isInteger(amount) || amount <= 0) return null
   const money = formatRupiah(amount)
   if (payWith === 'deposit') return `${money} dipotong dari jaminan; jaminan dipegang menjadi ${formatRupiah(Math.max(0, depositHeld - amount))}.`
   if (payWith) return `${money} dibayar ${chargePayWithLabel(payWith)} hari ini; biaya langsung lunas.`
+  if (simple) return `${money} belum dibayar. Kalau uangnya sudah diterima nanti, tekan “Terima pembayaran”.`
   return `${money} belum dibayar: masuk Sisa tagihan, bayar nanti dari daftar tagihan.`
 }
 

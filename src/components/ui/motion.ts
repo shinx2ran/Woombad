@@ -66,6 +66,8 @@ export function copyForExit(original: HTMLElement | null, animate: (copy: HTMLEl
   if (original.querySelector('video, iframe')) return null
   const copy = original.cloneNode(true) as HTMLElement
   copyLiveState(original, copy)
+  // the copy leaves the page's tree: it keeps the larger sizes of a "Hanya input" member (SPEC 7.38) as its own
+  if (original.closest('[data-input-only]')) copy.setAttribute('data-input-only', 'true')
   const scrolled = scrolledElements(original)
   return {
     play: () => {

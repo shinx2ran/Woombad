@@ -169,6 +169,19 @@ export function guardedNights(before: Lease | null, after: Lease, todayISO: stri
   return from <= to ? { from, to } : null
 }
 
+/**
+ * The nights a check-out adds after the end_date of a running lease (from today), or null when it adds none: today's
+ * check-out never does, also not of a guest who stayed too long. leases_overlap_guard refuses them to who is no
+ * owner/admin when another lease of the room holds one.
+ */
+export function checkoutAddedNights(before: Lease, checkoutISO: string, todayISO: string): { from: string; to: string } | null {
+  const today = day(todayISO)
+  const next = addDaysISO(day(before.end_date), 1)
+  const from = next > today ? next : today
+  const to = addDaysISO(day(checkoutISO), -1)
+  return from <= to ? { from, to } : null
+}
+
 export interface OccupancySnapshot {
   /** all rooms given (any status) */
   total: number

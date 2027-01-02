@@ -32,9 +32,12 @@ export function formatNumber(n: number | null | undefined): string {
   return number.format(Math.round(n))
 }
 
-/** Parse a user-typed Rupiah string ("1.500.000", "Rp 1,5jt" is NOT supported) to integer. */
+/** An amount written out with two decimals, as a bank app copies it: "Rp 250.000,00" (or "250,000.00"). */
+const WITH_SEN_RE = /^\D*(?:(?:\d{1,3}(?:\.\d{3})+|\d{4,}),\d{2}|\d{1,3}(?:,\d{3})+\.\d{2})\D*$/
+
+/** Parse a user-typed Rupiah string ("1.500.000", "Rp 1,5jt" is NOT supported) to integer; sen are dropped. */
 export function parseRupiah(input: string): number {
-  const digits = input.replace(/[^0-9-]/g, '')
+  const digits = (WITH_SEN_RE.test(input) ? input.replace(/[.,]\d{2}\D*$/, '') : input).replace(/[^0-9-]/g, '')
   if (!digits || digits === '-') return 0
   return Number.parseInt(digits, 10)
 }
@@ -143,3 +146,6 @@ export function whatsappLink(phone: string | null | undefined, text?: string): s
   const q = text ? `?text=${encodeURIComponent(text)}` : ''
   return `https://wa.me/${digits}${q}`
 }
+
+/** Rp 99.999.999.999: a longer number is a key held down, not money of a kos */
+export const MAX_AMOUNT = 99_999_999_999

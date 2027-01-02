@@ -9,11 +9,16 @@ import type { AddonBilling, Lease, LeaseAddon, PaymentMethod, PeriodType, Tenant
 import { ADDON_BILLINGS, ADDON_BILLING_LABEL, ID_TYPES, ID_TYPE_LABEL, PAYMENT_METHODS, PAYMENT_METHOD_LABEL, PERIOD_TYPES, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { computeAddonsAmount, deriveInvoiceStatus } from '../../domain/billing'
 import { periodBounds } from '../../domain/period'
+import { implausiblePrice } from '../../domain/priceCheck'
+import { stayWarnings } from '../../domain/stayCheck'
 import { plateColumn } from '../../domain/plate'
 import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import { nextReservation } from '../../domain/occupancy'
 import { DocumentScanner } from '../scanner/DocumentScanner'
+import { ktpPhotoName } from '../scanner/ktpPhoto'
 import type { ScanPrefill } from '../scanner/types'
+import { PAYMENT_DATE_FUTURE_MESSAGE } from '../../lib/repo/types'
+import { isOtherPersonCard, otherCardMessage, sameDocument, scanFillsTenant, scannedDocument, stayIdentity, tenantByDocument } from '../quick/quickCheckIn'
 import {
   EMPTY_TENANT_FORM,
   applyScanPrefill,
@@ -28,8 +33,8 @@ import { useLeaseActions } from './useLeaseActions'
 import { matchesTenantQuery, roomAvailability, roomPriceFor, ROOM_AVAILABILITY_LABEL, type RoomAvailability } from './leaseUtils'
 import { PeriodTypePicker, PriceField, Row } from './components'
 import { PlateInput } from './PlateInput'
-import { usePriceConfirm } from './usePriceConfirm'
-import { PriceConfirm } from './PriceConfirm'
+import { StayConfirm } from './StayConfirm'
+import { useStayConfirm } from './useStayConfirm'
 import { PAY_MODE_LABEL, scannedExtraFields, validatePayment, type PayMode } from './newLeaseUtils'
 import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { photoFailureDetail } from '../../lib/offline/requireOnline'
@@ -115,6 +120,8 @@ export function NewLeasePage() {
   const [form, setForm] = useState<TenantFormValues>(EMPTY_TENANT_FORM)
   const [scanned, setScanned] = useState<ScanPrefill | null>(null)
   const [scanImage, setScanImage] = useState<Blob | null>(null)
+  /** "Bukan dia?": the number it was chosen for; the choice holds until another owned number comes */
+  const [refusedFor, setRefusedFor] = useState<{ column: string; value: string } | null>(null)
   // 2) kos & kamar
   const [propertyId, setPropertyId] = useState(() => {
     if (presetRoom) return ''
@@ -169,8 +176,16 @@ export function NewLeasePage() {
 
   const room = data.roomById.get(roomId)
   const property = data.propertyById.get(propertyId)
-  const tenant = tenantMode === 'existing' ? data.tenantById.get(tenantId) : undefined
-  const isNewTenant = tenantMode === 'new'
+  // one person, one record, as in check-in cepat (SPEC 7.19, 7.30): a NIK or passport number (scanned or typed) that an
+  // existing tenant already has books the stay for that tenant, unless "Bukan dia?" was chosen for it
+  const typedNumber = form.id_type === 'ktp' ? form.nik : form.id_number
+  const identityOf = (values: ScanPrefill | null, idType: TenantFormValues['id_type'], number: string) =>
+    stayIdentity(values ? { ...values, id_type: idType } : idType === 'ktp' ? null : { id_type: idType }, number)
+  const { prefill: card, otherCard } = identityOf(scanned, form.id_type, typedNumber)
+  const byDocument = tenantMode === 'new' ? tenantByDocument(data.tenants, card) : null
+  const matched = byDocument && !sameDocument(refusedFor, scannedDocument(card)) ? byDocument : null
+  const tenant = tenantMode === 'existing' ? data.tenantById.get(tenantId) : (matched ?? undefined)
+  const isNewTenant = tenantMode === 'new' && !matched
 
   const periodPreview = useMemo(() => {
     try {
@@ -222,8 +237,13 @@ export function NewLeasePage() {
   // never more than the invoice itself (the rest of an over-large credit is not carried anywhere: the summary says so)
   const credit = creditOn ? Math.min(presetCredit, base + addonsAmount) : 0
   const total = base + addonsAmount - credit
-  // SPEC 7.14: a price far from the room's rate (Rp 1 on A13, a zero too few or too many) waits for "Harga ini memang benar"
-  const priceCheck = usePriceConfirm(price, roomPriceFor(room, periodType), PERIOD_UNIT_LABEL[periodType], Boolean(room))
+  // SPEC 7.14: a price far from the room's rate (Rp 1 on A13, a zero too few or too many) waits for the person's tick
+  const priceWarning = room ? implausiblePrice(price, roomPriceFor(room, periodType), PERIOD_UNIT_LABEL[periodType]) : null
+  // the smaller slips (a wrong date, a long stay, a price some way off the rate) share that tick; no typed total here
+  const slips = periodPreview
+    ? stayWarnings({ mode: 'checkin', periodType, startDate, endDate: periodPreview.end, quantity: qty, pricePerPeriod: price, total: null, deposit, standardRate: roomPriceFor(room, periodType), today })
+    : []
+  const stayConfirm = useStayConfirm([...(priceWarning ? [priceWarning.message] : []), ...slips.map((w) => w.message)])
   const payAmount = payMode === 'lunas' ? total : payMode === 'dp' ? dpAmount : 0
 
   // The received-deposit section follows the agreed deposit: clearing the agreement to 0 unticks it,
@@ -267,14 +287,16 @@ export function NewLeasePage() {
   }
   if (!startDate) errors.start = 'Tanggal check-in wajib diisi.'
   if (room && price <= 0) errors.price = `Harga per ${PERIOD_UNIT_LABEL[periodType]} harus lebih dari 0.`
-  else if (!priceCheck.ok) errors.priceConfirm = 'Harga perlu dicek: centang “Harga ini memang benar” di Jenis sewa, atau perbaiki harganya.'
   if (quantity < 1) errors.quantity = 'Jumlah periode minimal 1.'
+  if (!stayConfirm.ok) errors.confirm = 'Ada yang perlu dicek: centang “Saya sudah periksa, tetap simpan” di atas tombol Simpan, atau perbaiki isinya.'
   const payError = validatePayment(payMode, dpAmount, total)
   if (payError) errors.pay = payError
   if (depositNow && deposit <= 0) errors.deposit = 'Isi deposit yang disepakati dahulu.'
   else if (depositNow && depositAmount <= 0) errors.deposit = 'Jumlah deposit harus lebih dari 0.'
   /** a payment row is written with this stay */
   const collects = (payMode !== 'none' && payAmount > 0) || (depositNow && deposit > 0 && depositAmount > 0)
+  // refused by the database after the stay is saved (payments_proof_insert): ask before
+  if (collects && !actions.isAdmin && payDate > today) errors.payDate = PAYMENT_DATE_FUTURE_MESSAGE
   if (collects && inputOnly && !photo) errors.proof = PROOF_REQUIRED_MESSAGE
   const hasErrors = Object.keys(errors).length > 0
 
@@ -283,11 +305,49 @@ export function NewLeasePage() {
     setScanAutoStart(true)
     setTenantMode('scan')
   }
-  const applyScan = (prefill: ScanPrefill, image: Blob | null) => {
-    setForm((f) => applyScanPrefill(f, prefill))
+  const applyScan = (prefill: ScanPrefill, image: Blob | null, detected?: ScanPrefill) => {
+    const next = applyScanPrefill(form, prefill)
+    // SPEC 7.38.3: another person's card than the form holds, judged on what the reader saw: nothing of it is used
+    const typed = { idType: form.id_type, number: form.id_type === 'ktp' ? form.nik : form.id_number, name: form.full_name }
+    const accepted = { number: (prefill.id_type === 'ktp' ? prefill.nik : prefill.id_number) ?? '', name: prefill.full_name ?? '' }
+    if (detected && isOtherPersonCard(detected, typed, accepted)) {
+      toast.error(otherCardMessage(detected), { durationMs: 12_000 })
+      setTenantMode('new')
+      return false
+    }
+    setForm(next)
     setScanned(prefill)
     setScanImage(image)
     setTenantMode('new')
+    const found = identityOf(prefill, next.id_type, next.id_type === 'ktp' ? next.nik : next.id_number).prefill
+    const owner = tenantByDocument(data.tenants, found)
+    if (owner && !sameDocument(refusedFor, scannedDocument(found))) {
+      toast.success(`${scannedDocument(found)?.column === 'nik' ? 'NIK' : 'Nomor paspor'} ini milik penyewa lama ${owner.full_name}: sewa dicatat atas namanya.`)
+    }
+  }
+  /**
+   * After the stay is saved, and never failing it: the tenant matched by number gets what his record lacks from the
+   * scan, and the document photo when he has none (Mode Online).
+   */
+  const completeMatched = async (existing: Tenant) => {
+    const fill = scanned && card ? scanFillsTenant(existing, card) : null
+    if (fill && Object.keys(fill).length > 0) {
+      try {
+        await repo.update('tenants', existing.id, fill)
+      } catch (err) {
+        toast.error(`Data penyewa lama gagal dilengkapi: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Sewa tetap tersimpan.`)
+      }
+    }
+    if (scanImage && !otherCard && !isLocalMode && !existing.ktp_image_path) await uploadKtpPhoto(existing.id)
+  }
+  const uploadKtpPhoto = async (id: string) => {
+    if (!scanImage) return
+    try {
+      const path = await repo.uploadFile('ktp', ktpPhotoName(id, inputOnly), scanImage, 'image/jpeg')
+      if (path) await repo.update('tenants', id, { ktp_image_path: path })
+    } catch (err) {
+      toast.error(`Foto dokumen gagal diunggah: ${photoFailureDetail(err)}. Sewa tetap disimpan.`)
+    }
   }
   const setField = <K extends keyof TenantFormValues>(key: K, value: TenantFormValues[K]) => setForm((f) => ({ ...f, [key]: value }))
   const extraScanned = scanned ? scannedExtraFields(scanned) : []
@@ -303,8 +363,8 @@ export function NewLeasePage() {
     setTouched(true)
     if (hasErrors || !periodPreview || !room) {
       toast.error('Lengkapi data yang ditandai merah.')
-      // SPEC 7.14: when the price question is all that is left, bring its tick into view
-      if (errors.priceConfirm && Object.keys(errors).length === 1) priceCheck.focus()
+      // SPEC 7.14: when the warnings' tick is all that is left, bring it into view
+      if (errors.confirm && Object.keys(errors).length === 1) stayConfirm.focus()
       return
     }
     if (!isNewTenant && !tenant) return
@@ -318,14 +378,7 @@ export function NewLeasePage() {
       if (isNewTenant) {
         createdTenant = await repo.insert('tenants', formToTenantPayload({ ...form, property_id: propertyId }))
         finalTenantId = createdTenant.id
-        if (scanImage && !isLocalMode) {
-          try {
-            const path = await repo.uploadFile('ktp', `${createdTenant.id}.jpg`, scanImage, 'image/jpeg')
-            if (path) await repo.update('tenants', createdTenant.id, { ktp_image_path: path })
-          } catch (err) {
-            toast.error(`Foto dokumen gagal diunggah: ${photoFailureDetail(err)}. Sewa tetap disimpan.`)
-          }
-        }
+        if (scanImage && !otherCard && !isLocalMode) await uploadKtpPhoto(createdTenant.id)
       }
       lease = await repo.insert('leases', {
         property_id: propertyId,
@@ -381,6 +434,7 @@ export function NewLeasePage() {
           ...proofColumn(proofPath),
         })
       }
+      if (matched) await completeMatched(matched)
       await invalidate('leases', 'lease_addons', 'invoices', 'payments', 'tenants')
       toast.success(`Check-in kamar ${room.name} tersimpan. Tagihan ${invoice.invoice_number} diterbitkan.`)
       navigate(`/sewa/${lease.id}`, { replace: true })
@@ -388,6 +442,8 @@ export function NewLeasePage() {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan sewa.'
       // Insert-time FK failure (Supabase): the referenced tenant/room/kos vanished between load and save.
       const friendly = /violates foreign key constraint/i.test(msg) ? 'Data yang dirujuk tidak ditemukan (mis. penyewa/kamar sudah dihapus). Muat ulang lalu coba lagi.' : msg
+      // the stay exists: the matched tenant gets the scan's data and photo all the same
+      if (lease && matched) await completeMatched(matched)
       await invalidate('leases', 'lease_addons', 'invoices', 'payments', 'tenants')
       if (lease) {
         toast.error(`Sewa tersimpan, tetapi langkah berikutnya gagal: ${friendly} Periksa tagihan & pembayaran di halaman sewa.`)
@@ -454,15 +510,32 @@ export function NewLeasePage() {
 
             {tenantMode === 'scan' && (
               <div className="space-y-2">
-                <DocumentScanner autoStart={scanAutoStart} current={formToScanPrefill(form)} onApply={applyScan} onCancel={() => setTenantMode('new')} />
-                <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
-                  <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => setTenantMode('existing')}>
-                    Pilih penyewa lama
+                <DocumentScanner
+                  engineLock={inputOnly ? 'claude' : undefined}
+                  autoStart={scanAutoStart}
+                  current={formToScanPrefill(form)}
+                  onApply={applyScan}
+                  onCancel={() => setTenantMode('new')}
+                />
+                {/* a "Hanya input" member: large buttons; the scanner's own "Isi dengan mengetik" is the way out */}
+                {inputOnly ? (
+                  <button
+                    type="button"
+                    className="mt-3 flex min-h-14 w-full items-center justify-center gap-3 rounded-xl border-2 border-slate-600 bg-white px-4 text-lg font-semibold text-slate-900 active:bg-slate-100"
+                    onClick={() => setTenantMode('existing')}
+                  >
+                    <Users className="h-6 w-6" aria-hidden /> Pilih penyewa lama
                   </button>
-                  <button type="button" className="font-medium text-slate-600 hover:underline" onClick={() => setTenantMode('choose')}>
-                    Batal scan
-                  </button>
-                </div>
+                ) : (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+                    <button type="button" className="font-medium text-brand-700 hover:underline" onClick={() => setTenantMode('existing')}>
+                      Pilih penyewa lama
+                    </button>
+                    <button type="button" className="font-medium text-slate-600 hover:underline" onClick={() => setTenantMode('choose')}>
+                      Batal scan
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -532,7 +605,7 @@ export function NewLeasePage() {
                   {scanned ? (
                     <Badge tone="success">Terisi dari scan {ID_TYPE_LABEL[scanned.id_type]}</Badge>
                   ) : (
-                    <span className="text-xs text-slate-500">Penyewa baru, diisi manual.</span>
+                    <span className="text-xs text-slate-500">{matched ? 'Penyewa lama.' : 'Penyewa baru, diisi manual.'}</span>
                   )}
                   <div className="flex gap-1">
                     <Button size="sm" variant="secondary" icon={<ScanLine className="h-4 w-4" />} onClick={openScanner}>
@@ -554,17 +627,19 @@ export function NewLeasePage() {
                       error={touched ? tenantErrors.full_name : undefined}
                     />
                   </div>
-                  <Input
-                    label="Nomor HP (WhatsApp)"
-                    type="tel"
-                    inputMode="tel"
-                    value={form.phone}
-                    onChange={(e) => setField('phone', e.target.value)}
-                    placeholder="08xxxxxxxxxx"
-                    required
-                    error={touched ? tenantErrors.phone : undefined}
-                    hint="Tidak ada di KTP/paspor; isi manual."
-                  />
+                  {!matched && (
+                    <Input
+                      label="Nomor HP (WhatsApp)"
+                      type="tel"
+                      inputMode="tel"
+                      value={form.phone}
+                      onChange={(e) => setField('phone', e.target.value)}
+                      placeholder="08xxxxxxxxxx"
+                      required
+                      error={touched ? tenantErrors.phone : undefined}
+                      hint="Tidak ada di KTP/paspor; isi manual."
+                    />
+                  )}
                   <Select
                     label="Jenis identitas"
                     value={form.id_type}
@@ -600,7 +675,22 @@ export function NewLeasePage() {
                     />
                   )}
                 </div>
-                {extraScanned.length > 0 && <p className="text-xs text-slate-500">Juga disimpan dari scan: {extraScanned.join(', ')}.</p>}
+                {matched && (
+                  <div className={clsx('rounded-lg bg-emerald-50 px-3 py-2', inputOnly ? 'space-y-3 text-lg text-slate-900' : 'text-sm text-emerald-800')} data-testid="new-lease-nik-match">
+                    <p>
+                      {scannedDocument(card)?.column === 'nik' ? 'NIK' : 'Nomor paspor'} ini milik penyewa lama <strong>{matched.full_name}</strong>
+                      {matched.phone ? ` · ${matched.phone}` : ''}. Sewa dicatat atas namanya.
+                    </p>
+                    <button
+                      type="button"
+                      className={inputOnly ? 'flex min-h-14 w-full items-center justify-center rounded-xl border-2 border-slate-600 bg-white px-4 text-lg font-semibold text-slate-900' : 'font-medium underline'}
+                      onClick={() => setRefusedFor(scannedDocument(card))}
+                    >
+                      Bukan dia?
+                    </button>
+                  </div>
+                )}
+                {!matched && extraScanned.length > 0 && <p className="text-xs text-slate-500">Juga disimpan dari scan: {extraScanned.join(', ')}.</p>}
               </div>
             )}
             {touched && errors.tenant && tenantMode !== 'new' && <p className="text-xs text-red-600">{errors.tenant}</p>}
@@ -664,7 +754,7 @@ export function NewLeasePage() {
           </Section>
 
           {/* 3) Jenis sewa */}
-          <Section step={3} title="Jenis sewa" done={!errors.price && !errors.priceConfirm && !errors.quantity && Boolean(room)} hint={room ? `Tarif standar kamar ${room.name}; harga bisa dinegosiasi.` : 'Pilih kamar untuk melihat tarifnya.'}>
+          <Section step={3} title="Jenis sewa" done={!errors.price && !(priceWarning && !stayConfirm.ok) && !errors.quantity && Boolean(room)} hint={room ? `Tarif standar kamar ${room.name}; harga bisa dinegosiasi.` : 'Pilih kamar untuk melihat tarifnya.'}>
             <PeriodTypePicker
               variant="cards"
               label="Jenis sewa"
@@ -691,7 +781,6 @@ export function NewLeasePage() {
                 missingText={room ? undefined : 'Pilih kamar untuk melihat harga standar.'}
               />
             </div>
-            <PriceConfirm state={priceCheck} showError={touched} />
             {periodPreview && (
               <p className="rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700" data-testid="stay-preview">
                 {/* periodPreview.end is the last night; people read the end as the check-out day (SPEC 7.3) */}
@@ -883,6 +972,7 @@ export function NewLeasePage() {
             <PlateInput value={plate} onChange={setPlate} />
             <Textarea label="Catatan sewa" value={notes} onChange={(e) => setNotes(e.target.value)} rows={2} placeholder="opsional" />
 
+            <StayConfirm state={stayConfirm} showError={touched} />
             {touched && hasErrors && (
               <ul className="space-y-0.5 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700" data-testid="wizard-errors">
                 {Object.values(errors).map((e) => (

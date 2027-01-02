@@ -206,6 +206,78 @@ export interface StayIdentity {
   prefill: ScanPrefill | null
   /** why the typed number cannot be saved (the tenant form's own wording), else null */
   error: string | null
+  /**
+   * SPEC 7.38: the field holds another person's number than the card that was scanned (more than a corrected misread):
+   * `prefill` is then the typed number only, and the card's photo is not kept for this tenant
+   */
+  otherCard?: true
+}
+
+/** how many characters a number read from a card may be corrected by hand and still be that card's */
+const MISREAD_MAX = 2
+
+export const isOtherNumber = (scanned: string, typed: string) =>
+  scanned.length !== typed.length || [...scanned].filter((c, i) => c !== typed[i]).length > MISREAD_MAX
+
+/** words before a name that are not part of it */
+const HONORIFICS = new Set(['pak', 'bapak', 'bpk', 'bu', 'ibu', 'mas', 'mbak', 'kak', 'bang', 'om', 'tante', 'sdr', 'sdri'])
+export const nameWords = (name: string) =>
+  name
+    .toLowerCase()
+    .split(/[\s.,]+/)
+    .filter((w) => w !== '' && !HONORIFICS.has(w))
+
+/** one word is the other with at most a misread letter or two (none in a very short word: Ani is not Adi) */
+function sameWord(a: string, b: string): boolean {
+  const allowed = Math.min(a.length, b.length) >= 8 ? MISREAD_MAX : Math.min(a.length, b.length) >= 4 ? 1 : 0
+  if (Math.abs(a.length - b.length) > allowed) return false
+  let row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  for (let i = 1; i <= a.length; i++) {
+    const next = [i]
+    for (let j = 1; j <= b.length; j++) next.push(Math.min(next[j - 1] + 1, row[j] + 1, row[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)))
+    row = next
+  }
+  return row[b.length] <= allowed
+}
+
+/** every word of the shorter name is in the longer one: a first name typed for the full name on the card is that person */
+function samePersonName(a: string, b: string): boolean {
+  const [short, long] = [nameWords(a), nameWords(b)].sort((x, y) => x.length - y.length)
+  return short.length === 0 || short.every((word) => long.some((other) => sameWord(word, other)))
+}
+
+/**
+ * SPEC 7.38.3: the name typed is another person's than every one the NIK and card came with. An empty field says
+ * nothing; a first name, a nickname or a letter misread is still that person.
+ */
+export const isOtherName = (typed: string, ...known: (string | null | undefined)[]) => typed.trim() !== '' && !known.some((name) => name && samePersonName(name, typed))
+
+/**
+ * SPEC 7.38.3: the card that was read is another person's than the one in the form (a companion's card, the wrong card
+ * on the table). `card` is everything the reader saw, also the values the review left unticked. `typed` is what the form
+ * held before the review and `accepted` what the review takes over: a value she replaced counts as replaced, but an empty
+ * field that the card fills claims nothing. Two NIKs (or two passport numbers) decide: more than a corrected misread
+ * apart is another person. Without two numbers to compare, the names do.
+ */
+export function isOtherPersonCard(
+  card: ScanPrefill,
+  typed: { idType: IdType; number: string; name: string },
+  accepted: { number: string; name: string },
+): boolean {
+  const read = compactIdNumber(card.id_type, scannedNumber(card))
+  const before = typed.idType === card.id_type ? compactIdNumber(card.id_type, typed.number) : ''
+  const held = before && (compactIdNumber(card.id_type, accepted.number) || before)
+  // a number still being typed (or a NIK misread short) compares nothing
+  const comparable = card.id_type === 'ktp' ? /^\d{16}$/.test(read) && /^\d{16}$/.test(held) : read !== '' && held !== ''
+  if (comparable) return isOtherNumber(read, held)
+  return !samePersonName(card.full_name ?? '', accepted.name || typed.name)
+}
+
+/** said when `isOtherPersonCard`: nothing of that card is used */
+export function otherCardMessage(card: ScanPrefill): string {
+  const number = scannedNumber(card)
+  const who = [card.full_name, number && `${card.id_type === 'ktp' ? 'NIK' : 'nomor'} ${number}`].filter(Boolean).join(', ')
+  return `KTP yang difoto milik orang lain${who ? ` (${who})` : ''}: data dan foto KTP itu tidak dipakai. Kalau isian di atas yang salah, betulkan atau kosongkan dulu, lalu foto lagi.`
 }
 
 const IDENTITY_FIELD_LABEL: Record<IdType, string> = { ktp: 'No. KTP (NIK)', passport: 'Nomor paspor', other: 'Nomor identitas' }
@@ -218,21 +290,24 @@ export function compactIdNumber(idType: IdType, typed: string): string {
   return idType === 'ktp' ? typed.replace(/[\s.-]+/g, '') : typed.replace(/\s+/g, '').toUpperCase()
 }
 
-export function stayIdentity(scanned: ScanPrefill | null, typed: string): StayIdentity {
+/** `tenants`: a number typed over the card's that is one of theirs is their number, however close to the one read */
+export function stayIdentity(scanned: ScanPrefill | null, typed: string, tenants: Tenant[] = []): StayIdentity {
   const idType: IdType = scanned?.id_type ?? 'ktp'
   const column = idType === 'ktp' ? 'nik' : 'id_number'
   const compact = compactIdNumber(idType, typed)
   const errors = compact ? validateTenantForm({ ...EMPTY_TENANT_FORM, full_name: 'xx', id_type: idType, [column]: compact }) : {}
   const error = (idType === 'ktp' ? errors.nik : errors.id_number) ?? null
   const value = !compact || error ? null : compact
+  const read = compactIdNumber(idType, scannedNumber(scanned))
+  const otherCard = Boolean(value && read && (isOtherNumber(read, value) || (value !== read && tenantByDocument(tenants, { id_type: idType, [column]: value }))))
   let prefill: ScanPrefill | null = null
-  if (scanned) {
+  if (scanned && !otherCard) {
     prefill = { ...scanned }
     delete prefill.nik
     delete prefill.id_number
   }
   if (value) prefill = { ...(prefill ?? { id_type: idType }), [column]: value }
-  return { idType, column, label: IDENTITY_FIELD_LABEL[idType], prefill, error }
+  return { idType, column, label: IDENTITY_FIELD_LABEL[idType], prefill, error, ...(otherCard ? { otherCard } : {}) }
 }
 
 /** The number a scan read for its own document type ('' when it read none, or the review left it unticked). */

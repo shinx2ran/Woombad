@@ -134,7 +134,7 @@ Deno.serve(async (req) => {
   const admin = adminClient(supabaseUrl, secret)
   const { data: payments, error: paymentsError } = await admin
     .from('payments')
-    .select('id, amount, paid_at, proof_status, proof_note')
+    .select('id, amount, paid_at, method, proof_status, proof_note')
     .eq('org_id', orgId)
     .eq('proof_path', proofPath)
   if (paymentsError) return fail(req, 502, 'upstream', 'Tidak dapat membaca pembayaran. Coba lagi.')
@@ -245,7 +245,7 @@ Deno.serve(async (req) => {
     isAdmin: member.role === 'owner' || member.role === 'admin',
     store: {
       update: (values) => admin.from('payments').update(values) as unknown as ProofUpdate,
-      current: () => admin.from('payments').select('id, amount').eq('org_id', orgId).eq('proof_path', proofPath),
+      current: () => admin.from('payments').select('id, amount, paid_at, method').eq('org_id', orgId).eq('proof_path', proofPath),
       download: async () => {
         const { data: file, error } = await admin.storage.from('receipts').download(proofPath)
         if (error || !file) {

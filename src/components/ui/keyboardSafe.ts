@@ -28,6 +28,27 @@ export function visibleArea(vv: ViewportLike | null | undefined): VisibleArea | 
  * leave almost no room for the field, so the whole sheet scrolls as one instead (`data-compact` on the overlay).
  */
 export const COMPACT_HEIGHT = 320
+/**
+ * The same for a "Hanya input" member (SPEC 7.38): with the large type and buttons, the fixed title and button rows of
+ * an upright phone with the keyboard open left 33-58px for the fields.
+ */
+export const SIMPLE_COMPACT_HEIGHT = 600
+/** Fields left with less than this by the title, a message and the buttons are no form any more. */
+export const CRAMPED_FIELDS_HEIGHT = 200
+
+/**
+ * SPEC 7.38: with enlarged system text a long warning beside the buttons left the fields a few lines, and pushed the
+ * buttons off the screen. Measured from the fixed rows, which are as tall whether the sheet scrolls as one or not.
+ */
+export function crampedByAlert(overlay: HTMLElement): boolean {
+  const alert = overlay.querySelector<HTMLElement>('.modal-alert')
+  const panel = alert?.parentElement
+  if (!alert || !panel || !overlay.clientHeight) return false
+  const title = (panel.firstElementChild as HTMLElement).offsetHeight
+  const footer = panel.querySelector<HTMLElement>('.modal-footer')?.offsetHeight ?? 0
+  // 0.92: the panel's max-h-[92%]
+  return overlay.clientHeight * 0.92 - title - alert.offsetHeight - footer < CRAMPED_FIELDS_HEIGHT
+}
 
 interface Span {
   top: number
@@ -83,34 +104,43 @@ export function revealFocusedField(root: HTMLElement): void {
 
 /**
  * While running, pins `overlay` (a position: fixed element) to the visible part of the page, marks it
- * `data-compact` when that part is short, and keeps the focused field in view whenever the area changes size,
- * i.e. when the keyboard opens or closes. Returns the function that stops it.
+ * `data-compact` when that part is short (or `cramped` says the fields are left no room), and keeps the focused field
+ * in view whenever the area changes size, i.e. when the keyboard opens or closes. `refit` asks again; `stop` ends it.
  */
-export function fitToVisibleArea(overlay: HTMLElement, vv: VisualViewport | null | undefined = window.visualViewport): () => void {
-  if (!vv) return () => {}
-  let lastHeight = -1
+export function fitToVisibleArea(
+  overlay: HTMLElement,
+  vv: VisualViewport | null | undefined = window.visualViewport,
+  compactBelow: number = COMPACT_HEIGHT,
+  cramped: (overlay: HTMLElement) => boolean = () => false,
+): { refit: () => void; stop: () => void } {
+  if (!vv) return { refit: () => {}, stop: () => {} }
+  let last = ''
   const fit = () => {
     const area = visibleArea(vv)
     overlay.style.top = area ? `${area.top}px` : ''
     overlay.style.height = area ? `${area.height}px` : ''
     overlay.style.bottom = area ? 'auto' : ''
-    overlay.toggleAttribute('data-compact', !!area && area.height < COMPACT_HEIGHT)
-    // only on a size change: panning the page must not pull the sheet's scroll position around
-    const height = area?.height ?? -1
-    if (height !== lastHeight) {
-      lastHeight = height
+    const compact = (!!area && area.height < compactBelow) || cramped(overlay)
+    overlay.toggleAttribute('data-compact', compact)
+    // only on a change of size or layout: panning the page must not pull the sheet's scroll position around
+    const now = `${area?.height ?? -1}.${compact}`
+    if (now !== last) {
+      last = now
       revealFocusedField(overlay)
     }
   }
   fit()
   vv.addEventListener('resize', fit)
   vv.addEventListener('scroll', fit)
-  return () => {
-    vv.removeEventListener('resize', fit)
-    vv.removeEventListener('scroll', fit)
-    overlay.style.top = ''
-    overlay.style.height = ''
-    overlay.style.bottom = ''
-    overlay.removeAttribute('data-compact')
+  return {
+    refit: fit,
+    stop: () => {
+      vv.removeEventListener('resize', fit)
+      vv.removeEventListener('scroll', fit)
+      overlay.style.top = ''
+      overlay.style.height = ''
+      overlay.style.bottom = ''
+      overlay.removeAttribute('data-compact')
+    },
   }
 }

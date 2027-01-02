@@ -16,6 +16,7 @@ export function ChatComposer({
   disabled,
   reading,
   quick,
+  large = false,
 }: {
   text: string
   onText: (text: string) => void
@@ -31,6 +32,8 @@ export function ChatComposer({
   disabled: boolean
   reading: boolean
   quick: ReactNode
+  /** SPEC 7.38: in the page (not stuck to the bottom), with a word on every button; `quick` is not shown */
+  large?: boolean
 }) {
   const toast = useToast()
   const [chosen, setChosen] = useState<File | null>(null)
@@ -52,8 +55,14 @@ export function ChatComposer({
   }
 
   return (
-    <div className="sticky bottom-[calc(3.4rem+env(safe-area-inset-bottom))] z-20 -mx-4 mt-3 -mb-10 space-y-2 border-t border-slate-200 bg-slate-50 px-4 py-2 md:bottom-0 md:-mx-6 md:-mb-8 md:px-6">
-      <div className="flex flex-wrap gap-2">{quick}</div>
+    <div
+      className={
+        large
+          ? 'space-y-3 border-t-2 border-slate-200 pt-4'
+          : 'sticky bottom-[calc(3.4rem+env(safe-area-inset-bottom))] z-20 -mx-4 mt-3 -mb-10 space-y-2 border-t border-slate-200 bg-slate-50 px-4 py-2 md:bottom-0 md:-mx-6 md:-mb-8 md:px-6'
+      }
+    >
+      {!large && <div className="flex flex-wrap gap-2">{quick}</div>}
 
       {chosen && (
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-2" role="group" aria-label="Foto ini apa?">
@@ -81,6 +90,48 @@ export function ChatComposer({
         </p>
       )}
 
+      {large && (
+        <div className="space-y-3">
+          <label htmlFor="chat-pesan" className="block text-base font-semibold text-slate-900">
+            Pesan
+          </label>
+          <textarea
+            id="chat-pesan"
+            rows={Math.min(6, Math.max(2, text.split('\n').length))}
+            value={text}
+            onChange={(e) => onText(e.target.value)}
+            placeholder="Tempel pesan WhatsApp di sini"
+            className="w-full resize-none rounded-lg border-2 border-slate-500 bg-white px-3 py-2.5 text-xl text-slate-900 placeholder:text-slate-500"
+          />
+          <div className="flex gap-3">
+            {canPaste && (
+              <Button variant="outline" className="flex-1" icon={<ClipboardPaste className="h-6 w-6" />} onClick={paste}>
+                Tempel pesan
+              </Button>
+            )}
+            <Button variant="outline" className="flex-1" icon={<Camera className="h-6 w-6" />} onClick={() => fileRef.current?.click()}>
+              Kirim foto
+            </Button>
+          </div>
+          <Button fullWidth className="min-h-16 !text-xl" icon={<SendHorizontal className="h-6 w-6" />} onClick={onSend} disabled={disabled} loading={reading}>
+            Kirim pesan
+          </Button>
+        </div>
+      )}
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        data-testid="chat-photo-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (file) setChosen(file)
+        }}
+      />
+
+      {!large && (
       <div className="flex items-end gap-1">
         {canPaste && (
           <button type="button" className={ICON_BUTTON} aria-label="Tempel" title="Tempel" onClick={paste}>
@@ -90,18 +141,6 @@ export function ChatComposer({
         <button type="button" className={ICON_BUTTON} aria-label="Kirim foto" title="Kirim foto" onClick={() => fileRef.current?.click()}>
           <Camera className="h-5 w-5" />
         </button>
-        <input
-          ref={fileRef}
-          type="file"
-          accept="image/*"
-          className="hidden"
-          data-testid="chat-photo-input"
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.target.value = ''
-            if (file) setChosen(file)
-          }}
-        />
         <textarea
           aria-label="Pesan"
           rows={Math.min(5, Math.max(1, text.split('\n').length))}
@@ -121,6 +160,7 @@ export function ChatComposer({
           {!reading && <SendHorizontal className="h-5 w-5" />}
         </Button>
       </div>
+      )}
     </div>
   )
 }

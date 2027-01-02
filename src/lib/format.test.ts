@@ -1,5 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { checkoutISO, formatCheckout, formatStay, lastNightISO } from './format'
+import { checkoutISO, formatCheckout, formatStay, lastNightISO, parseRupiah } from './format'
+
+describe('parseRupiah', () => {
+  it('an amount copied with its sen is not a hundred times as much', () => {
+    for (const text of ['Rp 250.000,00', '250.000,00', 'Rp250.000,00 ', '250000,00', 'IDR 250,000.00', '250.000', '250000', 'Rp 250.000,-'])
+      expect([text, parseRupiah(text)]).toEqual([text, 250_000])
+    expect(parseRupiah('1.250.000,50')).toBe(1_250_000)
+  })
+
+  it('what is half typed between the dots stays as typed', () => {
+    expect(parseRupiah('1.500.00')).toBe(150_000)
+    expect(parseRupiah('1.5000')).toBe(15_000)
+    expect(parseRupiah('250.000,')).toBe(250_000)
+    expect(parseRupiah('')).toBe(0)
+  })
+})
 
 describe('stay dates: stored last night <-> shown check-out day (SPEC 7.3)', () => {
   it('2 nights from 15 Okt end on the night of 16 Okt and check out on 17 Okt', () => {

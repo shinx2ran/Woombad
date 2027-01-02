@@ -17,7 +17,7 @@ import { OrgProvider, useOrg } from './useOrg'
 
 const org = { id: 'org-1', name: 'Kos Melati', created_by: 'owner', created_at: '2026-01-01T00:00:00Z' }
 
-function fakeRepo(state: { role: MemberRole; inputOnly?: boolean; failMembership?: Error }) {
+function fakeRepo(state: { role: MemberRole; inputOnly?: boolean; canCorrect?: boolean; failMembership?: Error }) {
   return {
     mode: 'supabase' as const,
     ensureMembership: vi.fn(async () => {
@@ -26,7 +26,7 @@ function fakeRepo(state: { role: MemberRole; inputOnly?: boolean; failMembership
     }),
     get: vi.fn(async (table: string) => (table === 'organizations' ? org : null)),
     list: vi.fn(async (table: string) =>
-      table === 'organization_members' ? [{ id: 'm1', org_id: org.id, user_id: 'u1', email: null, role: state.role, input_only: state.inputOnly }] : [],
+      table === 'organization_members' ? [{ id: 'm1', org_id: org.id, user_id: 'u1', email: null, role: state.role, input_only: state.inputOnly, can_correct: state.canCorrect }] : [],
     ),
     update: vi.fn(async () => {
       throw new Error('Data tidak ditemukan atau Anda tidak memiliki izin untuk mengubahnya.')
@@ -38,13 +38,14 @@ function fakeRepo(state: { role: MemberRole; inputOnly?: boolean; failMembership
 }
 
 function Probe() {
-  const { role, inputOnly, repo } = useOrg()
+  const { role, inputOnly, canCorrect, repo } = useOrg()
   const [error, setError] = useState('')
   const attempt = (write: () => Promise<unknown>) => write().catch((err: Error) => setError(err.message))
   return (
     <div>
       <p>Peran: {role}</p>
       <p>Hanya input: {inputOnly ? 'ya' : 'tidak'}</p>
+      <p>Boleh koreksi: {canCorrect ? 'ya' : 'tidak'}</p>
       <button onClick={() => attempt(() => repo.update('invoices', 'inv-1', { status: 'void' }))}>Batalkan tagihan</button>
       <button onClick={() => attempt(() => repo.insert('expenses', {} as never))}>Tambah</button>
       {error && <p role="alert">{error}</p>}
@@ -94,6 +95,19 @@ describe('OrgProvider', () => {
     setup(fakeRepo({ role, inputOnly }))
     expect(await screen.findByText(`Peran: ${role}`)).toBeTruthy()
     expect(screen.getByText(`Hanya input: ${shown}`)).toBeTruthy()
+  })
+
+  it.each([
+    ['owner', undefined, 'ya'],
+    ['admin', false, 'ya'],
+    ['staff', true, 'ya'],
+    ['staff', false, 'tidak'],
+    // a row from before the column existed
+    ['staff', undefined, 'tidak'],
+  ] as const)('canCorrect: role %s with can_correct %s is %s', async (role, canCorrect, shown) => {
+    setup(fakeRepo({ role, canCorrect }))
+    expect(await screen.findByText(`Peran: ${role}`)).toBeTruthy()
+    expect(screen.getByText(`Boleh koreksi: ${shown}`)).toBeTruthy()
   })
 
   it('re-reads the role when the app is opened again after a minute', async () => {

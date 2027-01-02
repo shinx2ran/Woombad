@@ -6,6 +6,7 @@ import type { Lease, OrgInsert, PeriodType, Room, Update, WaitlistEntry, Waitlis
 import { PERIOD_UNIT_LABEL } from '../../types/db'
 import { formatCheckout, formatDate, formatRupiah, formatStay, normalizePhone } from '../../lib/format'
 import { isPlausiblePhone } from '../tenants/tenantUtils'
+import { isOtherNumber } from '../quick/quickCheckIn'
 import { findAvailability, type FreeRoom, type PlannedStay, type StayRequest, type TenantNames } from './availability'
 import { plannerSearch } from './rencanaParams'
 
@@ -162,10 +163,14 @@ export interface WaitlistForm {
   maxPrice: number
   roomNote: string
   notes: string
+  /** No. KTP as typed (spaces and dots are dropped on save); '' = none */
+  nik: string
+  /** what a KTP scan read (SPEC 7.19), kept for the check-in */
+  tenantPrefill: Record<string, string> | null
 }
 
 export function emptyWaitlistForm(today: string, propertyId = ''): WaitlistForm {
-  return { name: '', phone: '', propertyId, asap: false, wantedFrom: today, periodType: 'daily', quantity: 1, maxPrice: 0, roomNote: '', notes: '' }
+  return { name: '', phone: '', propertyId, asap: false, wantedFrom: today, periodType: 'daily', quantity: 1, maxPrice: 0, roomNote: '', notes: '', nik: '', tenantPrefill: null }
 }
 
 export function entryToForm(entry: WaitlistEntry, today: string): WaitlistForm {
@@ -180,24 +185,66 @@ export function entryToForm(entry: WaitlistEntry, today: string): WaitlistForm {
     maxPrice: entry.max_price ?? 0,
     roomNote: entry.room_note ?? '',
     notes: entry.notes ?? '',
+    nik: entry.nik ?? '',
+    tenantPrefill: entry.tenant_prefill ?? null,
   }
 }
 
-export type WaitlistFormErrors = Partial<Record<'name' | 'phone' | 'wantedFrom' | 'quantity' | 'maxPrice', string>>
+/** A typed NIK without the spaces, dots and dashes people put between the groups. */
+export function compactNik(value: string): string {
+  return value.replace(/[\s.-]/g, '')
+}
+
+const sameName = (a: string, b: string) => a.trim().replace(/\s+/g, ' ').toLowerCase() === b.trim().replace(/\s+/g, ' ').toLowerCase()
+const PREFILL_MAX_BYTES = 4000
+const prefillBytes = (p: Record<string, string>) => new TextEncoder().encode(JSON.stringify(p)).length + 2 * Object.keys(p).length
+
+/**
+ * The scan values as they are stored: with the name and NIK the form holds now (she may have corrected a misread one),
+ * and nothing at all once the name was changed without the card's NIK still there (another person was typed over it:
+ * their address and birth date must not follow); nothing either once the NIK is another one than the card's by more than
+ * a misread, whatever the name says. Too big for the column: without the address, else nothing.
+ */
+export function storedPrefill(form: Pick<WaitlistForm, 'name' | 'nik' | 'tenantPrefill'>): Record<string, string> | null {
+  const card = form.tenantPrefill
+  if (!card) return null
+  const name = form.name.trim().replace(/\s+/g, ' ')
+  const nik = compactNik(form.nik)
+  const sameNik = Boolean(card.nik) && card.nik === nik
+  if (card.full_name && name && !sameName(card.full_name, name) && !sameNik) return null
+  if (/^\d{16}$/.test(card.nik ?? '') && /^\d{16}$/.test(nik) && isOtherNumber(card.nik, nik)) return null
+  const next: Record<string, string> = { ...card }
+  if (name) next.full_name = name
+  if ((next.id_type ?? 'ktp') === 'ktp') {
+    if (/^\d{16}$/.test(nik)) next.nik = nik
+    else delete next.nik
+  }
+  if (prefillBytes(next) > PREFILL_MAX_BYTES) delete next.address
+  return prefillBytes(next) > PREFILL_MAX_BYTES ? null : next
+}
+
+export type WaitlistFormErrors = Partial<Record<'name' | 'phone' | 'nik' | 'wantedFrom' | 'quantity' | 'maxPrice', string>>
 
 export function validateWaitlistForm(form: WaitlistForm): WaitlistFormErrors {
   const errors: WaitlistFormErrors = {}
   if (!form.name.trim()) errors.name = 'Nama wajib diisi.'
   const phone = normalizePhone(form.phone)
   if (form.phone.trim() && (!phone || !isPlausiblePhone(phone))) errors.phone = 'Nomor HP tidak valid. Contoh: 0812-3456-7890.'
+  const nik = compactNik(form.nik)
+  if (nik && !/^\d{16}$/.test(nik)) errors.nik = `NIK harus 16 angka, sekarang ${nik.length}. Cocokkan dengan KTP, atau kosongkan.`
   if (!form.asap && !/^\d{4}-\d{2}-\d{2}$/.test(form.wantedFrom)) errors.wantedFrom = 'Isi tanggal mulai, atau pilih Secepatnya.'
   if (!Number.isInteger(form.quantity) || form.quantity < 1) errors.quantity = 'Minimal 1.'
   if (form.maxPrice < 0) errors.maxPrice = 'Harga tidak boleh negatif.'
   return errors
 }
 
-/** The columns a form writes (insert: a waiting entry; update: everything but status and lease). */
+/**
+ * The columns a form writes (insert: a waiting entry; update: everything but status and lease). The newer columns (nik,
+ * tenant_prefill) are named only when they hold something, so a server whose schema was not re-run accepts the rest.
+ */
 function formColumns(form: WaitlistForm): Omit<OrgInsert<'waitlist'>, 'status' | 'lease_id'> {
+  const nik = compactNik(form.nik)
+  const prefill = storedPrefill(form)
   return {
     property_id: form.propertyId || null,
     name: form.name.trim().replace(/\s+/g, ' '),
@@ -208,6 +255,8 @@ function formColumns(form: WaitlistForm): Omit<OrgInsert<'waitlist'>, 'status' |
     max_price: form.maxPrice > 0 ? form.maxPrice : null,
     room_note: form.roomNote.trim() || null,
     notes: form.notes.trim() || null,
+    ...(nik ? { nik } : {}),
+    ...(prefill ? { tenant_prefill: prefill } : {}),
   }
 }
 
@@ -215,8 +264,14 @@ export function formToWaitlistInsert(form: WaitlistForm): OrgInsert<'waitlist'> 
   return { ...formColumns(form), status: 'waiting', lease_id: null }
 }
 
-export function formToWaitlistPatch(form: WaitlistForm): Update<'waitlist'> {
-  return formColumns(form)
+/** `entry` = the row being changed: a NIK or scan it had and the form no longer holds is cleared with an explicit null. */
+export function formToWaitlistPatch(form: WaitlistForm, entry?: Pick<WaitlistEntry, 'nik' | 'tenant_prefill'>): Update<'waitlist'> {
+  const columns = formColumns(form)
+  return {
+    ...columns,
+    ...(!columns.nik && entry?.nik ? { nik: null } : {}),
+    ...(!columns.tenant_prefill && entry?.tenant_prefill ? { tenant_prefill: null } : {}),
+  }
 }
 
 /** Filter chips of the list. */

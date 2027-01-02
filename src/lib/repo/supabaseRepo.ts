@@ -1,9 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Insert, Row, TableName, Update } from '../../types/db'
-import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
+  DEADLOCK_MESSAGE,
   LEASE_OVERLAP_MESSAGE,
   NotMemberError,
   PLANNED_CHECKOUT_BEFORE_START_MESSAGE,
@@ -19,7 +20,8 @@ import {
   normalizeCode,
 } from './types'
 import type { MemberRole } from '../../types/db'
-import { isAlreadyStored, isProofFile } from './proofFiles'
+import { isAlreadyStored, isNewOnlyFile, isProofFile } from './proofFiles'
+import { SLOW_SERVER_MESSAGE, SLOW_SERVER_RE } from '../networkError'
 
 /** The parts of a PostgREST/Postgres error worth reading (Postgres puts "still referenced" in details). */
 export interface DbError {
@@ -41,6 +43,8 @@ export function translateDbError(error: string | DbError): string {
   }
   // leases_overlap_guard (SQLSTATE WB003): a double booking of a room (SPEC 7.7)
   if (code === 'WB003') return LEASE_OVERLAP_MESSAGE
+  // e.g. a payment of a stay at the moment another phone cancels its check-in: the whole write was undone
+  if (code === '40P01') return DEADLOCK_MESSAGE
   // Rencana keluar (SPEC 7.8): leases_planned_checkout_check; or the column is not on the server yet (PGRST204: the app
   // went out before schema.sql was re-run)
   if (/leases_planned_checkout_check/.test(message)) return PLANNED_CHECKOUT_BEFORE_START_MESSAGE
@@ -57,6 +61,8 @@ export function translateDbError(error: string | DbError): string {
   // Scan KTP (SPEC 7.19): the reader column is not on the server yet, or a value breaks its CHECK
   if (/ktp_scan_engine/.test(message) && (code === 'PGRST204' || /schema cache|does not exist/i.test(message))) return KTP_SCAN_ENGINE_NOT_DEPLOYED_MESSAGE
   if (/organizations_ktp_scan_engine_check/.test(message)) return 'Pembaca Scan KTP tidak dikenal.'
+  // before the next line: a write given up on is a "Failed to fetch" too, but it may have arrived
+  if (SLOW_SERVER_RE.test(message)) return SLOW_SERVER_MESSAGE
   if (/Failed to fetch|Load failed|NetworkError|network/i.test(message)) return 'Tidak dapat terhubung ke server. Periksa koneksi internet.'
   if (/Signups not allowed|signup.*disabled/i.test(message)) return 'Pendaftaran akun baru sedang ditutup. Minta pemilik kos membuatkan akun.'
   return message
@@ -173,10 +179,15 @@ export class SupabaseRepo implements Repo {
     if (error) throw new Error(translateDbError(error))
   }
 
+  async setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void> {
+    const { error } = await this.sb.rpc('set_member_can_correct', { p_org_id: orgId, p_user_id: userId, p_can_correct: value })
+    if (error) throw new Error(translateDbError(error))
+  }
+
   async uploadFile(bucket: StorageBucket, path: string, file: Blob, contentType?: string): Promise<string | null> {
     // a proof photo is never overwritten; "already there" means this very upload arrived before (SPEC 7.36)
     const proof = isProofFile(bucket, path)
-    const { error } = await this.sb.storage.from(bucket).upload(path, file, { upsert: !proof, contentType })
+    const { error } = await this.sb.storage.from(bucket).upload(path, file, { upsert: !isNewOnlyFile(bucket, path), contentType })
     if (error && !(proof && isAlreadyStored(error.message))) throw new Error(translateDbError(error))
     return path
   }
@@ -213,5 +224,25 @@ export class SupabaseRepo implements Repo {
     // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was written
     if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
     if (error) throw new Error(translateDbError(error))
+  }
+
+  async reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string): Promise<void> {
+    const { error } = await this.sb.rpc('revise_checkout', { p_lease_id: leaseId, p_expected_checkout: expectedCheckout, p_new_checkout: newCheckout })
+    // SQLSTATE WB002: the check-out day changed since the screen read it; nothing was written
+    if (error?.code === 'WB002') throw new StaleWriteError(error.message)
+    // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was written
+    if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
+    if (error) throw new Error(translateDbError(error))
+  }
+
+  async cancelMistakenCheckin(leaseId: string, expectedStart: string): Promise<CancelCheckinResult> {
+    const { data, error } = await this.sb.rpc('cancel_mistaken_checkin', { p_lease_id: leaseId, p_expected_start: expectedStart })
+    // SQLSTATE WB002: the check-in day changed since the screen read it; nothing was written
+    if (error?.code === 'WB002') throw new StaleWriteError(error.message)
+    // PGRST202: no such function yet (the app went out before schema.sql was re-run on the project); nothing was written
+    if (error?.code === 'PGRST202') throw new Error(REDATE_NOT_DEPLOYED_MESSAGE)
+    if (error) throw new Error(translateDbError(error))
+    const result = (data ?? {}) as Partial<CancelCheckinResult>
+    return { payments_kept: Number(result.payments_kept ?? 0), amount_kept: Number(result.amount_kept ?? 0), invoices_voided: Number(result.invoices_voided ?? 0) }
   }
 }

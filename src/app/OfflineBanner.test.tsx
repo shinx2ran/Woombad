@@ -6,8 +6,8 @@ import type { ReactElement } from 'react'
 import type { ServerStatus } from '../lib/supabase'
 import { formatDateTime } from '../lib/format'
 
-const ctx: { isLocalMode: boolean; server: ServerStatus; pending: number; held: number; path: string } = { isLocalMode: false, server: 'ok', pending: 0, held: 0, path: '/dashboard' }
-vi.mock('../hooks/useOrg', () => ({ useOrg: () => ({ isLocalMode: ctx.isLocalMode }) }))
+const ctx: { isLocalMode: boolean; server: ServerStatus; pending: number; held: number; path: string; inputOnly?: boolean } = { isLocalMode: false, server: 'ok', pending: 0, held: 0, path: '/dashboard' }
+vi.mock('../hooks/useOrg', () => ({ useOrg: () => ({ isLocalMode: ctx.isLocalMode, inputOnly: ctx.inputOnly }) }))
 vi.mock('../components/serverStatus', () => ({ useServerStatus: () => ctx.server }))
 // the queue as the screens see it; Mode Demo (enabled false) always sees an empty one
 vi.mock('../hooks/useOfflineQueue', () => ({
@@ -28,7 +28,7 @@ function setBrowserOnline(online: boolean) {
 
 describe('OfflineBanner', () => {
   beforeEach(() => {
-    Object.assign(ctx, { isLocalMode: false, server: 'ok', pending: 0, held: 0, path: '/dashboard' })
+    Object.assign(ctx, { isLocalMode: false, server: 'ok', pending: 0, held: 0, path: '/dashboard', inputOnly: false })
     vi.stubGlobal('navigator', { onLine: true })
   })
   afterEach(() => {
@@ -156,5 +156,28 @@ describe('OfflineBanner: records that have not reached the server', () => {
     await act(async () => undefined)
     expect(screen.queryByText(/catatan/)).toBeNull()
     expect(screen.queryByRole('link')).toBeNull()
+  })
+})
+
+// SPEC 7.38, UI standard: buttons of 56px at least, verb and object
+describe('OfflineBanner for a "Hanya input" member', () => {
+  beforeEach(() => {
+    Object.assign(ctx, { isLocalMode: false, server: 'ok', pending: 2, held: 1, path: '/catat', inputOnly: true })
+    vi.stubGlobal('navigator', { onLine: true })
+  })
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('opens the list with large full-width buttons', () => {
+    render(<OfflineBanner readLastSync={async () => SYNCED} />)
+    const links = screen.getAllByRole('link')
+    expect(links.map((a) => a.textContent)).toEqual(['Lihat yang belum terkirim', 'Lihat yang ditahan'])
+    for (const link of links) {
+      expect(link.getAttribute('href')).toBe('/belum-terkirim')
+      expect(link.className).toContain('min-h-14')
+      expect(link.className).toContain('w-full')
+    }
   })
 })

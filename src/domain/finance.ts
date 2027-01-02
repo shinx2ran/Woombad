@@ -96,6 +96,10 @@ function invoiceOutstanding(inv: Invoice, payments: Payment[]): number {
   return Math.max(0, inv.total_amount - paidAmountFor(inv.id, payments))
 }
 
+function cancelledLeaseIds(leases: Lease[] | undefined): Set<string> {
+  return new Set((leases ?? []).filter((l) => l.status === 'cancelled').map((l) => l.id))
+}
+
 function sumAmount(rows: ReadonlyArray<{ amount: number }>): number {
   let total = 0
   for (const r of rows) total += r.amount
@@ -192,7 +196,8 @@ export function operatingExpensesInRange(expenses: Expense[], range: DateRange, 
 
 /**
  * Full cash-basis summary for the range. `todayISO` (default `range.end`) only splits `outstanding` into
- * `overdue` (due_date < today) and `notYetDue`. See FinanceSummary for each field's definition.
+ * `overdue` (due_date < today) and `notYetDue`. See FinanceSummary for each field's definition. When `leases` is given,
+ * the part-paid bill of a cancelled stay owes nothing (SPEC 7.38.5), as in `outstandingInvoices`; its money still counts.
  */
 export function summarizeFinance(
   payments: Payment[],
@@ -202,6 +207,7 @@ export function summarizeFinance(
   propertyIds?: string[],
   todayISO: string = range.end,
   history: HistoryIncome[] = [],
+  leases?: Lease[],
 ): FinanceSummary {
   const today = todayISO.slice(0, 10)
   const revenueRows = revenuePaymentsInRange(payments, range, propertyIds)
@@ -259,9 +265,11 @@ export function summarizeFinance(
     collected += Math.min(paidAmountFor(inv.id, payments), inv.total_amount)
   }
 
+  const cancelled = cancelledLeaseIds(leases)
   let outstanding = 0
   let overdue = 0
   for (const inv of scopedInvoices) {
+    if (cancelled.has(inv.lease_id)) continue
     // derived from payments, not from inv.status: a stale 'paid' flag must not hide money owed
     if (inv.due_date > range.end) continue
     const owed = invoiceOutstanding(inv, payments)
@@ -484,13 +492,12 @@ export function outstandingInvoices(
   propertyIds?: string[],
   leases?: Lease[],
 ): OutstandingItem[] {
-  const cancelledLeaseIds = new Set<string>()
-  if (leases) for (const l of leases) if (l.status === 'cancelled') cancelledLeaseIds.add(l.id)
+  const cancelled = cancelledLeaseIds(leases)
 
   const items: OutstandingItem[] = []
   for (const inv of invoices) {
     if (!matchesProperty(inv.property_id, propertyIds)) continue
-    if (cancelledLeaseIds.has(inv.lease_id)) continue
+    if (cancelled.has(inv.lease_id)) continue
     const outstanding = invoiceOutstanding(inv, payments)
     if (outstanding <= 0) continue
     items.push({

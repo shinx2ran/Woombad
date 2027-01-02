@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useState } from 'react'
 import { NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from 'react-router'
 import { clsx } from 'clsx'
-import { LayoutDashboard, DoorOpen, Users, ReceiptText, Wallet, BarChart3, Settings, LogOut, FlaskConical, Sparkles, CloudUpload, NotebookPen } from 'lucide-react'
+import { LayoutDashboard, DoorOpen, Users, ReceiptText, Wallet, BarChart3, Settings, LogOut, FlaskConical, Sparkles, CloudUpload, NotebookPen, Clock } from 'lucide-react'
 import { SignOutDialog } from '../components/SignOutDialog'
 import { useUnsentCount } from '../hooks/useOfflineQueue'
 import { useAuth } from '../hooks/useAuth'
@@ -13,7 +13,9 @@ import { OUTBOX_PATH } from '../features/outbox/path'
 import { appUpdater } from './appUpdate'
 import { forgetOtherPages } from './dirtyState'
 import { reportRenderedLocation } from './pageTransitions'
-import { INPUT_ONLY_HOME } from './inputOnly'
+import { INPUT_ONLY_HOME, WAITLIST_PATH } from './inputOnly'
+import { SimpleUiProvider } from './SimpleUiProvider'
+import { BackStepGuard } from './BackStepGuard'
 
 export interface NavItem {
   to: string
@@ -41,10 +43,14 @@ export const NAV_ITEMS: NavItem[] = [
   { to: '/pengaturan', label: 'Pengaturan', shortLabel: 'Atur', icon: Settings },
 ]
 
-/** The whole navigation of a "Hanya input" member (the routes are guarded too: InputOnlyGuard). */
+/**
+ * The whole navigation of a "Hanya input" member (the routes are guarded too: InputOnlyGuard). No Sewa: a stay is opened
+ * from a button of the first screen (SPEC 7.38).
+ */
 const INPUT_ONLY_NAV_ITEMS: NavItem[] = [
   CATAT_ITEM,
-  ...NAV_ITEMS.filter((i) => i.to === '/sewa' || i.to === '/pengaturan'),
+  { to: WAITLIST_PATH, label: 'Daftar tunggu', icon: Clock },
+  ...NAV_ITEMS.filter((i) => i.to === '/pengaturan'),
 ]
 
 /** Mobile bottom bar shows the five most used entries (Pengaturan and Catat sit in the top bar). */
@@ -66,8 +72,8 @@ export function AppShell() {
     appUpdater.applyIfIdle()
   }, [pathname])
   const items = inputOnly ? INPUT_ONLY_NAV_ITEMS : NAV_ITEMS.filter((i) => !i.adminOnly || role !== 'staff')
-  // "Hanya input" has room for Catat in the tabs
-  const mobileItems = items.filter((i) => MOBILE_NAV.includes(i.to) || (inputOnly && i.to === INPUT_ONLY_HOME))
+  // "Hanya input": Catat and Daftar tunggu (Pengaturan is the gear in the top bar)
+  const mobileItems = items.filter((i) => (inputOnly ? i.to === INPUT_ONLY_HOME || i.to === WAITLIST_PATH : MOBILE_NAV.includes(i.to)))
 
   // Both log-out buttons only ask first: a tap next to the Pengaturan gear must not end the session by accident.
   const unsent = useUnsentCount(!isLocalMode)
@@ -85,9 +91,13 @@ export function AppShell() {
   }
 
   return (
-    <div className="flex min-h-screen bg-slate-50">
+    // data-input-only: the larger sizes of a "Hanya input" member hang on this (index.css, SPEC 7.38)
+    <div className="flex min-h-screen bg-slate-50" data-input-only={inputOnly ? 'true' : undefined}>
+    <SimpleUiProvider simple={inputOnly === true} unsent={unsent}>
       {/* a new page starts at the top, going back returns to where the list was scrolled (search-only changes keep it) */}
       <ScrollRestoration />
+      {/* SPEC 7.38: for "Hanya input" the phone's back button closes one step at a time */}
+      {inputOnly && <BackStepGuard />}
       {/* Sidebar (desktop); the sidebar, top bar and bottom tabs stay still while a page slides (app-chrome, index.css) */}
       {/* sticky: the menu stays in view while a long page scrolls (as on iPad), and stays put while a page slides */}
       <aside className="app-sidebar sticky top-0 hidden h-dvh w-60 shrink-0 flex-col self-start overflow-y-auto border-r border-slate-200 bg-white md:flex">
@@ -143,15 +153,21 @@ export function AppShell() {
         {/* Top bar */}
         <header className="app-header sticky top-0 z-30 border-b border-slate-200 bg-white/90 backdrop-blur">
           <div className="flex items-center justify-between gap-3 px-4 py-2.5 md:px-6">
-            <div className="flex items-center gap-2 md:hidden">
+            <div className="app-brand flex items-center gap-2 md:hidden">
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand-700 text-white text-sm font-bold">W</div>
               {/* on a narrow phone the W alone: the kos picker needs the room beside the icons */}
               <span className="hidden text-sm font-semibold text-slate-900 min-[430px]:inline">Woombad</span>
             </div>
             {/* min-w-0: a long kos name is cut short instead of pushing the logout button off the screen */}
-            <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
+            <div className="app-header-actions flex min-w-0 flex-1 items-center justify-end gap-2">
               <PropertySwitcher />
-              {unsent > 0 && (
+              {/* SPEC 7.38: it appears exactly when something was not sent: in words, on a button a thumb hits */}
+              {unsent > 0 && inputOnly && (
+                <NavLink to={OUTBOX_PATH} className="flex min-h-14 items-center whitespace-nowrap rounded-lg border-2 border-amber-800 bg-amber-50 px-3 text-base font-semibold text-slate-900 md:hidden">
+                  Belum terkirim ({unsent})
+                </NavLink>
+              )}
+              {unsent > 0 && !inputOnly && (
                 <NavLink
                   to={OUTBOX_PATH}
                   aria-label={`Belum terkirim (${unsent})`}
@@ -174,12 +190,22 @@ export function AppShell() {
               <NavLink
                 to="/pengaturan"
                 aria-label="Pengaturan"
-                className={({ isActive }) => clsx('rounded-lg p-2 hover:bg-slate-100 md:hidden', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600')}
+                className={({ isActive }) =>
+                  clsx('rounded-lg p-2 hover:bg-slate-100 md:hidden', inputOnly && 'flex min-h-14 flex-col items-center justify-center text-base font-semibold', isActive ? 'bg-brand-50 text-brand-700' : 'text-slate-600')
+                }
               >
                 <Settings className="h-5 w-5" />
+                {/* SPEC 7.38: never an icon without its word */}
+                {inputOnly && 'Atur'}
               </NavLink>
-              <button type="button" onClick={() => setConfirmSignOut(true)} className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden" aria-label="Keluar">
+              <button
+                type="button"
+                onClick={() => setConfirmSignOut(true)}
+                className={clsx('rounded-lg p-2 text-slate-600 hover:bg-slate-100 md:hidden', inputOnly && 'flex min-h-14 flex-col items-center justify-center text-base font-semibold')}
+                aria-label={inputOnly ? 'Keluar akun' : 'Keluar'}
+              >
                 <LogOut className="h-5 w-5" />
+                {inputOnly && 'Keluar akun'}
               </button>
             </div>
           </div>
@@ -208,7 +234,9 @@ export function AppShell() {
               key={item.to}
               to={item.to}
               className={({ isActive }) =>
-                clsx('flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium', isActive ? 'text-brand-700' : 'text-slate-500')
+                inputOnly
+                  ? clsx('flex min-h-16 flex-col items-center justify-center gap-0.5 px-1 py-2 text-center text-base font-semibold leading-tight', isActive ? 'bg-brand-50 text-brand-900' : 'text-slate-700')
+                  : clsx('flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium', isActive ? 'text-brand-700' : 'text-slate-500')
               }
             >
               <item.icon className="h-5 w-5" />
@@ -219,6 +247,7 @@ export function AppShell() {
       </div>
 
       <SignOutDialog open={confirmSignOut} unsent={unsent} onClose={() => setConfirmSignOut(false)} onConfirm={signOut} loading={signingOut} />
+    </SimpleUiProvider>
     </div>
   )
 }

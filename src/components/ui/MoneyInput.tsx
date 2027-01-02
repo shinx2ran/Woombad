@@ -1,7 +1,9 @@
 import { useId, useState, useEffect } from 'react'
 import { clsx } from 'clsx'
 import { Field, inputClass } from './Input'
-import { formatNumber, parseRupiah } from '../../lib/format'
+import { MAX_AMOUNT, formatNumber, parseRupiah } from '../../lib/format'
+import { terbilangRupiah } from '../../domain/terbilang'
+import { useSimpleUi } from './simpleUi'
 
 export interface MoneyInputProps {
   label?: string
@@ -16,10 +18,16 @@ export interface MoneyInputProps {
   id?: string
   min?: number
   name?: string
+  /** the amount repeated in words under the field; on by default for a "Hanya input" member (SPEC 7.38) */
+  words?: boolean
 }
 
+const countDigits = (text: string) => text.replace(/\D/g, '').length
+
 /** Rupiah input that shows thousands separators ("1.500.000") while storing an integer. */
-export function MoneyInput({ label, hint, error, required, value, onChange, placeholder, disabled, className, id, min, name }: MoneyInputProps) {
+export function MoneyInput({ label, hint, error, required, value, onChange, placeholder, disabled, className, id, min, name, words }: MoneyInputProps) {
+  const { simple } = useSimpleUi()
+  const spelled = (words ?? simple) && value ? terbilangRupiah(value) : ''
   const autoId = useId()
   const inputId = id ?? autoId
   const [text, setText] = useState(value ? formatNumber(value) : '')
@@ -44,15 +52,37 @@ export function MoneyInput({ label, hint, error, required, value, onChange, plac
           placeholder={placeholder ?? '0'}
           className={clsx(inputClass, 'pl-10 text-right tabular-nums', error && 'border-red-400', className)}
           value={text}
+          // SPEC 7.38: typing over a filled amount replaces it; glued on, it would be a number she never typed
+          onFocus={simple ? (e) => e.currentTarget.select() : undefined}
           onChange={(e) => {
-            const n = parseRupiah(e.target.value)
+            const input = e.target
+            const raw = input.value
+            // no field of this app takes a negative amount: a minus is a slip, and would be saved as 0 or refused later
+            const n = parseRupiah(raw.replace(/-/g, ''))
+            if (n > MAX_AMOUNT) return
             const clamped = min != null && n < min ? min : n
-            setText(e.target.value === '' ? '' : formatNumber(clamped))
+            let next = raw === '' ? '' : formatNumber(clamped)
+            // a digit corrected in the middle: the separators move, the caret stays beside the same digits
+            const digitsAfter = countDigits(raw.slice(input.selectionStart ?? raw.length))
+            if (digitsAfter > 0) {
+              // and a zero left in front stays until the field is left: "1" taken from "1.040.000" must not take the "0" too
+              if (clamped === n && /^[\d.]+$/.test(raw)) next = raw.replace(/\./g, '').replace(/\B(?=(\d{3})+$)/g, '.')
+              let caret = 0
+              while (countDigits(next.slice(caret)) > digitsAfter) caret++
+              input.value = next
+              input.setSelectionRange(caret, caret)
+            }
+            setText(next)
             onChange(clamped)
           }}
           onBlur={() => setText(value ? formatNumber(value) : '')}
         />
       </div>
+      {spelled && (
+        <p className="money-words text-sm text-slate-700" data-testid="money-words">
+          {spelled}
+        </p>
+      )}
     </Field>
   )
 }

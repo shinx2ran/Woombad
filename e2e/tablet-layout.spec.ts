@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { fillMoney } from './money'
+import { fillMoney, tickStayCheck } from './money'
 
 async function newDailyLease(page: Page) {
   await page.goto('/login')
@@ -11,6 +11,7 @@ async function newDailyLease(page: Page) {
   const form = page.getByRole('dialog')
   await form.getByLabel('Nama penyewa').fill('Tamu Tablet')
   await fillMoney(form.getByLabel('Total bayar'), '180000')
+  await tickStayCheck(form)
   await form.getByRole('button', { name: 'Simpan check-in' }).click()
   await page.waitForURL(/\/sewa\/[^/]+$/)
 }

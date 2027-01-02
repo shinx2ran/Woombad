@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { BackLink } from '../../app/BackLink'
 import { clsx } from 'clsx'
 import { ArrowLeft, ArrowLeftRight, Ban, CalendarClock, CalendarPlus, Car, DoorOpen, FilePlus2, LogOut, MessageCircle, Pencil, PiggyBank, Plus, ReceiptText, Share2, Trash2, Wallet } from 'lucide-react'
@@ -18,15 +18,26 @@ import {
   LoadingState,
   PageHeader,
   StatCard,
+  useSimpleUi,
+  passNextBack,
   useToast,
   type Column,
 } from '../../components/ui'
+import { SimpleLeaseView } from './SimpleLeaseView'
+import { SimplePaymentList } from './SimplePaymentList'
+import { simpleSheetFor, simpleStayActions, stayPayments } from './simpleActions'
+import { INPUT_ONLY_HOME } from '../../app/inputOnly'
 import type { Invoice, LeaseAddon, Payment } from '../../types/db'
 import { PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, PERIOD_UNIT_LABEL } from '../../types/db'
 import { depositBalance, invoiceUnitLabel, isChargeInvoice, outstandingFor, paidAmountFor, paymentKindLabel, summarizeLeaseBilling } from '../../domain/billing'
 import { formatCheckout, formatDate, formatRupiah, formatStay, todayISO, whatsappLink } from '../../lib/format'
-import { useLeaseData } from './useLeaseData'
 import { useOrg } from '../../hooks/useOrg'
+import { roomWithKos } from '../properties/roomUtils'
+import { isISODate } from '../reports/reportRange'
+import { useLeaseData } from './useLeaseData'
+import { removeDraft, saveDraft } from '../../lib/formDraft'
+import { sheetNoteKey, type SheetNote } from '../quick/checkinRecovery'
+import { LoadFailed } from '../intake/SimpleHome'
 import { useLeaseActions } from './useLeaseActions'
 import {
   agreedPriceText,
@@ -50,6 +61,7 @@ import { AddonModal, CancelLeaseModal, CheckoutModal, MoveRoomModal, describeAdd
 import { unusedPaidRent } from './moveCredit'
 import { InvoiceShareModal } from '../invoices/InvoiceShareModal'
 import { RedateLeaseModal } from './RedateLeaseModal'
+import { CorrectionModal } from './CorrectionModal'
 import { PlannedCheckoutModal } from './PlannedCheckoutModal'
 import { PlateList } from './PlateInput'
 import { VehiclePlateModal } from './VehiclePlateModal'
@@ -57,7 +69,7 @@ import { ChargeModal } from './ChargeModal'
 import { PaymentProof } from '../proof/PaymentProof'
 import { chargeTitle } from './charges'
 
-type ModalKind = 'pay' | 'deposit' | 'invoice' | 'edit' | 'checkout' | 'cancel' | 'move' | 'addon' | 'redate' | 'keluar' | 'plate' | 'charge'
+type ModalKind = 'pay' | 'deposit' | 'invoice' | 'edit' | 'checkout' | 'cancel' | 'move' | 'addon' | 'redate' | 'keluar' | 'plate' | 'charge' | 'correct' | 'payments'
 type Confirm =
   | { kind: 'void-invoice'; invoice: Invoice }
   | { kind: 'delete-invoice'; invoice: Invoice }
@@ -67,15 +79,31 @@ type Confirm =
 export function LeaseDetailPage() {
   const { id } = useParams<{ id: string }>()
   const data = useLeaseData()
-  const { inputOnly } = useOrg()
   const actions = useLeaseActions()
   const toast = useToast()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
+  // SPEC 7.38: a "Hanya input" member sees only the short view, and the sheets of its buttons. A sheet that a list of the
+  // first screen opened (?action=…) goes back to that list when it closes.
+  const { simple } = useSimpleUi()
+  const { org, properties, propertyFilterIds } = useOrg()
+  const location = useLocation()
+  const fromList = useRef((location.state as { from?: string } | null)?.from === 'awal' && params.has('action'))
+  const leaveToList = () => {
+    if (!simple || !fromList.current) return
+    fromList.current = false
+    // the sheet that was just saved is still on screen: this step back is the app's own
+    passNextBack()
+    navigate(-1)
+  }
   const isAdmin = actions.isAdmin
   const today = todayISO()
 
   const [modal, setModal] = useState<ModalKind | null>(null)
+  /** the check-out day a link named (the chat card, Catat): the sheet starts on it */
+  const [linkedCheckout, setLinkedCheckout] = useState<string | undefined>(undefined)
+  /** the chat message it came from said that the deposit was not given back (?deposit=belum) */
+  const [depositSaidKept, setDepositSaidKept] = useState(false)
   /** SPEC 7.22: a move that changes the kind of stay, between its check-out and the new lease */
   const [pendingMove, setPendingMove] = useState<MoveWithNewType | null>(null)
   const moveDoneRef = useRef(false)
@@ -110,12 +138,56 @@ export function LeaseDetailPage() {
   const timeline = useMemo(() => (lease ? invoiceTimeline(lease, data.invoices, data.payments, today) : []), [lease, data.invoices, data.payments, today])
   const invoicesById = useMemo(() => new Map(leaseInvoices.map((i) => [i.id, i])), [leaseInvoices])
 
-  // Deep links from other modules: /sewa/:id?action=bayar|tagih|bayar-perpanjang|checkout
+  // SPEC 7.38: a "Hanya input" member's phone closes the app behind their back (the camera of a proof photo above all):
+  // these sheets keep nothing typed, so they leave a note while open that the first screen reads; saved or closed by hand,
+  // it goes
+  const noteSheet = useCallback(
+    (kind: SheetNote['kind']) => {
+      if (!simple || !lease) return
+      const note: SheetNote = { kind, bills: leaseInvoices.map((i) => i.id), payments: stayPayments(lease, leaseInvoices, data.payments).map((p) => p.id) }
+      saveDraft(sheetNoteKey(org.id, lease.id), note)
+    },
+    [simple, lease, leaseInvoices, data.payments, org.id],
+  )
+  const dropSheetNote = () => {
+    if (simple && lease) removeDraft(sheetNoteKey(org.id, lease.id))
+  }
+
+  const sheetKind: SheetNote['kind'] | null =
+    modal === 'invoice' && payNow
+      ? 'perpanjang'
+      : modal === 'charge'
+        ? 'biaya'
+        : modal === 'deposit'
+          ? 'jaminan'
+          : modal === 'checkout'
+            ? 'checkout'
+            : modal === 'correct'
+              ? 'koreksi'
+              : null
+  // written once per sheet opened: a later refresh must not make what this sheet saved look as if it had been there
+  useEffect(() => {
+    if (sheetKind) noteSheet(sheetKind)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheetKind])
+
+  // Deep links from other modules: /sewa/:id?action=bayar|tagih|bayar-perpanjang|checkout|pindah|koreksi
   useEffect(() => {
     const action = params.get('action')
     if (!action || !lease) return
-    if (action === 'bayar') setModal('pay')
-    else if (action === 'tagih') {
+    // which sheets there are depends on the bills and payments too: not before they are all here
+    if (simple && data.isPending) return
+    const day = params.get('tanggal')
+    setLinkedCheckout(action === 'checkout' && isISODate(day) ? day : undefined)
+    setDepositSaidKept(action === 'checkout' && params.get('deposit') === 'belum')
+    if (simple) {
+      const sheet = simpleSheetFor(action, simpleStayActions(lease, leaseInvoices, data.payments, actions.canEditLeaseTerms, todayISO()))
+      if (sheet === 'invoice') setPayNow(true)
+      if (sheet) setModal(sheet)
+      // nothing opened, so nothing will close: this is the short view, not a stop on the way back to the list
+      else fromList.current = false
+    } else if (action === 'bayar' && lease.status !== 'cancelled') setModal('pay')
+    else if (action === 'tagih' && lease.status !== 'cancelled') {
       setPayNow(false)
       setModal('invoice')
     } else if (action === 'bayar-perpanjang' && lease.status === 'active') {
@@ -123,21 +195,24 @@ export function LeaseDetailPage() {
       setModal('invoice')
     } else if (action === 'checkout' && lease.status === 'active') setModal('checkout')
     else if (action === 'pindah' && lease.status === 'active') setModal('move')
+    else if (action === 'koreksi' && actions.canEditLeaseTerms && lease.status !== 'cancelled') setModal('correct')
     const next = new URLSearchParams(params)
     next.delete('action')
+    next.delete('tanggal')
+    next.delete('deposit')
     setParams(next, { replace: true })
-  }, [params, lease, setParams])
+  }, [params, lease, leaseInvoices, data.payments, data.isPending, setParams, actions.canEditLeaseTerms, simple])
 
   if (data.isPending) return <LoadingState />
-  if (data.error) return <ErrorState error={data.error} />
+  if (data.error) return simple ? <LoadFailed onBack={() => navigate(INPUT_ONLY_HOME)} /> : <ErrorState error={data.error} />
   if (!lease || !summary || !deposit) {
     return (
       <EmptyState
         title="Sewa tidak ditemukan"
         description="Sewa mungkin sudah dihapus atau tautan salah."
         action={
-          <Button variant="outline" onClick={() => navigate('/sewa')}>
-            Kembali ke daftar sewa
+          <Button variant="outline" onClick={() => navigate(simple ? INPUT_ONLY_HOME : '/sewa')}>
+            {simple ? 'Kembali ke awal' : 'Kembali ke daftar sewa'}
           </Button>
         }
       />
@@ -155,7 +230,10 @@ export function LeaseDetailPage() {
   const plannedBadge = planned ? plannedCheckoutBadge(planned, today) : null
   // SPEC 5.4: the room's current rate for the lease's type is the 'harga standar'.
   const standardPrice = roomPriceFor(room, lease.period_type)
-  const openInvoices = openInvoicesSorted(lease.id, leaseInvoices, data.payments)
+  // SPEC 7.38.5: a cancelled stay owes nothing, also not the rest of a part-paid bill (its money stays recorded)
+  const isCancelled = lease.status === 'cancelled'
+  const restOf = (inv: Invoice) => (isCancelled ? 0 : outstandingFor(inv, data.payments))
+  const openInvoices = isCancelled ? [] : openInvoicesSorted(lease.id, leaseInvoices, data.payments)
   // SPEC 7.31: what the tenant still owes = rent + open charges (the summary keeps charges apart)
   const owed = summary.outstanding + summary.chargesOutstanding
   // SPEC 7.33.5: an active lease that still owes something: recording the payment is the main action, the next bill the second
@@ -241,8 +319,8 @@ export function LeaseDetailPage() {
       icon: <Car className="h-4 w-4" />,
       onClick: () => setModal('plate'),
     })
-    // SPEC 7.6: moves the whole billing schedule; owner/admin only (the hook and the database refuse staff too)
-    if (isAdmin) {
+    // SPEC 7.6: moves the whole billing schedule; a correction (the hook and the database refuse other staff too)
+    if (actions.canEditLeaseTerms) {
       menuItems.push({
         label: 'Ubah tanggal mulai',
         hint: 'Salah input tanggal mulai? Semua periode tagihan ikut digeser',
@@ -258,16 +336,17 @@ export function LeaseDetailPage() {
 
   const invoiceMenu = (inv: Invoice): MenuItem[] => {
     const paid = paidAmountFor(inv.id, data.payments)
-    const payable = inv.status !== 'void' && outstandingFor(inv, data.payments) > 0
+    const payable = inv.status !== 'void' && restOf(inv) > 0
     const items: MenuItem[] = [{ label: 'Bayar', icon: <Wallet className="h-4 w-4" />, disabled: !payable, onClick: () => openPay(inv.id) }]
     if (inv.status !== 'void') {
       items.push({ label: 'Kirim tagihan', hint: 'Gambar tagihan ke WhatsApp', icon: <Share2 className="h-4 w-4" />, onClick: () => setShareInvoice(inv) })
     }
     items.push({ label: 'Lihat pembayaran', onClick: () => setPaymentsFilter(inv.id) })
-    if (isAdmin && inv.status !== 'void') {
+    if (actions.canUpdateInvoices && inv.status !== 'void') {
+      const history = isAdmin ? ' · riwayat' : ''
       items.push({
         label: 'Ubah',
-        hint: isChargeInvoice(inv) ? 'Keterangan, jumlah, diskon · riwayat' : 'Harga sewa, listrik, denda, diskon, catatan · riwayat',
+        hint: `${isChargeInvoice(inv) ? 'Keterangan, jumlah, diskon' : 'Harga sewa, listrik, denda, diskon, catatan'}${history}`,
         onClick: () => {
           setEditInvoice(inv)
           setModal('edit')
@@ -320,7 +399,7 @@ export function LeaseDetailPage() {
       header: 'Sisa',
       align: 'right',
       render: (inv) => {
-        const rest = outstandingFor(inv, data.payments)
+        const rest = restOf(inv)
         return <span className={clsx(rest > 0 && 'font-medium text-red-700')}>{formatRupiah(rest)}</span>
       },
     },
@@ -336,7 +415,7 @@ export function LeaseDetailPage() {
   const shownPayments = paymentsFilter ? leasePayments.filter((p) => p.invoice_id === paymentsFilter) : leasePayments
   const invoiceNumber = (invId: string | null) => leaseInvoices.find((i) => i.id === invId)?.invoice_number
 
-  return (
+  const pageBody = (
     <>
       <div className="mb-2">
         <BackLink to="/sewa" className="inline-flex items-center gap-1 text-sm text-slate-600 hover:text-brand-700">
@@ -351,9 +430,6 @@ export function LeaseDetailPage() {
             <span aria-hidden>·</span>
             {!tenant ? (
               <span>Penyewa tidak ditemukan</span>
-            ) : inputOnly ? (
-              // a "Hanya input" member cannot open the Penyewa pages
-              <span className="font-medium">{tenant.full_name}</span>
             ) : (
               <Link to={`/penyewa/${tenant.id}`} className="font-medium text-brand-700 hover:underline">
                 {tenant.full_name}
@@ -403,6 +479,12 @@ export function LeaseDetailPage() {
                 onClick={() => openNextInvoice(false)}
               >
                 Buat tagihan berikutnya
+              </Button>
+            )}
+            {/* SPEC 7.37: owner/admin and staff with "Boleh koreksi harga & tanggal", also after the check-out */}
+            {actions.canEditLeaseTerms && lease.status !== 'cancelled' && (
+              <Button variant="outline" icon={<Pencil className="h-4 w-4" />} onClick={() => setModal('correct')}>
+                Koreksi harga / tanggal
               </Button>
             )}
             <ActionMenu items={menuItems} label="Aksi sewa" trigger={<span className="inline-flex h-10 items-center rounded-lg border border-slate-300 bg-white px-3 text-sm font-medium text-slate-800 hover:bg-slate-50">Lainnya ▾</span>} />
@@ -512,7 +594,7 @@ export function LeaseDetailPage() {
           <ul className="divide-y divide-slate-100 lg:hidden">
             {leaseInvoices.length === 0 && <li className="px-4 py-8 text-center text-sm text-slate-500">Belum ada tagihan untuk sewa ini.</li>}
             {leaseInvoices.map((inv) => {
-              const rest = outstandingFor(inv, data.payments)
+              const rest = restOf(inv)
               return (
                 <li key={inv.id} className="flex items-start gap-2 px-4 py-2.5">
                   <div className="min-w-0 flex-1">
@@ -536,7 +618,7 @@ export function LeaseDetailPage() {
                     <p className="mt-0.5 text-sm tabular-nums">
                       <span className="text-slate-800">{formatRupiah(inv.total_amount)}</span>
                       {inv.status !== 'void' && (
-                        <span className={clsx('ml-2', rest > 0 ? 'font-medium text-red-700' : 'text-emerald-700')}>{rest > 0 ? `sisa ${formatRupiah(rest)}` : 'lunas'}</span>
+                        <span className={clsx('ml-2', rest > 0 ? 'font-medium text-red-700' : 'text-emerald-700')}>{rest > 0 ? `sisa ${formatRupiah(rest)}` : isCancelled && inv.status !== 'paid' ? 'tidak ditagih lagi' : 'lunas'}</span>
                       )}
                     </p>
                   </div>
@@ -600,7 +682,7 @@ export function LeaseDetailPage() {
                       />
                     </div>
                     <span className={clsx('shrink-0 tabular-nums font-semibold', p.kind === 'deposit' ? 'text-slate-700' : 'text-emerald-700')}>{formatRupiah(p.amount)}</span>
-                    {isAdmin && (
+                    {actions.canUpdatePayments && (
                       <button type="button" aria-label="Ubah pembayaran" onClick={() => setEditPayment(p)} className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-brand-700">
                         <Pencil className="h-4 w-4" />
                       </button>
@@ -640,8 +722,7 @@ export function LeaseDetailPage() {
                       <p className="font-medium text-slate-900">{a.name}</p>
                       <p className="text-xs text-slate-500">{describeAddon(a)}</p>
                     </div>
-                    {/* a "Hanya input" member records; removing is not theirs */}
-                    {isActive && !inputOnly && (
+                    {isActive && (
                       <button type="button" aria-label={`Hapus add-on ${a.name}`} onClick={() => setConfirm({ kind: 'remove-addon', addon: a })} className="rounded-lg p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600">
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -654,6 +735,38 @@ export function LeaseDetailPage() {
         </Card>
       </div>
 
+    </>
+  )
+
+  const may = simple ? simpleStayActions(lease, leaseInvoices, data.payments, actions.canEditLeaseTerms, today) : null
+  // SPEC 7.38: her screen, sheets and sentences name the kos too when two kos are shown
+  const roomName = room && simple ? roomWithKos(room, properties, propertyFilterIds) : room?.name
+  const namedRoom = room && roomName !== room.name ? { ...room, name: roomName! } : room
+  /** "Kamar D10 · Nama": a wrong card tapped is seen in the title of every sheet of the short view */
+  const about = [`Kamar ${roomName ?? '?'}`, tenant?.full_name].filter(Boolean).join(' · ')
+
+  return (
+    <>
+      {may ? (
+        <SimpleLeaseView
+          lease={lease}
+          roomName={roomName ?? '?'}
+          tenantName={tenant?.full_name}
+          owed={owed}
+          depositHeld={deposit.held}
+          addons={addons}
+          onPay={may.pay ? () => openPay() : null}
+          onPayNext={may.payNext ? () => openNextInvoice(true) : null}
+          deposit={may.deposit ? { due: deposit.shortfall, onReceive: () => setModal('deposit') } : null}
+          onCharge={may.charge ? () => setModal('charge') : null}
+          onCheckout={may.checkout ? () => setModal('checkout') : null}
+          onCorrect={may.correct ? () => setModal('correct') : null}
+          onEditPayments={may.editPayments ? () => setModal('payments') : null}
+        />
+      ) : (
+        pageBody
+      )}
+
       {/* Modals */}
       <PaymentModal
         open={modal === 'pay'}
@@ -664,6 +777,7 @@ export function LeaseDetailPage() {
         expenses={data.expenses}
         property={property}
         room={room}
+        roomLabel={roomName}
         tenant={tenant}
         actions={actions}
         defaultInvoiceId={payInvoiceId}
@@ -671,6 +785,7 @@ export function LeaseDetailPage() {
       <DepositModal
         open={modal === 'deposit'}
         onClose={() => {
+          dropSheetNote()
           setModal(depositFromCheckout ? 'checkout' : null)
           setDepositFromCheckout(false)
         }}
@@ -678,21 +793,29 @@ export function LeaseDetailPage() {
         payments={data.payments}
         expenses={data.expenses}
         actions={actions}
+        roomName={roomName}
+        tenantName={tenant?.full_name}
+        partOfCheckout={depositFromCheckout}
       />
       {/* the fresh bill opens straight in the share modal so the owner can send it in one tap */}
       <NextInvoiceModal
         open={modal === 'invoice'}
-        onClose={() => setModal(null)}
+        onClose={() => {
+          dropSheetNote()
+          setModal(null)
+        }}
         lease={lease}
-        room={room}
+        room={namedRoom}
         addons={addons}
         leaseInvoices={leaseInvoices}
         orgInvoices={data.invoices}
         payments={data.payments}
         expenses={data.expenses}
         actions={actions}
-        onCreated={setShareInvoice}
+        // sending a bill is not theirs, also when the payment made with it failed
+        onCreated={simple ? undefined : setShareInvoice}
         payNow={payNow}
+        tenantName={tenant?.full_name}
       />
       {sharedInvoice && (
         <InvoiceShareModal
@@ -707,15 +830,30 @@ export function LeaseDetailPage() {
           leaseAddons={addons}
         />
       )}
-      <EditInvoiceModal open={modal === 'edit'} onClose={() => setModal(null)} invoice={editInvoice} payments={data.payments} actions={actions} />
+      {may?.editPayments && modal === 'payments' && !editPayment && (
+        <SimplePaymentList
+          title={`Ubah pembayaran · ${about}`}
+          payments={stayPayments(lease, leaseInvoices, data.payments)}
+          invoices={leaseInvoices}
+          onPick={setEditPayment}
+          onClose={() => setModal(null)}
+        />
+      )}
       <EditPaymentModal
         payment={editPayment}
+        // back to the list it was picked from (the short view); saved, that list goes too
         onClose={() => setEditPayment(null)}
+        onSaved={() => {
+          setEditPayment(null)
+          setModal(null)
+        }}
         lease={lease}
         invoices={leaseInvoices}
         payments={data.payments}
         expenses={data.expenses}
         actions={actions}
+        roomName={roomName}
+        tenantName={tenant?.full_name}
       />
       <CheckoutModal
         open={modal === 'checkout'}
@@ -725,9 +863,15 @@ export function LeaseDetailPage() {
             toast.error(`Pindah ke kamar ${pendingMove.room.name} sudah dicatat, tetapi check-out ${formatDate(pendingMove.newStart, 'd MMM')} dan sewa baru belum: lakukan Check-out, lalu Sewa Baru.`)
           }
           moveDoneRef.current = false
+          dropSheetNote()
           setModal(null)
           setPendingMove(null)
+          setLinkedCheckout(undefined)
+          setDepositSaidKept(false)
+          if (!pendingMove) leaveToList()
         }}
+        roomName={roomName}
+        tenantName={tenant?.full_name}
         notice={
           pendingMove?.mode === 'useFirst'
             ? `Langkah 2 dari 3: check-out sewa lama tanggal ${formatDate(pendingMove.newStart, 'd MMM')} (sehari setelah malam terbayar terakhir). Sesudahnya form Sewa Baru terbuka.`
@@ -735,7 +879,8 @@ export function LeaseDetailPage() {
               ? `Sisa ${pendingMove.unusedNights} malam terbayar (${formatRupiah(pendingMove.credit)}) dipotong dari tagihan sewa baru: jangan dicatat lagi sebagai Pengembalian Sewa.`
               : undefined
         }
-        initialDate={pendingMove?.newStart}
+        initialDate={pendingMove?.newStart ?? linkedCheckout}
+        depositSaidKept={depositSaidKept}
         // SPEC 7.22: the second step of a move that changes the kind of stay: the new lease, in the Sewa baru form
         onDone={(checkoutDate) => {
           if (!pendingMove) return
@@ -766,97 +911,124 @@ export function LeaseDetailPage() {
         <ChargeModal
           lease={lease}
           tenantName={tenant?.full_name ?? 'Penyewa'}
-          roomName={room?.name ?? '?'}
+          roomName={roomName ?? '?'}
           orgInvoices={data.invoices}
           payments={data.payments}
           expenses={data.expenses}
           actions={actions}
+          partOfCheckout={chargeFromCheckout}
           onClose={() => {
+            dropSheetNote()
             // back to the checkout sheet when it was opened from there, so the settlement sees the open charge
             setModal(chargeFromCheckout && isActive ? 'checkout' : null)
             setChargeFromCheckout(false)
           }}
         />
       )}
-      <CancelLeaseModal open={modal === 'cancel'} onClose={() => setModal(null)} lease={lease} invoices={leaseInvoices} payments={data.payments} expenses={data.expenses} actions={actions} />
-      <MoveRoomModal
-        open={modal === 'move'}
-        onClose={() => setModal(null)}
-        lease={lease}
-        rooms={data.rooms}
-        leases={data.leases}
-        currentRoom={room}
-        actions={actions}
-        invoices={leaseInvoices}
-        payments={data.payments}
-        onChangeType={async (move) => {
-          // SPEC 7.24 "Pakai dulu": the tenant changes rooms now on this lease and uses up the paid nights there; the
-          // check-out that follows is dated the day after the last paid night
-          if (move.mode === 'useFirst') {
-            try {
-              await actions.moveRoom(lease, room, move.room, null, move.date, { checkoutFollows: true })
-              toast.success(`Pindah ke kamar ${move.room.name} dicatat. Lanjut: check-out ${formatDate(move.newStart, 'd MMM')}, lalu sewa baru.`)
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : 'Gagal memindahkan kamar.')
-              return
-            }
-          }
-          setPendingMove(move)
-          setModal('checkout')
-        }}
-      />
-      <AddonModal open={modal === 'addon'} onClose={() => setModal(null)} lease={lease} catalog={data.addonCatalog} actions={actions} />
-      {modal === 'keluar' && isActive && (
-        <PlannedCheckoutModal lease={lease} tenantName={tenant?.full_name ?? 'Penyewa'} roomName={room?.name ?? '?'} actions={actions} onClose={() => setModal(null)} />
-      )}
-      {modal === 'plate' && isActive && (
-        <VehiclePlateModal lease={lease} tenantName={tenant?.full_name ?? 'Penyewa'} roomName={room?.name ?? '?'} actions={actions} onClose={() => setModal(null)} />
-      )}
-      {modal === 'redate' && isActive && isAdmin && (
-        <RedateLeaseModal
-          onClose={() => setModal(null)}
+      {modal === 'correct' && actions.canEditLeaseTerms && lease.status !== 'cancelled' && (
+        <CorrectionModal
+          onClose={() => {
+            dropSheetNote()
+            setModal(null)
+            leaveToList()
+          }}
           lease={lease}
           invoices={leaseInvoices}
           payments={data.payments}
+          expenses={data.expenses}
+          addons={addons}
           leases={data.leases}
           tenants={data.tenants}
+          room={namedRoom}
           actions={actions}
         />
       )}
 
-      <ConfirmDialog
-        open={confirm?.kind === 'void-invoice'}
-        onClose={() => setConfirm(null)}
-        onConfirm={runConfirm}
-        loading={busy}
-        title="Batalkan tagihan?"
-        confirmLabel="Batalkan tagihan"
-        message={confirm?.kind === 'void-invoice' ? `Tagihan ${confirm.invoice.invoice_number} akan ditandai Dibatalkan. Nomor tagihan tetap tercatat dan tidak dipakai ulang.` : ''}
-      />
-      <ConfirmDialog
-        open={confirm?.kind === 'delete-invoice'}
-        onClose={() => setConfirm(null)}
-        onConfirm={runConfirm}
-        loading={busy}
-        title="Hapus tagihan?"
-        message={confirm?.kind === 'delete-invoice' ? `Tagihan ${confirm.invoice.invoice_number} akan dihapus permanen. Lebih disarankan membatalkan tagihan agar nomor tidak dipakai ulang.` : ''}
-      />
-      <ConfirmDialog
-        open={confirm?.kind === 'delete-payment'}
-        onClose={() => setConfirm(null)}
-        onConfirm={runConfirm}
-        loading={busy}
-        title="Hapus pembayaran?"
-        message={confirm?.kind === 'delete-payment' ? `Pembayaran ${formatRupiah(confirm.payment.amount)} tanggal ${formatDate(confirm.payment.paid_at)} akan dihapus dan status tagihan dihitung ulang.` : ''}
-      />
-      <ConfirmDialog
-        open={confirm?.kind === 'remove-addon'}
-        onClose={() => setConfirm(null)}
-        onConfirm={runConfirm}
-        loading={busy}
-        title="Hapus add-on?"
-        message={confirm?.kind === 'remove-addon' ? `Add-on ${confirm.addon.name} tidak akan ditagihkan lagi mulai tagihan berikutnya. Tagihan yang sudah ada tidak berubah.` : ''}
-      />
+      {/* SPEC 7.38: what only the detailed page offers: never for a "Hanya input" member, whatever opened it */}
+      {!simple && (
+        <>
+          <EditInvoiceModal open={modal === 'edit'} onClose={() => setModal(null)} invoice={editInvoice} payments={data.payments} actions={actions} roomName={room?.name} tenantName={tenant?.full_name} />
+          <CancelLeaseModal open={modal === 'cancel'} onClose={() => setModal(null)} lease={lease} invoices={leaseInvoices} payments={data.payments} expenses={data.expenses} actions={actions} />
+          <MoveRoomModal
+            open={modal === 'move'}
+            onClose={() => setModal(null)}
+            lease={lease}
+            rooms={data.rooms}
+            leases={data.leases}
+            currentRoom={room}
+            tenantName={tenant?.full_name}
+            actions={actions}
+            invoices={leaseInvoices}
+            payments={data.payments}
+            onChangeType={async (move) => {
+              // SPEC 7.24 "Pakai dulu": the tenant changes rooms now on this lease and uses up the paid nights there; the
+              // check-out that follows is dated the day after the last paid night
+              if (move.mode === 'useFirst') {
+                try {
+                  await actions.moveRoom(lease, room, move.room, null, move.date, { checkoutFollows: true })
+                  toast.success(`Pindah ke kamar ${move.room.name} dicatat. Lanjut: check-out ${formatDate(move.newStart, 'd MMM')}, lalu sewa baru.`)
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : 'Gagal memindahkan kamar.')
+                  return
+                }
+              }
+              setPendingMove(move)
+              setModal('checkout')
+            }}
+          />
+          <AddonModal open={modal === 'addon'} onClose={() => setModal(null)} lease={lease} catalog={data.addonCatalog} actions={actions} />
+          {modal === 'keluar' && isActive && (
+            <PlannedCheckoutModal lease={lease} tenantName={tenant?.full_name ?? 'Penyewa'} roomName={room?.name ?? '?'} actions={actions} onClose={() => setModal(null)} />
+          )}
+          {modal === 'plate' && isActive && (
+            <VehiclePlateModal lease={lease} tenantName={tenant?.full_name ?? 'Penyewa'} roomName={room?.name ?? '?'} actions={actions} onClose={() => setModal(null)} />
+          )}
+          {modal === 'redate' && isActive && actions.canEditLeaseTerms && (
+            <RedateLeaseModal
+              onClose={() => setModal(null)}
+              lease={lease}
+              invoices={leaseInvoices}
+              payments={data.payments}
+              leases={data.leases}
+              tenants={data.tenants}
+              actions={actions}
+            />
+          )}
+          <ConfirmDialog
+            open={confirm?.kind === 'void-invoice'}
+            onClose={() => setConfirm(null)}
+            onConfirm={runConfirm}
+            loading={busy}
+            title="Batalkan tagihan?"
+            confirmLabel="Batalkan tagihan"
+            message={confirm?.kind === 'void-invoice' ? `Tagihan ${confirm.invoice.invoice_number} akan ditandai Dibatalkan. Nomor tagihan tetap tercatat dan tidak dipakai ulang.` : ''}
+          />
+          <ConfirmDialog
+            open={confirm?.kind === 'delete-invoice'}
+            onClose={() => setConfirm(null)}
+            onConfirm={runConfirm}
+            loading={busy}
+            title="Hapus tagihan?"
+            message={confirm?.kind === 'delete-invoice' ? `Tagihan ${confirm.invoice.invoice_number} akan dihapus permanen. Lebih disarankan membatalkan tagihan agar nomor tidak dipakai ulang.` : ''}
+          />
+          <ConfirmDialog
+            open={confirm?.kind === 'delete-payment'}
+            onClose={() => setConfirm(null)}
+            onConfirm={runConfirm}
+            loading={busy}
+            title="Hapus pembayaran?"
+            message={confirm?.kind === 'delete-payment' ? `Pembayaran ${formatRupiah(confirm.payment.amount)} tanggal ${formatDate(confirm.payment.paid_at)} akan dihapus dan status tagihan dihitung ulang.` : ''}
+          />
+          <ConfirmDialog
+            open={confirm?.kind === 'remove-addon'}
+            onClose={() => setConfirm(null)}
+            onConfirm={runConfirm}
+            loading={busy}
+            title="Hapus add-on?"
+            message={confirm?.kind === 'remove-addon' ? `Add-on ${confirm.addon.name} tidak akan ditagihkan lagi mulai tagihan berikutnya. Tagihan yang sudah ada tidak berubah.` : ''}
+          />
+        </>
+      )}
     </>
   )
 }

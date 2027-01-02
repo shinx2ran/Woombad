@@ -9,7 +9,7 @@ import { droppedScanUsage, insertPolicy, isStandaloneInsert, queueInsert, queueU
 import { getOutbox, Outbox, OfflineRefusedError, overlayRow, overlayRows, type OutboxEntry } from '../offline/outbox'
 import { OutboxSync, type SyncOptions } from '../offline/sync'
 import { isProofFile } from './proofFiles'
-import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 
 /**
  * The rows of a queueable table get their id on the device (the feature layer leaves it to the database). Without it a
@@ -340,10 +340,20 @@ export class OfflineRepo implements Repo {
   setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void> {
     return this.onlineOnly(() => this.remote.setMemberInputOnly(orgId, userId, inputOnly))
   }
+  setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void> {
+    return this.onlineOnly(() => this.remote.setMemberCanCorrect(orgId, userId, value))
+  }
   removeMember(orgId: string, userId: string): Promise<void> {
     return this.onlineOnly(() => this.remote.removeMember(orgId, userId))
   }
   redateLease(input: RedateLeaseInput, orgId?: string): Promise<void> {
     return this.onlineOnly(() => this.remote.redateLease(input, orgId))
+  }
+  reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string, orgId?: string): Promise<void> {
+    return this.onlineOnly(() => this.remote.reviseCheckout(leaseId, expectedCheckout, newCheckout, orgId))
+  }
+
+  cancelMistakenCheckin(leaseId: string, expectedStart: string, orgId?: string): Promise<CancelCheckinResult> {
+    return this.onlineOnly(() => this.remote.cancelMistakenCheckin(leaseId, expectedStart, orgId))
   }
 }

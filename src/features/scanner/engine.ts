@@ -34,3 +34,30 @@ export function effectiveEngine(chosen: ScanEngine, online: boolean): { engine: 
   if (chosen === 'claude' && !online) return { engine: 'tesseract', fallback: 'offline' }
   return { engine: chosen, fallback: null }
 }
+
+/** A reader the caller has fixed: no switch, no organisation default, and never a fallback to the other reader. */
+export type EngineLock = 'claude'
+
+export type ScanPlan =
+  /** read with `engine`; `switchable`: the person may pick the other reader for this scan */
+  | { status: 'read'; engine: ScanEngine; fallback: EngineFallback; switchable: boolean }
+  /** locked to Claude and offline: no photo is read at all (the on-device reader is not even loaded) */
+  | { status: 'no_signal' }
+
+/**
+ * What the scanner may do now. Without a lock: the reader picked for this scan (else the organisation's default), with
+ * the on-device fallback offline. With a lock: that reader or nothing. Mode Demo's Claude is a sample that needs no
+ * network, so it counts as online.
+ */
+export function planScan(input: {
+  lock?: EngineLock
+  /** picked with the switch for this scan; null = none */
+  chosen: ScanEngine | null
+  orgDefault: ScanEngine
+  online: boolean
+  demo: boolean
+}): ScanPlan {
+  const reachable = input.online || input.demo
+  if (input.lock) return reachable ? { status: 'read', engine: input.lock, fallback: null, switchable: false } : { status: 'no_signal' }
+  return { status: 'read', ...effectiveEngine(input.chosen ?? input.orgDefault, reachable), switchable: true }
+}

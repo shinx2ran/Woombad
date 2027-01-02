@@ -75,7 +75,7 @@ const MONEY_COLUMNS = new Set([
 const IGNORED_COLUMNS = new Set(['id', 'org_id', 'created_at', 'updated_at', 'created_by'])
 
 /** Long free text: say that it changed instead of quoting it. */
-const TEXT_COLUMNS = new Set(['notes'])
+const TEXT_COLUMNS = new Set(['notes', 'tenant_prefill'])
 
 /**
  * Ends of a stay, stored as the LAST NIGHT: shown as the check-out day, last night + 1 (SPEC 7.3). checkout_date is
@@ -112,6 +112,7 @@ const COLUMN_LABEL: Record<string, string> = {
   billing: 'Penagihan',
   role: 'Peran',
   input_only: 'Hanya input',
+  can_correct: 'Boleh koreksi harga & tanggal',
   paid_at: 'Tanggal bayar',
   expense_date: 'Tanggal',
   start_date: 'Mulai',
@@ -144,6 +145,7 @@ const COLUMN_LABEL: Record<string, string> = {
   floor: 'Lantai',
   phone: 'HP',
   nik: 'NIK',
+  tenant_prefill: 'Data scan KTP',
   id_type: 'Jenis identitas',
   id_number: 'Nomor identitas',
   nationality: 'Kewarganegaraan',

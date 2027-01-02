@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MemberRole } from '../../../types/db'
-import { canChangeRole, canRemoveMember, canSetInputOnly, isInvitationExpired } from './permissions'
+import { CAN_CORRECT_HELP, INPUT_ONLY_HELP, ROLE_OPTION, canChangeRole, canRemoveMember, canSetCanCorrect, canSetInputOnly, isInvitationExpired } from './permissions'
 
 const m = (user_id: string, role: MemberRole) => ({ user_id, role })
 
@@ -50,11 +50,39 @@ describe('canSetInputOnly', () => {
   })
 })
 
+describe('canSetCanCorrect', () => {
+  it('owners and admins flag staff members, never themselves, admins or owners', () => {
+    expect(canSetCanCorrect('owner', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetCanCorrect('admin', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetCanCorrect('staff', m('s2', 'staff'), 'me')).toBe(false)
+    expect(canSetCanCorrect('owner', m('a', 'admin'), 'me')).toBe(false)
+    expect(canSetCanCorrect('admin', m('me', 'staff'), 'me')).toBe(false)
+  })
+
+  it('the staff role says saved prices are fixed unless the owner allows a correction', () => {
+    expect(ROLE_OPTION.staff.description).toContain('Harga yang sudah disimpan tidak bisa diubah, kecuali pemilik mengizinkan koreksi.')
+  })
+})
+
 describe('isInvitationExpired', () => {
   const now = new Date('2026-10-12T10:00:00Z')
   it('compares the expiry timestamp with now', () => {
     expect(isInvitationExpired({ expires_at: '2026-10-19T10:00:00Z' }, now)).toBe(false)
     expect(isInvitationExpired({ expires_at: '2026-10-12T10:00:00Z' }, now)).toBe(true)
     expect(isInvitationExpired({ expires_at: '2026-10-05T10:00:00+00:00' }, now)).toBe(true)
+  })
+})
+
+// the owner grants the two switches by these words (SPEC 7.37, 7.38)
+describe('the help of the two switches', () => {
+  it('"Boleh koreksi" names money received and cancelling a check-in too', () => {
+    expect(CAN_CORRECT_HELP).toMatch(/uang yang sudah tercatat diterima \(hanya selama sewanya masih berjalan\)/)
+    expect(CAN_CORRECT_HELP).toMatch(/membatalkan check-in yang salah \(paling lama 7 hari\)/)
+  })
+
+  it('"Hanya input" names everything such a member records', () => {
+    for (const word of ['tempel pesan', 'check-in', 'check-out', 'pembayaran', 'perpanjang', 'biaya tambahan', 'daftar tunggu', 'pengeluaran']) {
+      expect(INPUT_ONLY_HELP).toContain(word)
+    }
   })
 })

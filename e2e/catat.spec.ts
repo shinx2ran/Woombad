@@ -11,7 +11,8 @@ const cards = (page: Page) => page.getByTestId('intake-card')
 const box = (page: Page) => page.getByLabel('Pesan', { exact: true })
 const mine = (page: Page) => page.getByTestId('chat-user')
 const answers = (page: Page) => page.getByTestId('chat-assistant')
-const sendButton = (page: Page) => page.getByRole('button', { name: 'Kirim', exact: true })
+// "Kirim pesan" is the worded button of a "Hanya input" member (SPEC 7.38)
+const sendButton = (page: Page) => page.getByRole('button', { name: /^Kirim( pesan)?$/ })
 
 /** a 1×1 picture standing for the photo of a receipt */
 const PHOTO = {
@@ -130,6 +131,9 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await expect(out).toContainText('Sewa aktif: Budi Santoso')
     await out.getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
+    // the lease opens with its check-out sheet
+    await expect(page.getByRole('dialog').getByRole('heading', { name: 'Checkout penyewa' })).toBeVisible()
+    await page.getByRole('dialog').getByRole('button', { name: 'Batal' }).click()
     await expect(page.getByRole('heading', { name: 'Kamar A1' })).toBeVisible()
   })
 
@@ -169,6 +173,10 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await save.click()
     await page.getByRole('dialog').getByRole('checkbox', { name: /^Uang Rp.+ sudah saya terima/ }).check()
     await page.getByRole('dialog').getByRole('button', { name: /^Simpan · terima Rp/ }).click()
+    // SPEC 7.38: the entry in one sentence first, then "Tersimpan"
+    await expect(page.getByRole('dialog').getByTestId('confirm-sentence')).toContainText('Kamar A3')
+    await page.getByRole('dialog').getByRole('button', { name: 'Simpan', exact: true }).click()
+    await page.getByTestId('saved-screen').getByRole('button', { name: 'Kembali ke awal' }).click()
     await expect(answers(page).filter({ hasText: 'Tersimpan: check-in kamar A3, Imran' })).toBeVisible()
     await page.goto('/pengaturan/riwayat-catat')
     await page.waitForURL(/\/catat$/)
@@ -274,8 +282,6 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
     await second.getByLabel('Pilih kamar').selectOption({ label: 'A1 · Kos Melati' })
     await second.getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
-    await page.getByText('Lainnya ▾').click()
-    await page.getByRole('menuitem', { name: /^Checkout/ }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Selesaikan checkout' }).click()
     await expect(page.getByText('Checkout dicatat. Sewa selesai.')).toBeVisible()
 
@@ -294,16 +300,18 @@ test.describe('Catat: percakapan (SPEC 7.36)', () => {
 
   test('a "Hanya input" member has no "Hapus add-on" button on a lease', async ({ page }) => {
     const remove = page.getByRole('button', { name: 'Hapus add-on Parkir motor' })
-    const openLease = async () => {
-      await send(page, 'a1 checkout hari ini')
-      await cards(page).first().getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
-      await page.waitForURL(/\/sewa\/[^/]+$/)
-      await expect(page.getByText('Parkir motor')).toBeVisible()
-    }
     await asInputOnly(page, true)
     await page.goto('/dashboard')
     await page.waitForURL(/\/catat$/)
-    await openLease()
+    await send(page, 'a1 checkout hari ini')
+    await cards(page).first().getByRole('button', { name: 'Buka sewa untuk check-out' }).click()
+    await page.waitForURL(/\/sewa\/[^/]+$/)
+    const lease = new URL(page.url()).pathname
+    // SPEC 7.38: a "Hanya input" sheet has "Kembali" at the top, no "Batal" in its footer
+    await page.getByRole('dialog').getByRole('button', { name: 'Kembali' }).click()
+    await page.goto(lease)
+    await expect(page.getByTestId('lease-simple').getByRole('button', { name: 'Tambah biaya' })).toBeVisible()
+    await expect(page.getByText('Parkir motor')).toBeVisible()
     await expect(remove).toHaveCount(0)
 
     await asInputOnly(page, false)

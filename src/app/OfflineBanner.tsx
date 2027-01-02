@@ -14,6 +14,8 @@ async function readLastFullSync(): Promise<string | null> {
 }
 
 const linkClass = 'shrink-0 font-semibold underline underline-offset-2'
+/** SPEC 7.38, "Hanya input": a button of its own under the words, never a small underlined word */
+const bigLinkClass = 'flex min-h-14 w-full items-center justify-center rounded-lg bg-brand-800 px-4 text-xl font-semibold text-white'
 
 /**
  * Mode Online (SPEC 7.35): the screens show the copy of the data kept on this device. Without a connection (the browser
@@ -23,7 +25,7 @@ const linkClass = 'shrink-0 font-semibold underline underline-offset-2'
  * server refused are held there for the user's decision (warning style). Never in Mode Demo.
  */
 export function OfflineBanner({ readLastSync = readLastFullSync }: { readLastSync?: () => Promise<string | null> }) {
-  const { isLocalMode } = useOrg()
+  const { isLocalMode, inputOnly } = useOrg()
   const online = useOnline()
   const server = useServerStatus()
   const queue = useSyncState(!isLocalMode)
@@ -65,20 +67,20 @@ export function OfflineBanner({ readLastSync = readLastFullSync }: { readLastSyn
         </div>
       )}
       {showPending && (
-        <div role="status" className="flex items-center gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
+        <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-900">
           <CloudUpload className="h-5 w-5 shrink-0" aria-hidden />
           <p className="min-w-0 flex-1">{queue.pending} catatan belum terkirim</p>
-          <Link to={OUTBOX_PATH} className={linkClass}>
-            Lihat
+          <Link to={OUTBOX_PATH} className={inputOnly ? bigLinkClass : linkClass}>
+            {inputOnly ? 'Lihat yang belum terkirim' : 'Lihat'}
           </Link>
         </div>
       )}
       {showHeld && (
-        <div role="status" className="flex items-center gap-3 rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 text-sm text-orange-900">
+        <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-orange-300 bg-orange-50 px-3 py-2 text-sm text-orange-900">
           <AlertTriangle className="h-5 w-5 shrink-0" aria-hidden />
           <p className="min-w-0 flex-1">{queue.held} catatan ditahan: perlu keputusan Anda</p>
-          <Link to={OUTBOX_PATH} className={linkClass}>
-            Lihat
+          <Link to={OUTBOX_PATH} className={inputOnly ? bigLinkClass : linkClass}>
+            {inputOnly ? 'Lihat yang ditahan' : 'Lihat'}
           </Link>
         </div>
       )}

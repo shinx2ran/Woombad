@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AlertTriangle, CalendarX2 } from 'lucide-react'
-import { Button, Input, Modal, useToast } from '../../components/ui'
+import { CancelButton, Button, Input, Modal, useToast } from '../../components/ui'
 import type { Lease } from '../../types/db'
 import { formatCheckout, formatDate, todayISO } from '../../lib/format'
 import { defaultPlannedCheckout, plannedCheckoutError, plannedCheckoutNote } from './leaseUtils'
@@ -56,9 +56,9 @@ export function PlannedCheckoutModal({ lease, tenantName, roomName, actions, ini
       title={`Rencana keluar · Kamar ${roomName}`}
       footer={
         <>
-          <Button variant="ghost" size="lg" onClick={onClose}>
+          <CancelButton size="lg" onClick={onClose}>
             Batal
-          </Button>
+          </CancelButton>
           <Button size="lg" onClick={() => void run(day)} loading={saving === 'save'} disabled={Boolean(error) || saving !== null || day === current}>
             Simpan
           </Button>

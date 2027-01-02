@@ -51,6 +51,7 @@ function fakeRepo(members: OrganizationMember[], invitations: Invitation[] = [])
     createInvitation: vi.fn(async () => ({ code: 'ABCD-EFGH', expiresAt: '2099-10-19T12:00:00Z' })),
     setMemberRole: vi.fn(async () => undefined),
     setMemberInputOnly: vi.fn(async () => undefined),
+    setMemberCanCorrect: vi.fn(async () => undefined),
     removeMember: vi.fn(async () => undefined),
   }
 }
@@ -125,7 +126,8 @@ describe('MembersCard', () => {
   it('offers "Hanya input" for staff members only and saves it at once', async () => {
     const repo = setup({ role: 'owner', members: [OWNER, ADMIN, STAFF] })
     const toggle = (await screen.findByRole('switch', { name: 'Hanya input: penjaga@contoh.id' })) as HTMLInputElement
-    expect(screen.getAllByRole('switch')).toHaveLength(1)
+    // the two switches of the one staff member
+    expect(screen.getAllByRole('switch')).toHaveLength(2)
     expect(toggle.checked).toBe(false)
     expect(screen.getByText(/Hanya bisa mencatat: tempel pesan/)).toBeTruthy()
 
@@ -145,6 +147,34 @@ describe('MembersCard', () => {
     expect((await screen.findByRole('alert')).textContent).toBe('Hanya pemilik/admin yang dapat mengatur akses anggota.')
     expect(repo.setMemberInputOnly).toHaveBeenCalledWith('s', false)
     await waitFor(() => expect(toggle.checked).toBe(true))
+  })
+
+  it('offers "Boleh koreksi harga & tanggal" for staff members only and saves it at once', async () => {
+    const repo = setup({ role: 'owner', members: [OWNER, ADMIN, STAFF] })
+    const toggle = (await screen.findByRole('switch', { name: 'Boleh koreksi harga & tanggal: penjaga@contoh.id' })) as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+    expect(screen.queryByRole('switch', { name: 'Boleh koreksi harga & tanggal: istri@contoh.id' })).toBeNull()
+    expect(screen.getByText(/Boleh membetulkan harga, deposit, tanggal masuk dan tanggal keluar yang sudah tersimpan/)).toBeTruthy()
+
+    fireEvent.click(toggle)
+    await waitFor(() => expect(repo.setMemberCanCorrect).toHaveBeenCalledWith('s', true))
+    expect(repo.setMemberInputOnly).not.toHaveBeenCalled()
+    expect(await screen.findByText('penjaga@contoh.id sekarang boleh mengoreksi harga & tanggal.')).toBeTruthy()
+  })
+
+  it('takes the permission to correct back', async () => {
+    const repo = setup({ role: 'admin', members: [OTHER_OWNER, member('me', 'saya@contoh.id', 'admin'), { ...STAFF, can_correct: true }] })
+    const toggle = (await screen.findByRole('switch', { name: 'Boleh koreksi harga & tanggal: penjaga@contoh.id' })) as HTMLInputElement
+    expect(toggle.checked).toBe(true)
+    fireEvent.click(toggle)
+    await waitFor(() => expect(repo.setMemberCanCorrect).toHaveBeenCalledWith('s', false))
+    expect(await screen.findByText('penjaga@contoh.id tidak lagi boleh mengoreksi harga & tanggal.')).toBeTruthy()
+  })
+
+  it('shows staff no switches', async () => {
+    setup({ role: 'staff', members: [OTHER_OWNER, member('me', 'saya@contoh.id', 'staff'), STAFF] })
+    await screen.findByText('penjaga@contoh.id')
+    expect(screen.queryAllByRole('switch')).toEqual([])
   })
 
   it('creates a code and offers WhatsApp, link and code copy', async () => {

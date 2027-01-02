@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { SLOW_SERVER_MESSAGE } from './networkError'
 import { clearOfflineData } from './offline/userData'
 
 const url = import.meta.env.VITE_SUPABASE_URL?.trim()
@@ -18,6 +19,9 @@ export function getSupabase(): SupabaseClient {
     client = createClient(url!, anonKey!, {
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
       global: { fetch: (input, init) => watchedFetch(input, init) },
+      // SPEC 7.38: on a dropped signal supabase-js would repeat each read 3 times (7 s each) before saying so; the
+      // screens' queries still try once more (react-query)
+      db: { retry: false },
     })
   }
   return client
@@ -51,6 +55,51 @@ export function subscribeServerStatus(listener: () => void): () => void {
 /** Supabase answers 540 while a free project is paused (after 7 days without activity). */
 const PROJECT_PAUSED = 540
 
+/** How long a write, and an upload or an AI function, may wait for an answer (SPEC 7.38). */
+export const WRITE_TIMEOUT_MS = 30_000
+export const FILE_TIMEOUT_MS = 150_000
+/**
+ * How long a read of the data may wait for the server to start answering. A signal that takes requests and never answers
+ * would otherwise keep the app on its start screen, with the copy of the data on the phone unused (SPEC 7.35).
+ */
+export const READ_TIMEOUT_MS = 12_000
+
+/** reads of the data: the tables, and the membership the app starts with (an RPC, so a POST) */
+const isRead = (method: string, url: string) => url.includes('/rest/v1/') && (method === 'GET' || method === 'HEAD' || url.includes('/rest/v1/rpc/ensure_membership'))
+
+/** null = no limit of ours: the sign-in (supabase-js retries and locks around it itself), file downloads, preflights. */
+function timeLimit(method: string, url: string): number | null {
+  if (url.includes('/auth/v1/')) return null
+  if (isRead(method, url)) return READ_TIMEOUT_MS
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return null
+  return url.includes('/storage/v1/') || url.includes('/functions/v1/') ? FILE_TIMEOUT_MS : WRITE_TIMEOUT_MS
+}
+
+/** `doFetch` given up on after `limit`: a hung write on a weak signal would keep "Simpan" spinning for good. */
+async function fetchWithin(limit: number, read: boolean, input: RequestInfo | URL, init: RequestInit | undefined, doFetch: typeof fetch): Promise<Response> {
+  const controller = new AbortController()
+  const outer = init?.signal
+  const forward = () => controller.abort(outer?.reason)
+  if (outer?.aborted) forward()
+  else outer?.addEventListener('abort', forward, { once: true })
+  let late = false
+  const timer = setTimeout(() => {
+    late = true
+    controller.abort()
+  }, limit)
+  try {
+    return await doFetch(input, { ...init, signal: controller.signal })
+  } catch (err) {
+    // worded as a lost connection (isFetchFailure): an offline action queues the write and resends it by its id, and a
+    // read is answered from the copy on the phone. ABORT_ERR: supabase-js must not try a given-up read again by itself
+    if (late) throw Object.assign(new TypeError(`Failed to fetch: ${read ? 'read timed out' : SLOW_SERVER_MESSAGE}`), { code: 'ABORT_ERR' })
+    throw err
+  } finally {
+    clearTimeout(timer)
+    outer?.removeEventListener('abort', forward)
+  }
+}
+
 /**
  * The Supabase client's fetch: records whether the server answers. A paused project's 540 fails like a lost
  * connection, so supabase-js keeps the stored session (its unreadable body would otherwise sign this device out)
@@ -58,8 +107,12 @@ const PROJECT_PAUSED = 540
  */
 export async function watchedFetch(input: RequestInfo | URL, init?: RequestInit, doFetch: typeof fetch = fetch): Promise<Response> {
   let res: Response
+  const request = typeof Request !== 'undefined' && input instanceof Request ? input : null
+  const method = (init?.method ?? request?.method ?? 'GET').toUpperCase()
+  const url = request ? request.url : String(input)
+  const limit = timeLimit(method, url)
   try {
-    res = await doFetch(input, init)
+    res = limit === null ? await doFetch(input, init) : await fetchWithin(limit, isRead(method, url), input, init, doFetch)
   } catch (err) {
     const name = (err as { name?: unknown } | null)?.name
     if (name !== 'AbortError' && name !== 'TimeoutError') setServerStatus('unreachable')

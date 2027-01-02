@@ -59,3 +59,22 @@ describe('SupabaseRepo.redateLease', () => {
     expect(REDATE_NOT_DEPLOYED_MESSAGE).toBe('Fitur ini belum aktif di server. Minta operator memperbarui database.')
   })
 })
+
+describe('SupabaseRepo: corrections by a flagged staff member', () => {
+  it('reviseCheckout and setMemberCanCorrect are one RPC each', async () => {
+    const { repo, calls } = fakeRpc(null)
+    await repo.reviseCheckout('L1', '2026-09-20', '2026-09-18')
+    await repo.setMemberCanCorrect('org-1', 'u2', true)
+    expect(calls).toEqual([
+      ['revise_checkout', { p_lease_id: 'L1', p_expected_checkout: '2026-09-20', p_new_checkout: '2026-09-18' }],
+      ['set_member_can_correct', { p_org_id: 'org-1', p_user_id: 'u2', p_can_correct: true }],
+    ])
+  })
+
+  it('WB002 is a StaleWriteError, WB003 a taken room, a missing function reads in Indonesian', async () => {
+    const revise = (error: RpcError) => fakeRpc(error).repo.reviseCheckout('L1', '2026-09-20', '2026-09-25')
+    await expect(revise({ code: 'WB002', message: 'Tanggal check-out sewa ini baru saja diubah.' })).rejects.toBeInstanceOf(StaleWriteError)
+    await expect(revise({ code: 'WB003', message: 'x' })).rejects.toThrow('Kamar sudah terisi atau dipesan pada tanggal itu.')
+    await expect(revise({ code: 'PGRST202', message: 'Could not find the function public.revise_checkout in the schema cache' })).rejects.toThrow(REDATE_NOT_DEPLOYED_MESSAGE)
+  })
+})

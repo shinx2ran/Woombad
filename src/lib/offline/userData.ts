@@ -1,6 +1,7 @@
 import type { Organization, MemberRole } from '../../types/db'
 import { getMirror } from './mirror'
 import { OUTBOX_KEY } from './outbox'
+import { clearAllDrafts } from '../formDraft'
 
 /** What loadMembership returns; kept so the app can open without the server. */
 export interface CachedMembership {
@@ -8,6 +9,31 @@ export interface CachedMembership {
   role: MemberRole
   /** "Hanya input" staff member; absent in a copy stored before the flag existed (= false) */
   inputOnly?: boolean
+  /** may correct saved prices and dates; absent in a copy stored before the flag existed (a staff member: false) */
+  canCorrect?: boolean
+}
+
+const INPUT_ONLY_KEY = 'woombad.inputOnly'
+
+/**
+ * Whether the member signed in here is "Hanya input" (SPEC 7.38), for the screens that have no providers (the error
+ * screen): they show her neither the owner's server text nor "Keluar", which would clear the copy on this phone.
+ */
+export function rememberInputOnly(inputOnly: boolean): void {
+  try {
+    if (inputOnly) localStorage.setItem(INPUT_ONLY_KEY, '1')
+    else localStorage.removeItem(INPUT_ONLY_KEY)
+  } catch {
+    /* storage blocked: the ordinary screen is shown */
+  }
+}
+
+export function isInputOnlyDevice(): boolean {
+  try {
+    return localStorage.getItem(INPUT_ONLY_KEY) === '1'
+  } catch {
+    return false
+  }
 }
 
 const USER_KEY = 'meta:userId'
@@ -65,6 +91,9 @@ export async function forgetMembership(userId: string): Promise<void> {
 
 /** Sign-out, or another account: nothing of the previous member's data stays on the device. */
 export async function clearOfflineData(): Promise<void> {
+  // half-filled forms kept on the phone (SPEC 7.38) go with the session too
+  clearAllDrafts()
+  rememberInputOnly(false)
   try {
     await getMirror().clear()
   } catch {

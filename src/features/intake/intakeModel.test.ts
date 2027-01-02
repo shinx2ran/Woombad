@@ -64,6 +64,7 @@ describe('checkInInitial', () => {
     expect(extraReminder({ name: 'extra bed', amount: 100_000 })).toBe(
       'Biaya tambahan belum tercatat: extra bed Rp 100.000. Setelah check-in, buka sewa itu lalu pilih Biaya tambahan.',
     )
+    expect(extraReminder({ name: 'extra bed', amount: 100_000 }, true)).toContain('tekan “Pembayaran & biaya” di layar awal, pilih kamarnya, lalu “Tambah biaya”.')
   })
 })
 

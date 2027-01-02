@@ -2,8 +2,32 @@ import type { Insert, Row, TableName, Update } from '../../types/db'
 import { KTP_SCAN_ENGINES, TABLE_NAMES } from '../../types/db'
 import { newId } from '../ids'
 import { applyListOptions } from './listOptions'
-import type { CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
+import type { CancelCheckinResult, CreatedInvitation, ListOptions, RedateLeaseInput, Repo, StorageBucket } from './types'
 import {
+  CHECKOUT_DATE_REQUIRED_MESSAGE,
+  CHECKOUT_TOO_FAR_MESSAGE,
+  DEDUCTION_TOO_HIGH_MESSAGE,
+  DEPOSIT_BELOW_USED_MESSAGE,
+  DEPOSIT_REFUND_TOO_HIGH_MESSAGE,
+  EXPENSE_DATE_FUTURE_MESSAGE,
+  EXPENSE_DATE_TOO_OLD_MESSAGE,
+  INVOICE_CANCELLED_STAY_MESSAGE,
+  INVOICE_ZERO_MESSAGE,
+  PAYMENT_METHOD_OTHER_NEW_MESSAGE,
+  PAYMENT_OTHER_STAY_MESSAGE,
+  REFUND_TOO_FAR_MESSAGE,
+  RENT_REFUND_TOO_HIGH_MESSAGE,
+  checkoutTooFar,
+  LEASE_CANCELLED_STAFF_MESSAGE,
+  LEASE_CANCEL_STAFF_MESSAGE,
+  LEASE_END_AFTER_CHECKOUT_MESSAGE,
+  LEASE_REOPEN_STAFF_MESSAGE,
+  PAYMENT_DATE_FUTURE_MESSAGE,
+  LEASE_ENTRY_DAY_STAFF_MESSAGE,
+  PAYMENT_DATE_TOO_OLD_MESSAGE,
+  PAYMENT_STAY_OVER_MESSAGE,
+  newPaymentDateTooOld,
+  paymentDateTooOld,
   CODE_ALPHABET,
   DELETE_DENIED_MESSAGE,
   IN_USE_MESSAGE,
@@ -16,18 +40,32 @@ import {
   REDATE_NOT_FOUND_MESSAGE,
   REDATE_OVERLAP_MESSAGE,
   REDATE_SAME_DATE_MESSAGE,
+  REVISE_CHECKOUT_BEFORE_START_MESSAGE,
+  REVISE_CHECKOUT_FUTURE_MESSAGE,
+  REVISE_CHECKOUT_INCOMPLETE_MESSAGE,
+  REVISE_CHECKOUT_NOT_ENDED_MESSAGE,
+  REVISE_CHECKOUT_SAME_DATE_MESSAGE,
+  REVISE_CHECKOUT_STALE_MESSAGE,
   StaleWriteError,
+  CANCEL_CHECKIN_INCOMPLETE_MESSAGE,
+  CANCEL_CHECKIN_NOTE,
+  CANCEL_CHECKIN_NOT_ACTIVE_MESSAGE,
+  CANCEL_CHECKIN_STALE_MESSAGE,
   UPDATE_DENIED_MESSAGE,
   VOID_PAID_INVOICE_MESSAGE,
   formatCode,
   CHARGE_SHAPE_MESSAGE,
 } from './types'
-import type { Lease, MemberRole, WaitlistEntry } from '../../types/db'
+import type { Expense, Invoice, Lease, MemberRole, Payment, WaitlistEntry } from '../../types/db'
 import { HISTORY_INCOME_STATUSES, PERIOD_TYPES, SCAN_OUTCOMES, WAITLIST_STATUSES } from '../../types/db'
-import { guardedNights, leaseOverlaps, overlappingLease } from '../../domain/occupancy'
-import { todayISO } from '../format'
+import { checkoutAddedNights, guardedNights, leaseOverlaps, overlappingLease } from '../../domain/occupancy'
+import { formatDate, todayISO } from '../format'
+import { addDaysISO } from '../../domain/period'
 
 export const STORAGE_KEY = 'woombad.local.db.v1'
+
+/** the month names of the note lines the database writes */
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des']
 
 /** history_income has no insert right for members online (SPEC 7.34.1: an operator imports the rows with SQL). */
 export const HISTORY_INSERT_DENIED_MESSAGE = 'Data historis tidak dapat ditambahkan dari aplikasi. Minta operator mengimpornya.'
@@ -170,6 +208,9 @@ export class LocalRepo implements Repo {
       if (hasUpdatedAt(table)) full.updated_at = (row as { updated_at?: string }).updated_at ?? now
       // payments_proof_insert: a new payment with a proof photo waits to be checked, whatever the caller claimed
       if (table === 'payments' && full.proof_path) Object.assign(full, { proof_status: 'pending', proof_note: null, proof_checked_at: null })
+      if (table === 'payments' || table === 'expenses') this.guardNewMoneyOfStaff(table, full, now)
+      // leases_entry_time: the entry day limits cancelMistakenCheckin
+      if (table === 'leases' && this.isStaff(String(full.org_id))) full.created_at = now
       if (table === 'waitlist') return withWaitlistDefaults(full) as unknown as Row<T>
       return full as unknown as Row<T>
     })
@@ -180,6 +221,14 @@ export class LocalRepo implements Repo {
         assertLeaseRow(row)
         this.assertNoDoubleBooking(null, row, seen)
         seen.push(row)
+      }
+    }
+    if (table === 'payments') for (const [i, row] of (created as unknown as Payment[]).entries()) this.guardDeduction(row, (created as unknown as Payment[]).slice(0, i))
+    if (table === 'expenses') for (const [i, row] of (created as unknown as Expense[]).entries()) this.guardRefund(row, (created as unknown as Expense[]).slice(0, i))
+    if (table === 'invoices') {
+      for (const row of created as unknown as Invoice[]) {
+        if (this.isStaff(row.org_id) && this.isCancelled(row.lease_id)) throw new Error(INVOICE_CANCELLED_STAY_MESSAGE)
+        if (this.isInputOnly(row.org_id) && row.total_amount <= 0) throw new Error(INVOICE_ZERO_MESSAGE)
       }
     }
     if (table === 'waitlist') for (const row of created as unknown as WaitlistEntry[]) assertWaitlistRow(row)
@@ -201,7 +250,10 @@ export class LocalRepo implements Repo {
       throw new Error(VOID_PAID_INVOICE_MESSAGE)
     }
     const next = { ...rows[idx], ...patch } as Record<string, unknown>
+    if (table === 'invoices') this.guardInvoiceOfCancelled(rows[idx] as unknown as Invoice, next as unknown as Invoice)
+    if (table === 'payments') this.guardPayment(rows[idx] as unknown as Payment, next as unknown as Payment)
     if (table === 'leases') {
+      this.guardLeaseForStaff(rows[idx] as unknown as Lease, next as unknown as Lease)
       assertLeaseRow(next as unknown as Lease)
       this.assertNoDoubleBooking(rows[idx] as unknown as Lease, next as unknown as Lease, this.db.leases)
     }
@@ -247,11 +299,174 @@ export class LocalRepo implements Repo {
     this.save()
   }
 
+  /** Mode Demo has one member, the first of the org (useOrg); nobody there yet counts as the owner */
+  private isStaff(orgId: string): boolean {
+    return this.db.organization_members.find((m) => m.org_id === orgId)?.role === 'staff'
+  }
+
+  /** public.is_input_only */
+  private isInputOnly(orgId: string): boolean {
+    return this.isStaff(orgId) && this.db.organization_members.find((m) => m.org_id === orgId)?.input_only === true
+  }
+
+  /**
+   * public.payments_proof_insert and public.expenses_entry_time: no payment dated ahead (nor, for a "Hanya input" member, a
+   * year typed wrong, an expense too, except money returned at a check-out), and the entry time is not the caller's
+   */
+  private guardNewMoneyOfStaff(table: 'payments' | 'expenses', row: Record<string, unknown>, now: string): void {
+    if (!this.isStaff(String(row.org_id))) return
+    if (table === 'payments' && row.method !== 'deposit' && String(row.paid_at).slice(0, 10) > addDaysISO(this.today(), 1)) throw new Error(PAYMENT_DATE_FUTURE_MESSAGE)
+    if (table === 'payments' && row.method !== 'deposit' && this.isInputOnly(String(row.org_id)) && newPaymentDateTooOld(String(row.paid_at).slice(0, 10), this.today())) throw new Error(PAYMENT_DATE_TOO_OLD_MESSAGE)
+    if (table === 'expenses' && this.isInputOnly(String(row.org_id)) && row.category !== 'deposit_refund' && row.category !== 'rent_refund') {
+      const day = String(row.expense_date).slice(0, 10)
+      if (day > addDaysISO(this.today(), 1)) throw new Error(EXPENSE_DATE_FUTURE_MESSAGE)
+      if (newPaymentDateTooOld(day, this.today())) throw new Error(EXPENSE_DATE_TOO_OLD_MESSAGE)
+    }
+    row.created_at = now
+  }
+
+  /** the stay a payment belongs to: its own, or that of the bill it pays */
+  private stayOf(p: Pick<Payment, 'lease_id' | 'invoice_id'>): string | null {
+    return p.lease_id ?? this.db.invoices.find((i) => i.id === p.invoice_id)?.lease_id ?? null
+  }
+
+  /** uang jaminan of a stay still held: received, minus deducted, minus given back; rows named in `without` are left out */
+  private depositHeld(stay: string | null, without: string, morePayments: readonly Payment[] = [], moreExpenses: readonly Expense[] = []): number {
+    if (stay === null) return 0
+    let held = 0
+    for (const p of [...this.db.payments, ...morePayments]) {
+      if (p.id === without || this.stayOf(p) !== stay) continue
+      if (p.kind === 'deposit') held += p.amount
+      else if (p.method === 'deposit') held -= p.amount
+    }
+    for (const e of [...this.db.expenses, ...moreExpenses]) if (e.id !== without && e.lease_id === stay && e.category === 'deposit_refund') held -= e.amount
+    return held
+  }
+
+  /** public.expenses_entry_time, "Hanya input" only: money given back is at most what was received for that stay */
+  private guardRefund(row: Expense, earlier: readonly Expense[]): void {
+    if ((row.category !== 'deposit_refund' && row.category !== 'rent_refund') || !this.isInputOnly(row.org_id)) return
+    if (checkoutTooFar(String(row.expense_date).slice(0, 10), this.today())) throw new Error(REFUND_TOO_FAR_MESSAGE)
+    if (row.category === 'deposit_refund') {
+      if (row.amount > this.depositHeld(row.lease_id, row.id, [], earlier)) throw new Error(DEPOSIT_REFUND_TOO_HIGH_MESSAGE)
+      return
+    }
+    let left = 0
+    for (const p of this.db.payments) if (row.lease_id !== null && p.kind === 'rent' && this.stayOf(p) === row.lease_id) left += p.amount
+    for (const e of [...this.db.expenses, ...earlier]) if (e.id !== row.id && e.lease_id === row.lease_id && e.category === 'rent_refund') left -= e.amount
+    if (row.amount > left) throw new Error(RENT_REFUND_TOO_HIGH_MESSAGE)
+  }
+
+  /**
+   * public.payments_proof_insert: a payment belongs to the stay of the bill it pays (all staff); "Hanya input" only: no
+   * method 'other', and a deduction within the deposit held. `earlier`
+   * = the rows before it in the same insert; a row with its own id (a repeat) is left out.
+   */
+  private guardDeduction(row: Payment, earlier: readonly Payment[]): void {
+    const billed = this.stayOf({ lease_id: null, invoice_id: row.invoice_id })
+    if (this.isStaff(row.org_id) && row.lease_id && billed && row.lease_id !== billed) throw new Error(PAYMENT_OTHER_STAY_MESSAGE)
+    if ((row.method !== 'other' && row.method !== 'deposit') || !this.isInputOnly(row.org_id)) return
+    if (row.method === 'other') throw new Error(PAYMENT_METHOD_OTHER_NEW_MESSAGE)
+    if (row.kind === 'deposit' || row.amount > this.depositHeld(this.stayOf(row), row.id, earlier)) throw new Error(DEDUCTION_TOO_HIGH_MESSAGE)
+  }
+
+  private isCancelled(leaseId: string): boolean {
+    return this.db.leases.find((l) => l.id === leaseId)?.status === 'cancelled'
+  }
+
+  /** public.invoices_correction_guard: of a cancelled stay only the status and the notes of a bill change, for staff */
+  private guardInvoiceOfCancelled(before: Invoice, after: Invoice): void {
+    if (!this.isStaff(before.org_id) || !this.isCancelled(before.lease_id)) return
+    const free = ['status', 'notes', 'updated_at']
+    if (Object.keys(after).some((k) => !free.includes(k) && (rec(after)[k] ?? null) !== (rec(before)[k] ?? null))) throw new Error(LEASE_CANCELLED_STAFF_MESSAGE)
+  }
+
+  /**
+   * public.leases_terms_guard (SPEC 7.37.2): staff never cancel a lease with a plain write, a cancelled lease stays as it
+   * is, an ended one stays ended with its check-out day between its start and today, and the day a lease was entered stays
+   */
+  private guardLeaseForStaff(before: Lease, after: Lease): void {
+    if (!this.isStaff(before.org_id)) return
+    if (before.status === 'ended') this.guardEndedLease(before, after)
+    if (after.status === 'cancelled' && before.status !== 'cancelled') throw new Error(LEASE_CANCEL_STAFF_MESSAGE)
+    const keys = ['status', 'checkout_date', 'end_date', 'start_date', 'price_per_period', 'deposit_amount', 'period_type'] as const
+    if (before.status === 'cancelled' && keys.some((k) => (after[k] ?? null) !== (before[k] ?? null))) throw new Error(LEASE_CANCELLED_STAFF_MESSAGE)
+    if (before.status === 'active' && after.status === 'ended' && after.checkout_date && this.isInputOnly(before.org_id) && checkoutTooFar(after.checkout_date, this.today())) throw new Error(CHECKOUT_TOO_FAR_MESSAGE)
+    if (before.status === 'active' && after.status === 'ended') {
+      if (!after.checkout_date) throw new Error(CHECKOUT_DATE_REQUIRED_MESSAGE)
+      if (after.checkout_date < after.start_date) throw new Error(REVISE_CHECKOUT_BEFORE_START_MESSAGE)
+    }
+    if (after.created_at !== before.created_at) throw new Error(LEASE_ENTRY_DAY_STAFF_MESSAGE)
+  }
+
+  private guardEndedLease(before: Lease, after: Lease): void {
+    if (after.status !== 'ended') throw new Error(LEASE_REOPEN_STAFF_MESSAGE)
+    if (after.start_date !== before.start_date) throw new Error(REDATE_INACTIVE_MESSAGE)
+    const old = before.checkout_date ?? null
+    const out = after.checkout_date ?? null
+    if (out !== old) {
+      if (!isISODate(out)) throw new Error(REVISE_CHECKOUT_INCOMPLETE_MESSAGE)
+      if (out < after.start_date) throw new Error(REVISE_CHECKOUT_BEFORE_START_MESSAGE)
+      if (out > this.today() && (!old || out > old)) throw new Error(REVISE_CHECKOUT_FUTURE_MESSAGE)
+      // without a recorded check-out day it held the room until its last night
+      const left = old ?? addDaysISO(before.end_date, 1)
+      if (out > left && this.addedNightsTaken(before, left, out)) throw new Error(LEASE_OVERLAP_MESSAGE)
+    }
+    if (after.end_date !== before.end_date) {
+      const last = out ? addDaysISO(out, -1) : before.end_date
+      if (after.end_date > (last > after.start_date ? last : after.start_date)) throw new Error(LEASE_END_AFTER_CHECKOUT_MESSAGE)
+    }
+  }
+
+  /** the nights [old, next - 1] a later check-out day adds to an ended lease: every other non-cancelled lease of the room counts, past ones too */
+  private addedNightsTaken(lease: Lease, old: string, next: string): boolean {
+    const firstAdded = old > lease.start_date ? old : lease.start_date
+    return this.db.leases.some((o) => {
+      if (o.room_id !== lease.room_id || o.id === lease.id || o.status === 'cancelled') return false
+      const last = o.status === 'ended' && o.checkout_date ? addDaysISO(o.checkout_date, -1) : o.end_date
+      return last >= o.start_date && o.start_date < next && last >= firstAdded
+    })
+  }
+
+  /**
+   * public.payments_correction_guard (only while the stay runs, a deposit not below what was used of it, and the lower
+   * limit of paid_at) and payments_proof_guard
+   * (when a result is taken back)
+   */
+  private guardPayment(before: Payment, after: Payment): void {
+    const staff = this.isStaff(before.org_id)
+    if (staff) {
+      const billed = before.invoice_id ? this.db.invoices.find((i) => i.id === before.invoice_id)?.lease_id : null
+      if (this.db.leases.some((l) => (l.id === before.lease_id || l.id === billed) && l.status !== 'active')) throw new Error(PAYMENT_STAY_OVER_MESSAGE)
+    }
+    if (staff && before.kind === 'deposit' && after.amount < before.amount && this.depositHeld(this.stayOf(before), before.id) + after.amount < 0) throw new Error(DEPOSIT_BELOW_USED_MESSAGE)
+    if (staff && paymentDateTooOld(before, after.paid_at)) throw new Error(PAYMENT_DATE_TOO_OLD_MESSAGE)
+    const moved = after.method !== before.method || after.paid_at !== before.paid_at
+    if ((after.amount !== before.amount || (staff && before.proof_status === 'match' && moved)) && after.proof_path && after.proof_status === before.proof_status) {
+      Object.assign(after, { proof_status: 'pending', proof_note: null, proof_checked_at: null })
+    }
+  }
+
   /**
    * public.leases_overlap_guard (SPEC 7.7) with the device's today: a new active lease, or an extension of one, must not
    * take a future night another lease of the room already holds. `others` are the leases to check against.
+   * For staff a lease made active again is a new one, a moved start follows the rule of redateLease, and a check-out day
+   * adds no night somebody else holds.
    */
   private assertNoDoubleBooking(before: Lease | null, after: Lease, others: readonly Lease[]): void {
+    if (before?.status === 'active' && after.status === 'ended' && this.isStaff(after.org_id)) {
+      const added = checkoutAddedNights(before, after.checkout_date ?? addDaysISO(after.end_date, 1), this.today())
+      if (added && overlappingLease(others, after.room_id, added.from, added.to, after.id)) throw new Error(LEASE_OVERLAP_MESSAGE)
+      return
+    }
+    if (before && after.status === 'active' && this.isStaff(after.org_id)) {
+      if (before.status !== 'active') return this.assertNoDoubleBooking(null, after, others)
+      if (after.start_date !== before.start_date) {
+        const history = (o: Lease) => after.room_id === before.room_id && leaseOverlaps([o], before.room_id, before.start_date, before.end_date, before.id)
+        if (leaseOverlaps(others.filter((o) => !history(o)), after.room_id, after.start_date, after.end_date, after.id)) throw new Error(LEASE_OVERLAP_MESSAGE)
+        return
+      }
+    }
     const nights = guardedNights(before, after, this.today())
     if (nights && overlappingLease(others, after.room_id, nights.from, nights.to, after.id)) throw new Error(LEASE_OVERLAP_MESSAGE)
   }
@@ -337,8 +552,9 @@ export class LocalRepo implements Repo {
       throw new Error('Tidak dapat mengubah peran pemilik terakhir.')
     }
     target.role = role
-    // set_member_role: "Hanya input" belongs to staff only
+    // set_member_role: "Hanya input" and "Boleh koreksi" belong to staff only
     if (role !== 'staff' && target.input_only) target.input_only = false
+    if (role !== 'staff' && target.can_correct) target.can_correct = false
     this.save()
   }
 
@@ -348,6 +564,15 @@ export class LocalRepo implements Repo {
     if (!target) throw new Error('Anggota tidak ditemukan.')
     if (target.role !== 'staff') throw new Error('Hanya staf yang dapat dibatasi menjadi hanya input.')
     target.input_only = inputOnly
+    this.save()
+  }
+
+  /** Same checks as public.set_member_can_correct; the caller's own role and id are the database's to check. */
+  async setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void> {
+    const target = this.db.organization_members.find((m) => m.org_id === orgId && m.user_id === userId)
+    if (!target) throw new Error('Anggota tidak ditemukan.')
+    if (target.role !== 'staff') throw new Error('Hanya staf yang perlu diberi izin koreksi.')
+    target.can_correct = value
     this.save()
   }
 
@@ -419,6 +644,97 @@ export class LocalRepo implements Repo {
       throw err
     }
   }
+
+  /**
+   * Same checks, messages and result as public.cancel_mistaken_checkin: the active lease becomes cancelled, invoices
+   * without any payment are voided, every payment stays. The permission check is the caller's, as for redateLease.
+   */
+  async cancelMistakenCheckin(leaseId: string, expectedStart: string, orgId?: string): Promise<CancelCheckinResult> {
+    const lease = this.db.leases.find((l) => l.id === leaseId && (!orgId || l.org_id === orgId))
+    if (!lease) throw new Error(REDATE_NOT_FOUND_MESSAGE)
+    if (!isISODate(expectedStart)) throw new Error(CANCEL_CHECKIN_INCOMPLETE_MESSAGE)
+    if (lease.status !== 'active') throw new Error(CANCEL_CHECKIN_NOT_ACTIVE_MESSAGE)
+    if (lease.start_date !== expectedStart) throw new StaleWriteError(CANCEL_CHECKIN_STALE_MESSAGE)
+    const prevLeases = this.db.leases
+    const prevInvoices = this.db.invoices
+    const now = new Date().toISOString()
+    const own = new Set(prevInvoices.filter((i) => i.lease_id === lease.id).map((i) => i.id))
+    const paid = new Set(this.db.payments.map((p) => p.invoice_id))
+    const kept = this.db.payments.filter((p) => p.lease_id === lease.id || (p.invoice_id !== null && own.has(p.invoice_id)))
+    let voided = 0
+    this.db.invoices = prevInvoices.map((i) => {
+      if (!own.has(i.id) || i.status === 'void' || paid.has(i.id)) return i
+      voided++
+      return { ...i, status: 'void', updated_at: now }
+    })
+    const today = this.today()
+    const [year, month, day] = today.split('-').map(Number)
+    const note = `${CANCEL_CHECKIN_NOTE} (${day} ${SHORT_MONTHS[month - 1]} ${year})`
+    const yesterday = addDaysISO(today, -1)
+    let end = lease.end_date < yesterday ? lease.end_date : yesterday
+    if (end < lease.start_date) end = lease.start_date
+    this.db.leases = prevLeases.map((l) =>
+      l.id === lease.id ? { ...l, status: 'cancelled', end_date: end, notes: l.notes?.trim() ? `${l.notes.trim()}\n${note}` : note, updated_at: now } : l,
+    )
+    try {
+      this.save()
+    } catch (err) {
+      this.db.leases = prevLeases
+      this.db.invoices = prevInvoices
+      throw err
+    }
+    // money received and not given back: a deposit deduction is the same money a second time
+    const received = kept.reduce((sum, p) => (p.method === 'deposit' ? sum : sum + p.amount), 0)
+    const refunded = this.db.expenses.reduce((sum, e) => (e.lease_id === lease.id && (e.category === 'deposit_refund' || e.category === 'rent_refund') ? sum + e.amount : sum), 0)
+    return { payments_kept: kept.length, amount_kept: Math.max(0, received - refunded), invoices_voided: voided }
+  }
+
+  /**
+   * Same checks, messages and result as public.revise_checkout: only the lease changes (checkout_date, end_date, a line
+   * in the notes). Demo mode has one local owner, so the permission check is the caller's, as for redateLease.
+   */
+  async reviseCheckout(leaseId: string, expectedCheckout: string, newCheckout: string, orgId?: string): Promise<void> {
+    const lease = this.db.leases.find((l) => l.id === leaseId && (!orgId || l.org_id === orgId))
+    if (!lease) throw new Error(REDATE_NOT_FOUND_MESSAGE)
+    if (!isISODate(expectedCheckout) || !isISODate(newCheckout)) throw new Error(REVISE_CHECKOUT_INCOMPLETE_MESSAGE)
+    if (lease.status !== 'ended') throw new Error(REVISE_CHECKOUT_NOT_ENDED_MESSAGE)
+    const old = lease.checkout_date
+    if (old !== expectedCheckout) throw new StaleWriteError(REVISE_CHECKOUT_STALE_MESSAGE)
+    if (newCheckout === old) throw new Error(REVISE_CHECKOUT_SAME_DATE_MESSAGE)
+    if (newCheckout < lease.start_date) throw new Error(REVISE_CHECKOUT_BEFORE_START_MESSAGE)
+    if (newCheckout > this.today() && newCheckout > old) throw new Error(REVISE_CHECKOUT_FUTURE_MESSAGE)
+    const lastNight = addDaysISO(newCheckout, -1)
+    if (newCheckout > old && this.addedNightsTaken(lease, old, newCheckout)) throw new Error(LEASE_OVERLAP_MESSAGE)
+
+    // the last billed night of the rent invoices that still stand
+    let covered = ''
+    for (const i of this.db.invoices) {
+      if (i.lease_id === lease.id && i.status !== 'void' && (i.invoice_type ?? 'rent') === 'rent' && i.period_end > covered) covered = i.period_end
+    }
+    let end = lease.end_date > covered ? lease.end_date : covered
+    if (end > lastNight) end = lastNight
+    if (end < lease.start_date) end = lease.start_date
+
+    const note = `Tanggal check-out dikoreksi dari ${formatDate(old)} ke ${formatDate(newCheckout)} (${formatDate(this.today())})`
+    const prevLeases = this.db.leases
+    this.db.leases = prevLeases.map((l) =>
+      l.id === lease.id
+        ? {
+            ...l,
+            checkout_date: newCheckout,
+            end_date: end,
+            notes: l.notes?.trim() ? `${l.notes.trim()}\n${note}` : note,
+            updated_at: new Date().toISOString(),
+          }
+        : l,
+    )
+    try {
+      this.save()
+    } catch (err) {
+      this.db.leases = prevLeases
+      throw err
+    }
+  }
 }
 
 /** Column defaults of public.waitlist for rows inserted without them. */
@@ -435,6 +751,8 @@ function withWaitlistDefaults(row: Record<string, unknown>): Record<string, unkn
     status: 'waiting',
     lease_id: null,
     created_by: null,
+    nik: null,
+    tenant_prefill: null,
   }
   const next = { ...row }
   for (const [k, v] of Object.entries(defaults)) if (next[k] === undefined) next[k] = v
@@ -464,6 +782,13 @@ function assertInvoiceRow(row: Record<string, unknown>): void {
   if (!ok) throw new Error(CHARGE_SHAPE_MESSAGE)
 }
 
+/** waitlist_tenant_prefill_check: a JSON object whose stored text is at most 4000 bytes. */
+function isWaitlistPrefill(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  // jsonb writes a space after every colon and comma: two more bytes per key than JSON.stringify
+  return new TextEncoder().encode(JSON.stringify(value)).length + 2 * Object.keys(value).length <= 4000
+}
+
 /** The CHECK constraints of public.waitlist. */
 function assertWaitlistRow(row: WaitlistEntry): void {
   if (typeof row.name !== 'string' || !row.name.trim()) throw new Error('Nama wajib diisi.')
@@ -472,6 +797,9 @@ function assertWaitlistRow(row: WaitlistEntry): void {
   if (row.max_price !== null && (!Number.isFinite(row.max_price) || row.max_price < 0)) throw new Error('Harga maksimal tidak boleh negatif.')
   if (!(WAITLIST_STATUSES as readonly string[]).includes(row.status)) throw new Error('Status daftar tunggu tidak valid.')
   if (row.wanted_from !== null && !isISODate(row.wanted_from)) throw new Error('Tanggal mulai tidak valid.')
+  // waitlist_nik_check and waitlist_tenant_prefill_check
+  if (row.nik != null && !(typeof row.nik === 'string' && /^\d{16}$/.test(row.nik))) throw new Error('NIK harus 16 angka.')
+  if (row.tenant_prefill != null && !isWaitlistPrefill(row.tenant_prefill)) throw new Error('Data hasil scan tidak valid atau terlalu besar.')
 }
 
 /** The CHECK constraints of the Kredit Claude settings (SPEC 7.17) and the Scan KTP reader (SPEC 7.19) on public.organizations. */

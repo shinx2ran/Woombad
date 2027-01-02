@@ -10,9 +10,9 @@ import { runAsOfflineAction } from '../../lib/offline/actionGroup'
 import { ORG, advance, expense, makeDevice, payment, setOnline } from '../../lib/offline/outbox.testkit'
 import { bindOrg } from '../../lib/repo/types'
 
-const ctx: { isLocalMode: boolean; repo: ReturnType<typeof bindOrg> | null } = { isLocalMode: false, repo: null }
+const ctx: { isLocalMode: boolean; inputOnly: boolean; repo: ReturnType<typeof bindOrg> | null } = { isLocalMode: false, inputOnly: false, repo: null }
 vi.mock('../../hooks/useOrg', () => ({
-  useOrg: () => ({ isLocalMode: ctx.isLocalMode, org: { id: ORG, name: 'Kos' }, repo: ctx.repo }),
+  useOrg: () => ({ isLocalMode: ctx.isLocalMode, inputOnly: ctx.inputOnly, org: { id: ORG, name: 'Kos' }, repo: ctx.repo }),
 }))
 
 import { OFFLINE_SYNC_NOTE, OutboxPage } from './OutboxPage'
@@ -22,6 +22,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2026-12-19T03:00:00Z'))
   setOnline(true)
   ctx.isLocalMode = false
+  ctx.inputOnly = false
 })
 afterEach(() => {
   cleanup()
@@ -131,6 +132,27 @@ describe('Belum terkirim', () => {
     stop()
   })
 
+  it('a "Hanya input" member is not offered "Buang": her record may hold money that is nowhere else (SPEC 7.38)', async () => {
+    ctx.inputOnly = true
+    const { repo, ctl, stop } = await setup()
+    setOnline(false)
+    await repo.insert('expenses', expense(7_000, { description: 'Lampu' }))
+    ctl.errors.push({ key: 'insert:expenses', error: new Error('Kamar tidak ditemukan.') })
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = row(/^1\. Pengeluaran Rp 7\.000/)
+      expect(within(li).getByText('Ditahan')).toBeTruthy()
+      return li
+    })
+    expect(within(item).queryByRole('button', { name: 'Buang' })).toBeNull()
+    expect(within(item).getByRole('button', { name: 'Kirim ulang' })).toBeTruthy()
+    expect(item.textContent).toContain('Jangan dibuang. Tunjukkan HP ini ke pemilik.')
+    // the one way past a record that will always be refused is on the card for the owner to read
+    expect(within(item).getByTestId('outbox-owner-steps').textContent).toMatch(/matikan “Hanya input”.*tombol “Buang” muncul.*nyalakan lagi/s)
+    stop()
+  })
+
   it('"Buang" asks first, naming what goes with it; Batal keeps everything; confirming removes it and its rows', async () => {
     const { repo, ctl, outbox, server, stop } = await setup()
     setOnline(false)
@@ -213,6 +235,44 @@ describe('Belum terkirim', () => {
     await screen.findByText('Tidak ada catatan yang belum terkirim')
     // the user's fields are written; what the user did not change stays as the server has it
     expect(await server.get('expenses', 'E1')).toMatchObject({ description: 'Lampu LED', amount: 30_000, vendor: 'Toko B' })
+    stop()
+  })
+
+  // her check-in from Daftar tunggu, made without signal, while the owner booked the same person into another room
+  it.each([
+    ['booked elsewhere meanwhile', { status: 'booked' }, false],
+    ['only its note changed, still waiting', { notes: 'datang sore' }, true],
+  ])('a held check-in from Daftar tunggu, the entry %s: a "Hanya input" member can send it anyway only while it still waits', async (_case, change, offered) => {
+    ctx.inputOnly = true
+    const { repo, server, outbox, mirror, remote, stop } = await setup()
+    const entry = await server.insert('waitlist', { org_id: ORG, property_id: null, name: 'Tamu Nanti', phone: null, wanted_from: '2026-12-20', period_type: 'daily', quantity: 2, status: 'waiting', lease_id: null } as never)
+    await mirror.refreshAll(ORG, remote)
+    setOnline(false)
+    await runAsOfflineAction('Check-in dari daftar tunggu', async () => {
+      const lease = await repo.insert('leases', { org_id: ORG, property_id: 'P1', room_id: 'R2', tenant_id: 'T1', period_type: 'daily', price_per_period: 100_000, deposit_amount: 0, start_date: '2026-12-20', end_date: '2026-12-21', status: 'active', checkout_date: null, notes: null } as never)
+      await repo.update('waitlist', entry.id, { status: 'booked', lease_id: lease.id })
+    })
+    advance()
+    await server.update('waitlist', entry.id, change as never)
+    setOnline(true)
+    window.dispatchEvent(new Event('online'))
+    const item = await waitFor(() => {
+      const li = screen.getByText('Ditahan').closest('li') as HTMLElement
+      expect(li).toBeTruthy()
+      return li
+    })
+    if (offered) {
+      fireEvent.click(await within(item).findByRole('button', { name: 'Tetap kirim perubahan saya' }))
+      fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Kirim perubahan saya' }))
+      await screen.findByText('Tidak ada catatan yang belum terkirim')
+    } else {
+      expect(await within(item).findByTestId('outbox-taken')).toBeTruthy()
+      expect(within(item).queryByRole('button', { name: 'Tetap kirim perubahan saya' })).toBeNull()
+      expect(item.textContent).toContain('Tunjukkan HP ini ke pemilik.')
+      // her record stays in the queue
+      expect((await outbox.entries()).map((e) => e.table)).toEqual(['leases', 'waitlist'])
+      expect(await server.list('leases', { where: { room_id: 'R2' } })).toHaveLength(0)
+    }
     stop()
   })
 

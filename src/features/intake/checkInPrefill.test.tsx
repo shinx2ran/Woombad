@@ -148,8 +148,9 @@ describe('a check-in message, the form it fills and the rows a plain Save writes
     const sheet = await open(words)
     expect(sheet.form()).toEqual(form)
     sheet.save()
-    // a price far from the room's rate is asked about once (SPEC 7.14)
-    const confirm = screen.queryByRole('checkbox', { name: /Ya, harganya benar/ })
+    // a price far from the room's rate waits for the person's tick: 1,2jt for 3 nights is 2x the rate, the others are not
+    const confirm = screen.queryByRole('checkbox', { name: 'Saya sudah periksa, tetap simpan' })
+    expect(confirm !== null).toBe(words === 'bayar 1jt 200rb')
     if (confirm) {
       fireEvent.click(confirm)
       sheet.save()

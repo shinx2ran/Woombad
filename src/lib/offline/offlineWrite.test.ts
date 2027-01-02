@@ -140,6 +140,8 @@ describe('what may be queued', () => {
     await refused(repo.setMemberRole(ORG, 'u1', 'staff'), 'offline')
     await refused(repo.setMemberInputOnly(ORG, 'u1', true), 'offline')
     await refused(repo.redateLease({} as never), 'offline')
+    await refused(repo.setMemberCanCorrect(ORG, 'u1', true), 'offline')
+    await refused(repo.reviseCheckout('L1', '2026-12-02', '2026-12-01'), 'offline')
     expect(await outbox.entries()).toEqual([])
     expect(await server.list('rooms')).toHaveLength(2)
   })

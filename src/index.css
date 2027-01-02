@@ -296,3 +296,249 @@ input[type="number"]::-webkit-inner-spin-button {
     transform: translateY(-12px);
   }
 }
+
+/* ── "Hanya input" (SPEC 7.38) ──────────────────────────────────────────────────────────────────────────────────────
+   Large type, large targets and strong contrast for the one member who only enters data, hung on the app shell's
+   data-input-only (and on the toasts, which are drawn outside the shell). Nothing here matches on other screens.
+   Outside Tailwind's layers on purpose, so these beat the components' own utility classes.
+   Text 18px at least, labels too; amounts and headings 22–28px; colours 7:1 on white. */
+:is([data-input-only], body:has([data-input-only]) .app-toasts) {
+  --text-xs: 1.125rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 1.125rem;
+  --text-sm--line-height: 1.45;
+  --text-base: 1.25rem;
+  --text-base--line-height: 1.4;
+  --text-lg: 1.375rem;
+  --text-lg--line-height: 1.35;
+  --text-xl: 1.5rem;
+  --text-xl--line-height: 1.3;
+  --text-2xl: 1.75rem;
+  --text-2xl--line-height: 1.25;
+  --color-slate-400: #314158;
+  --color-slate-500: #314158;
+  --color-slate-600: #314158;
+  --color-brand-600: #115e59;
+  --color-brand-700: #115e59;
+  --color-brand-800: #134e4a;
+  --color-red-600: #9f0712;
+  /* dark enough on the pale chips too ("Terlambat", "Belum Bayar") */
+  --color-red-700: #82181a;
+  --color-red-800: #82181a;
+  --color-emerald-600: #065f46;
+  /* the "Aktif" / "Lunas" chips: 7:1 on their pale green */
+  --color-emerald-700: #064e3b;
+  --color-emerald-800: #064e3b;
+  --color-amber-600: #7b3306;
+  --color-amber-700: #7b3306;
+  --color-amber-800: #7b3306;
+  --color-violet-800: #4c1d95;
+  --color-sky-700: #0c4a6e;
+  --color-sky-800: #0c4a6e;
+  font-size: 1.125rem;
+  line-height: 1.45;
+}
+
+[data-input-only] :is(h2, h3) {
+  font-size: 1.375rem;
+  line-height: 1.35;
+}
+/* the title of a sheet can take three lines on a phone with a wide font: closer lines leave the fields their room */
+[data-input-only] .modal-title {
+  line-height: 1.2;
+}
+
+/* the amounts and dates of the stat cards: 22px at least, one card under the other so they fit */
+[data-input-only] [data-testid='stat-value'] {
+  font-size: 1.375rem;
+  line-height: 1.35;
+}
+[data-input-only] .grid:has(> * > [data-testid='stat-value']) {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-input-only] :is(.text-\[10px\], .text-\[11px\]) {
+  font-size: 1rem;
+}
+
+/* every button a thumb can hit */
+[data-input-only] button:not(.sr-only) {
+  min-height: 3.5rem;
+  min-width: 3.5rem;
+}
+[data-input-only] :is(label.cursor-pointer, a.back-link, a[role='button']) {
+  min-height: 3.5rem;
+}
+/* off = grey with dark words, still readable (a pale brand colour is not) */
+[data-input-only] button:disabled {
+  background-color: #e2e8f0;
+  border-color: #cad5e2;
+  color: #1d293d;
+  opacity: 1;
+}
+
+[data-input-only] :is(input:not([type='checkbox'], [type='radio'], [type='file']), select, textarea) {
+  min-height: 3.5rem;
+  border-width: 2px;
+  border-color: #45556c;
+  font-size: 1.25rem;
+  line-height: 1.4;
+}
+/* amounts */
+[data-input-only] input[inputmode='numeric'] {
+  font-size: 1.5rem;
+  font-weight: 600;
+}
+[data-input-only] input:is([type='checkbox'], [type='radio']) {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+}
+[data-input-only] label:has(> input[type='checkbox']) {
+  min-height: 3.5rem;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 1.125rem;
+}
+
+/* one column: side-by-side fields and choices stand under each other; the four rent types stand two by two */
+[data-input-only] .modal-panel .grid:not([role='radiogroup']) {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-input-only] .modal-panel [role='radiogroup'].grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+/* choices side by side or in rows: at least 12px apart, so a thumb does not take the one beside it */
+[data-input-only] :is(.grid, .flex-wrap):is(.gap-1, .gap-1\.5, .gap-2) {
+  gap: 0.75rem;
+}
+[data-input-only] [role='radiogroup']:not(.grid) > :not(:last-child) {
+  margin-block-end: 0.75rem;
+}
+[data-input-only] .page-actions {
+  width: 100%;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+/* the main action full width at the bottom; "Batal" / "Ubah" above it, smaller and apart */
+[data-input-only] :is(.modal-footer, .modal-actions) {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1rem;
+}
+[data-input-only] :is(.modal-footer, .modal-actions) > button:not(:last-child) {
+  align-self: flex-start;
+  border: 2px solid #45556c;
+  padding-inline: 1.5rem;
+}
+[data-input-only] :is(.modal-footer, .modal-actions) > button:last-child {
+  width: 100%;
+  min-height: 4rem;
+  font-size: 1.375rem;
+  height: auto;
+  padding-block: 0.5rem;
+}
+[data-input-only] .modal-actions > p {
+  order: 0;
+  width: 100%;
+  margin: 0;
+  text-align: left;
+}
+/* large system text: tabs and "label … value" rows wrap instead of pushing the page sideways */
+[data-input-only] [role='tablist'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+[data-input-only] button[role='tab']:not(.sr-only) {
+  flex: 1 1 auto;
+  min-width: max-content;
+  white-space: normal;
+}
+[data-input-only] [data-kv] {
+  flex-wrap: wrap;
+}
+[data-input-only] [data-kv] > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+[data-input-only] [data-kv] > select {
+  flex-basis: 100%;
+}
+/* a link that opens WhatsApp is a button here */
+[data-input-only] a[target='_blank'][href*='wa.me'] {
+  min-height: 3.5rem;
+  min-width: 3.5rem;
+  justify-content: center;
+}
+
+/* a row's menu is drawn outside the shell: its entries are thumb-sized too */
+body:has([data-input-only]) [role='menu'] [role='menuitem'] {
+  min-height: 3.5rem;
+  font-size: 1.125rem;
+}
+
+/* a screen or sheet that just appeared takes no tap for a moment (useSettled): the second tap of a double tap */
+[data-settling],
+[data-settling] * {
+  pointer-events: none !important;
+}
+
+/* an example inside an empty field must not look like something already typed */
+[data-input-only] :is(input, textarea)::placeholder {
+  color: #52607a;
+  font-weight: 400;
+  font-style: italic;
+}
+/* the top bar holds three things, each in words: the kos, "Atur", "Keluar akun" (no logo or icons beside them) */
+[data-input-only] .app-header :is(.app-brand, .kos-switcher > svg, a[aria-label='Pengaturan'] > svg, button[aria-label='Keluar akun'] > svg) {
+  display: none;
+}
+/* the kos picker has a line of its own: beside "Atur" and "Keluar akun" large system text left it an arrow */
+[data-input-only] .app-header .app-header-actions {
+  flex-wrap: wrap;
+}
+[data-input-only] .app-header .kos-switcher {
+  flex: 1 0 100%;
+}
+[data-input-only] .app-header .kos-switcher > select {
+  width: 100%;
+  padding-left: 0.75rem;
+}
+[data-input-only] .app-header :is(a[aria-label='Pengaturan'], button[aria-label='Keluar akun']) {
+  white-space: nowrap;
+}
+/* a card's title and its button: the button goes under a title that needs the width */
+[data-input-only] [data-card-header] {
+  flex-wrap: wrap;
+}
+[data-input-only] [data-card-header] h3 {
+  white-space: normal;
+}
+/* the top bar scrolls away with the page: stuck at the top, large text left a third of a small phone for the screen */
+[data-input-only] .app-header {
+  position: static;
+}
+/* the things around every screen at least 12px apart: "Atur", "Keluar akun", the kos picker, the tabs */
+[data-input-only] .app-header .app-header-actions,
+[data-input-only] .app-tabbar {
+  gap: 0.75rem;
+}
+/* a message closes with a thumb, not with a 16px cross */
+body:has([data-input-only]) .app-toasts button {
+  display: flex;
+  min-height: 3.5rem;
+  min-width: 3.5rem;
+  align-items: center;
+  justify-content: center;
+}
+body:has([data-input-only]) .app-toasts button > svg {
+  width: 1.5rem;
+  height: 1.5rem;
+}
+/* no "Muat ulang" pill: one tap would drop a half-filled form, and the waiting version is taken on the next page change */
+body:has([data-input-only]) .app-update {
+  display: none;
+}

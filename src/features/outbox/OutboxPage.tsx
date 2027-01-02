@@ -38,6 +38,41 @@ async function lookup<T>(read: () => Promise<T | null>): Promise<T | null> {
   }
 }
 
+/**
+ * SPEC 7.38: her held record is a check-in from Daftar tunggu, and this is its entry's change. Sent over the top once
+ * that entry is no longer waiting, it books the same person a second time.
+ */
+function checkInFromList(entry: OutboxEntry, entries: readonly OutboxEntry[]): OutboxEntry | null {
+  const target = entries.find((e) => e.id === (entry.holdEntryId ?? entry.id)) ?? entry
+  if (target.table !== 'waitlist' || target.kind !== 'update' || target.patch?.status !== 'booked' || !target.actionId) return null
+  return entries.some((e) => e.actionId === target.actionId && e.kind === 'insert' && e.table === 'leases') ? target : null
+}
+
+/** throws when the server cannot be asked */
+async function stillWaiting(repo: object, id: string): Promise<boolean> {
+  const row = await readServerRow(repo, 'waitlist', id)
+  if (row === undefined) throw new Error('Belum bisa diperiksa. Tunggu ada sinyal, lalu coba lagi.')
+  return row?.status === 'waiting'
+}
+
+/** "Tetap kirim perubahan saya" for her check-in from Daftar tunggu: only while the entry still waits on the server */
+function KeepWaitingCheckIn({ target, loading, onAsk }: { target: OutboxEntry; loading: boolean; onAsk: () => void }) {
+  const { repo, org } = useOrg()
+  const waiting = useQuery({ queryKey: ['org', org.id, 'outbox-waiting', target.rowId], queryFn: () => stillWaiting(repo, target.rowId), staleTime: 0, retry: false })
+  if (waiting.data === false) {
+    return (
+      <p data-testid="outbox-taken" className="w-full font-semibold text-slate-900">
+        Orang ini sudah di-check-in atau dibatalkan dari HP lain. Jangan dikirim: bisa jadi dua sewa.
+      </p>
+    )
+  }
+  return (
+    <Button size="sm" variant="secondary" icon={<RotateCcw className="h-4 w-4" />} onClick={waiting.data ? onAsk : () => void waiting.refetch()} loading={loading || waiting.isFetching}>
+      {waiting.data ? KEEP_MINE_LABEL : 'Periksa lagi'}
+    </Button>
+  )
+}
+
 /** The people, rooms and invoices the queued records point at, read from the device's copy (pending ones included). */
 function useNames(entries: readonly OutboxEntry[]) {
   const { repo, org } = useOrg()
@@ -71,7 +106,7 @@ function useNames(entries: readonly OutboxEntry[]) {
 }
 
 function OutboxList() {
-  const { repo } = useOrg()
+  const { repo, inputOnly } = useOrg()
   const toast = useToast()
   const qc = useQueryClient()
   const online = useOnline()
@@ -114,12 +149,21 @@ function OutboxList() {
     }
   }
 
+  /** asked again right before anything is sent: the owner may book the person while the question is open */
+  const takenMeanwhile = async (entry: OutboxEntry) => {
+    const checkIn = inputOnly ? checkInFromList(entry, snapshot.entries) : null
+    if (!checkIn || (await stillWaiting(repo, checkIn.rowId))) return false
+    void qc.invalidateQueries({ queryKey: ['org'] })
+    return true
+  }
+
   /** "Tetap kirim perubahan saya": shows, per changed field, the value on the server now and the user's own, then asks. */
   const askOverwrite = async (entry: OutboxEntry) => {
     setBusyId(entry.id)
     try {
       // the hold may be about a later entry of the same action
       const target = snapshot.entries.find((e) => e.id === (entry.holdEntryId ?? entry.id)) ?? entry
+      if (await takenMeanwhile(entry)) return
       const server = await readServerRow(repo, target.table, target.rowId)
       const fields = Object.entries(target.patch ?? {}).map(([key, value]) => ({
         key,
@@ -138,6 +182,7 @@ function OutboxList() {
     if (!overwriting) return
     setOverwriteBusy(true)
     try {
+      if (await takenMeanwhile(overwriting.entry)) return
       await outbox.retry(overwriting.entry.id, { overwrite: true })
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Gagal mengirim ulang.')
@@ -242,7 +287,9 @@ function OutboxList() {
                             )}
                           </p>
                           <div className="flex flex-wrap gap-2">
-                            {entry.holdCode === 'changed' ? (
+                            {entry.holdCode === 'changed' && inputOnly && checkInFromList(entry, snapshot.entries) ? (
+                              <KeepWaitingCheckIn target={checkInFromList(entry, snapshot.entries)!} loading={busyId === entry.id} onAsk={() => void askOverwrite(entry)} />
+                            ) : entry.holdCode === 'changed' ? (
                               <Button size="sm" variant="secondary" icon={<RotateCcw className="h-4 w-4" />} onClick={() => void askOverwrite(entry)} loading={busyId === entry.id}>
                                 {KEEP_MINE_LABEL}
                               </Button>
@@ -251,10 +298,24 @@ function OutboxList() {
                                 Kirim ulang
                               </Button>
                             )}
-                            <Button size="sm" variant="outline" icon={<Trash2 className="h-4 w-4" />} onClick={() => void askDiscard(entry)} disabled={busyId === entry.id}>
-                              Buang
-                            </Button>
+                            {/* SPEC 7.38: a "Hanya input" member never throws a record away: it can be money taken at the
+                                door that is nowhere else */}
+                            {!inputOnly && (
+                              <Button size="sm" variant="outline" icon={<Trash2 className="h-4 w-4" />} onClick={() => void askDiscard(entry)} disabled={busyId === entry.id}>
+                                Buang
+                              </Button>
+                            )}
                           </div>
+                          {inputOnly && (
+                            <div className="space-y-2 text-slate-900">
+                              <p className="font-semibold">Jangan dibuang. Tunjukkan HP ini ke pemilik.</p>
+                              {/* the only way past a record the server will always refuse: said here, not only in the SPEC */}
+                              <p data-testid="outbox-owner-steps">
+                                Untuk pemilik: foto dulu catatan ini. Di HP pemilik, buka Pengaturan dan matikan “Hanya input” untuk akun ini sebentar. Lalu di HP ini
+                                tutup dan buka lagi aplikasinya: tombol “Buang” muncul. Sesudah itu nyalakan lagi “Hanya input”, dan catat ulang yang perlu.
+                              </p>
+                            </div>
+                          )}
                         </>
                       )}
                     </CardBody>

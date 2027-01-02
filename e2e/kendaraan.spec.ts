@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
+import { tickStayCheck } from './money'
 
 async function loginDemo(page: Page) {
   await page.goto('/login')
@@ -82,6 +83,7 @@ test.describe('Nomor kendaraan (SPEC 7.11)', () => {
     await form.getByLabel('Total bayar').fill('180000')
     await expect(form.getByTestId('quick-checkin-summary')).toContainText('Kendaraan KB 1442 GZ')
 
+    await tickStayCheck(form)
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
     await expect(page.getByRole('heading', { name: `Kamar ${roomName}` })).toBeVisible()
@@ -103,6 +105,7 @@ test.describe('Nomor kendaraan (SPEC 7.11)', () => {
     await form.getByLabel('Nama penyewa').fill('Tanpa Motor')
     await form.getByLabel('Total bayar').fill('180000')
     await expect(form.getByTestId('quick-checkin-summary')).not.toContainText('Kendaraan')
+    await tickStayCheck(form)
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)
     await expect(page.getByTestId('lease-vehicle-plate')).toHaveText('Belum diisi')

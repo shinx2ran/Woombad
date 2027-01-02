@@ -122,7 +122,7 @@ export interface BackupPreview {
 
 // ---------------------------------------------------------------- columns
 
-type ColType = 'text' | 'int' | 'date' | 'uuid' | readonly string[]
+type ColType = 'text' | 'int' | 'date' | 'uuid' | 'object' | readonly string[]
 interface Col {
   type: ColType
   required?: true
@@ -261,6 +261,8 @@ const COLUMNS: { [T in ImportTable]: { [K in DataColumns<T>]: Col } } = {
     notes: text,
     status: { type: WAITLIST_STATUSES, def: 'waiting' },
     lease_id: uuid,
+    nik: text,
+    tenant_prefill: { type: 'object' },
   },
 }
 
@@ -330,6 +332,7 @@ function normalizeValue(col: Col, value: unknown): { ok: true; value: unknown } 
     return typeof value === 'string' && DATE_RE.test(value) ? { ok: true, value: value.slice(0, 10) } : { ok: false }
   }
   if (col.type === 'uuid') return typeof value === 'string' ? { ok: true, value: value.toLowerCase() } : { ok: false }
+  if (col.type === 'object') return typeof value === 'object' && !Array.isArray(value) ? { ok: true, value } : { ok: false }
   return typeof value === 'string' && col.type.includes(value) ? { ok: true, value } : { ok: false }
 }
 
@@ -345,6 +348,11 @@ export function normalizeRow(table: ImportTable, raw: BackupRow): Record<string,
   // SPEC 7.31: a rent invoice leaves invoice_type to the column default, so a restore still works on a database that
   // has not received the biaya tambahan column yet; only a charge needs it said
   if (table === 'invoices' && out.invoice_type === 'rent') delete out.invoice_type
+  // the same for the waitlist's newer columns: named only when they hold something
+  if (table === 'waitlist') {
+    if (!out.nik) delete out.nik
+    if (!out.tenant_prefill) delete out.tenant_prefill
+  }
   return out
 }
 
@@ -368,7 +376,7 @@ function passesChecks(table: ImportTable, r: Record<string, unknown>): boolean {
     case 'expenses':
       return !(REFUND_CATEGORIES as readonly unknown[]).includes(r.category) || r.lease_id !== null
     case 'waitlist':
-      return s('name').trim() !== ''
+      return s('name').trim() !== '' && (!r.nik || /^\d{16}$/.test(s('nik'))) && (!r.tenant_prefill || new TextEncoder().encode(JSON.stringify(r.tenant_prefill)).length <= 4000)
     default:
       return true
   }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Expense, Invoice, Lease, Payment } from '../../types/db'
-import { isSamePayment, paymentEditLocks, validatePaymentEdit, type PaymentEditPatch } from './paymentEdit'
+import { PAYMENT_DATE_TOO_OLD_MESSAGE, PAYMENT_STAY_OVER_MESSAGE } from '../../lib/repo/types'
+import { PAYMENT_DATE_FUTURE_MESSAGE, PAYMENT_METHOD_OTHER_MESSAGE, isSamePayment, paymentEditLocks, paymentEditQuestions, validatePaymentEdit, type PaymentEditPatch } from './paymentEdit'
 
 const ts = { org_id: 'org', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z' }
 const invoice: Invoice = {
@@ -52,6 +53,46 @@ describe('validatePaymentEdit (SPEC 7.5)', () => {
     const c = { invoice: null, payments: [received, usedForRent], lease, expenses: [] as Expense[] }
     expect(validatePaymentEdit(received, patch(received, { amount: 600_000 }), c)).toBeNull()
     expect(validatePaymentEdit(received, patch(received, { amount: 500_000 }), c)).toBe('Jaminan yang sudah dipakai/dikembalikan (Rp 600.000) lebih besar dari jumlah ini.')
+  })
+
+  it('staff who may correct: no day that has not come, no change to "Lainnya"; an old slip does not block', () => {
+    const staff = { ...ctx, staffToday: '2026-10-22' }
+    expect(validatePaymentEdit(dp, patch(dp, { paid_at: '2026-10-23' }), staff)).toBe(PAYMENT_DATE_FUTURE_MESSAGE)
+    expect(validatePaymentEdit(dp, patch(dp, { paid_at: '2026-10-22' }), staff)).toBeNull()
+    expect(validatePaymentEdit(dp, patch(dp, { method: 'other' }), staff)).toBe(PAYMENT_METHOD_OTHER_MESSAGE)
+    const ahead = pay({ paid_at: '2026-12-01', method: 'other' })
+    const c = { ...staff, payments: [ahead] }
+    expect(validatePaymentEdit(ahead, patch(ahead, { amount: 400_000 }), c)).toBeNull()
+    expect(validatePaymentEdit(ahead, patch(ahead, { method: 'cash', paid_at: '2026-10-22' }), c)).toBeNull()
+    // the owner keeps both
+    expect(validatePaymentEdit(dp, patch(dp, { paid_at: '2026-10-23', method: 'other' }), ctx)).toBeNull()
+  })
+
+  it('staff who may correct: a year typed wrong is refused, a late entry is not', () => {
+    const entered = pay({ paid_at: '2026-10-20', created_at: '2026-10-20T03:00:00Z' })
+    const staff = { ...ctx, payments: [entered], staffToday: '2026-10-22' }
+    expect(validatePaymentEdit(entered, patch(entered, { paid_at: '2025-10-20' }), staff)).toBe(PAYMENT_DATE_TOO_OLD_MESSAGE)
+    expect(validatePaymentEdit(entered, patch(entered, { paid_at: '2026-04-22' }), staff)).toBe(PAYMENT_DATE_TOO_OLD_MESSAGE)
+    expect(validatePaymentEdit(entered, patch(entered, { paid_at: '2026-04-23' }), staff)).toBeNull()
+    const old = pay({ paid_at: '2016-10-20', created_at: '2026-10-20T03:00:00Z' })
+    expect(validatePaymentEdit(old, patch(old, { paid_at: '2020-10-20' }), { ...staff, payments: [old] })).toBeNull()
+    expect(validatePaymentEdit(entered, patch(entered, { paid_at: '2025-10-20' }), { ...ctx, payments: [entered] })).toBeNull()
+  })
+
+  it('a stay that is over: only owner/admin change its payments', () => {
+    for (const status of ['ended', 'cancelled'] as const) {
+      const over = { ...ctx, lease: { ...lease, status } }
+      expect(validatePaymentEdit(dp, patch(dp, { notes: 'x' }), { ...over, staffToday: '2026-10-20' })).toBe(PAYMENT_STAY_OVER_MESSAGE)
+      expect(validatePaymentEdit(dp, patch(dp, { notes: 'x' }), over)).toBeNull()
+    }
+  })
+
+  it('asks about an amount or a day that moved far', () => {
+    expect(paymentEditQuestions(dp, patch(dp, { amount: 250_000, paid_at: '2026-10-09' }))).toEqual([])
+    expect(paymentEditQuestions(dp, patch(dp, { amount: 1_000_000 }))).toEqual([])
+    expect(paymentEditQuestions(dp, patch(dp, { amount: 50_000 }))).toEqual(['Jumlah berubah dari Rp 500.000 menjadi Rp 50.000. Sudah benar?'])
+    expect(paymentEditQuestions(dp, patch(dp, { paid_at: '2026-01-02' }))).toEqual(['Tanggal bayar berubah dari 2 Okt 2026 ke 2 Jan 2026. Sudah benar?'])
+    expect(paymentEditQuestions(dp, patch(dp, { paid_at: '' }))).toEqual([])
   })
 
   it('knows when nothing changed', () => {

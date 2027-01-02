@@ -114,3 +114,34 @@ tetap aman (`guardPayments` berjalan di aplikasi); aplikasi lama mengabaikan isi
 Centang penerimaan uang (SPEC 7.36.3): perubahan ini hanya di aplikasi. `parse-intake` perlu dipasang ulang hanya bila
 `supabase/functions/parse-intake/**` berubah, dan di sini **tidak berubah**; perbaikan pembacaan AI ada di `guardPayments`, yang
 berjalan di aplikasi.
+
+## Koreksi harga & tanggal, dan Cek uang (SPEC 7.37)
+
+Urutan peluncuran: **database dulu, aplikasi sesudahnya.**
+
+1. Database live, satu transaksi dengan `set local lock_timeout = '5s'`, tanpa `DROP`, sesudah dilatih di Postgres lokal
+   (`supabase/tests/run.sh`): kolom `can_correct` + batasannya; `can_correct_terms`, `set_member_can_correct`,
+   `revise_checkout` dan hak `execute`; `create or replace` untuk `set_member_role`, `leases_terms_guard`, `redate_lease`;
+   dua fungsi dan pemicu `*_correction_guard` (pemicu dibuat tanpa `drop trigger`); kebijakan `invoices_update` dan
+   `payments_update` diubah dengan `alter policy` ke `can_correct_terms`. Pemicu penjaga harus ada di transaksi yang sama
+   dengan perubahan kebijakan. Lalu `notify pgrst, 'reload schema';` dan periksa objek serta jumlah baris.
+2. Gabungkan aplikasi; pastikan perangkat sudah memuat versi baru. Aplikasi yang terbit lebih dulu: saklar izin dan koreksi
+   tanggal keluar gagal dengan pesan.
+3. Pemilik menyalakan **Boleh koreksi harga & tanggal** untuk staf yang dimaksud.
+
+`quantity` tagihan yang ikut dikoreksi dikerjakan di SPEC 7.38 (di bawah).
+
+## Layar sederhana "Hanya input" (SPEC 7.38)
+
+Urutan peluncuran: **database dulu, aplikasi sesudahnya.**
+
+1. Database live, satu transaksi dengan `set local lock_timeout = '5s'`, tanpa `DROP`, sesudah dilatih di Postgres lokal
+   (`supabase/tests/run.sh`): kolom `waitlist.nik` dan `waitlist.tenant_prefill` beserta batasannya; `create or replace`
+   untuk `invoices_correction_guard` (kini menerima `quantity`); fungsi `cancel_mistaken_checkin` dan hak `execute`; isi
+   `supabase/schema.sql` adalah acuannya. Lalu `notify pgrst, 'reload schema';` dan periksa objek serta jumlah baris.
+2. Gabungkan aplikasi; pastikan HP staf sudah memuat versi baru. Aplikasi yang terbit lebih dulu: "Batalkan check-in ini",
+   koreksi tanggal yang mengubah jumlah malam, dan simpan daftar tunggu dengan NIK gagal dengan pesan.
+3. Pemilik menyalakan **Hanya input** dan **Boleh koreksi harga & tanggal** untuk staf yang dimaksud.
+
+Belum disederhanakan untuk "Hanya input": halaman daftar Sewa, Sewa baru (`/sewa/baru`), dan Pengaturan hanya mendapat
+ukuran huruf dan tombol besar.

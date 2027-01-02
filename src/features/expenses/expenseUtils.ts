@@ -10,7 +10,7 @@ import { EXPENSE_CATEGORIES, EXPENSE_CATEGORY_LABEL, REFUND_CATEGORIES } from '.
 import { depositBalance, type DepositBalance } from '../../domain/billing'
 import { inRange, parseISODate, toISODate, type DateRange } from '../../domain/period'
 import { formatDate, formatRupiah } from '../../lib/format'
-import { DELETE_DENIED_MESSAGE, UPDATE_DENIED_MESSAGE } from '../../lib/repo/types'
+import { DELETE_DENIED_MESSAGE, EXPENSE_DATE_FUTURE_MESSAGE, EXPENSE_DATE_TOO_OLD_MESSAGE, UPDATE_DENIED_MESSAGE, newPaymentDateTooOld } from '../../lib/repo/types'
 
 // ---------- categories ----------
 
@@ -331,6 +331,27 @@ export function rentRefundNote(refunds: Expense[]): string | null {
   const parts = refunds.map((e) => `${formatRupiah(e.amount)} pada ${formatDate(e.expense_date)}`)
   const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} dan ${parts[parts.length - 1]}`
   return `Sudah ada pengembalian sewa ${list}.`
+}
+
+/**
+ * SPEC 7.38, a "Hanya input" member: a rent refund above the rent received for the stay, less what was returned before, is
+ * refused; null when it fits. Other members may return more (an agreement the app does not know of).
+ */
+export function rentRefundError(leaseId: string, amount: number, payments: Payment[], expenses: Expense[]): string | null {
+  const received = sumAmounts(payments.filter((p) => p.lease_id === leaseId && p.kind === 'rent'))
+  const returned = sumAmounts(earlierRentRefunds(leaseId, expenses))
+  if (!Number.isFinite(amount) || amount <= received - returned) return null
+  const got = `Uang sewa yang diterima dari penyewa ini ${formatRupiah(received)}`
+  return returned > 0
+    ? `${got}, sudah dikembalikan ${formatRupiah(returned)}, jadi sisa yang bisa dikembalikan ${formatRupiah(Math.max(0, received - returned))}. Periksa jumlahnya.`
+    : `${got}, jadi tidak bisa dikembalikan lebih dari itu. Periksa jumlahnya.`
+}
+
+/** SPEC 7.38, a "Hanya input" member: the limits of a payment's date (expenses_entry_time), beside the field */
+export function expenseDateLimit(date: string, today: string): string | null {
+  if (!ISO_DATE_RE.test(date)) return null
+  if (date > today) return EXPENSE_DATE_FUTURE_MESSAGE
+  return newPaymentDateTooOld(date, today) ? EXPENSE_DATE_TOO_OLD_MESSAGE : null
 }
 
 export interface ExpenseFormChecks {

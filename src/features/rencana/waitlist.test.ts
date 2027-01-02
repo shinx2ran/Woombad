@@ -221,6 +221,8 @@ describe('form', () => {
       maxPrice: 150_000,
       roomNote: 'Lantai bawah',
       notes: '',
+      nik: '',
+      tenantPrefill: null,
     })
   })
 })

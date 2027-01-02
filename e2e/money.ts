@@ -13,3 +13,11 @@ export async function fillMoney(input: Locator, digits: string): Promise<void> {
     await expect(input).toHaveValue(shown, { timeout: 500 })
   }).toPass({ timeout: 10_000 })
 }
+
+/**
+ * The tick under a check-in's warnings. Mode Demo's empty rooms cost Rp 100.000 a night, so the Rp 180.000 that the
+ * specs type is 1,8x the rate and waits for it (domain/stayCheck).
+ */
+export async function tickStayCheck(form: Locator): Promise<void> {
+  await form.getByRole('checkbox', { name: 'Saya sudah periksa, tetap simpan' }).check()
+}

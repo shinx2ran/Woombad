@@ -4,6 +4,7 @@ import { isNetworkError, NETWORK_ERROR_MESSAGE } from '../features/auth/networkE
 import { serverProblemText, useServerStatus } from './serverStatus'
 import { clearDeviceData, datedFileName, deviceDataProblem, downloadText, readDeviceData } from './deviceData'
 import { useConfirmSignOut } from '../hooks/useConfirmSignOut'
+import { isInputOnlyDevice } from '../lib/offline/userData'
 
 // A new deploy removes old lazy chunks; a reload fetches the current ones.
 const STALE_CHUNK_RE = /dynamically imported module|Importing a module script failed|error loading dynamically/i
@@ -59,6 +60,33 @@ export function ErrorScreen({ error, deviceDataBroken = false }: { error: unknow
   }
   // records made offline are wiped with the sign-out: ask first when there are any (Mode Online only)
   const signOutAsk = useConfirmSignOut(!isDemo, signOut)
+
+  // SPEC 7.38: for a "Hanya input" member every failure is plain words and big buttons; "Keluar" would clear the copy on
+  // the phone, and the server's settings are the owner's business
+  if (!isDemo && !deviceDataBroken && isInputOnlyDevice()) {
+    const [title, text] = isOffline
+      ? ['Data belum bisa dimuat', 'Sinyal lemah atau tidak ada. Tunggu sebentar, lalu tekan Coba lagi.']
+      : isStaleChunk
+        ? ['Aplikasi baru diperbarui', 'Tekan Coba lagi.']
+        : ['Halaman belum bisa dibuka', 'Ada yang tidak beres di aplikasi. Tekan Coba lagi.']
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10" data-testid="error-simple">
+        <div className="w-full max-w-md space-y-5 rounded-xl border-2 border-slate-300 bg-white p-5 text-slate-900">
+          <h1 className="text-2xl font-bold">{title}</h1>
+          <p className="text-lg">{text} Kalau tetap begini, beri tahu pemilik.</p>
+          <button type="button" onClick={() => window.location.reload()} className="min-h-16 w-full rounded-lg bg-brand-800 px-4 text-xl font-semibold text-white">
+            Coba lagi
+          </button>
+          {!isOffline && (
+            // the same page may break again: her first screen is the way out
+            <a href={`${import.meta.env.BASE_URL}catat`} className="flex min-h-14 w-full items-center justify-center rounded-lg border-2 border-brand-800 px-4 text-xl font-semibold text-brand-800">
+              Ke layar awal
+            </a>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-50 px-4 py-10">

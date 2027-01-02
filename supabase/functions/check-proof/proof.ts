@@ -168,17 +168,23 @@ export function statedAmounts(written: string | null, room: string | null = null
   return amounts
 }
 
+const METHOD_NAMES = { cash: 'tunai', transfer: 'transfer', qris: 'QRIS' }
+/** whether the photo shows another way of paying than the one recorded; 'deposit' and 'other' say nothing about it */
+const otherWay = (kind: ProofKind, method: string | undefined) => (kind === 'cash' ? method === 'transfer' || method === 'qris' : kind === 'transfer' && method === 'cash')
+
 /** how far apart the date on the proof and the recorded payment date may be before the note mentions it */
 const MAX_DAYS_APART = 3
 
 /**
  * `payments` are all the rows that share the photo (rent and deposit paid in one go): the photo has to show their sum.
  *  match      the amount equals the sum, and a transfer did not fail, or the written text by the cash itself states it
- *  mismatch   an amount was read and differs, or a transfer shows that it failed
+ *  mismatch   an amount was read and differs, a transfer shows that it failed, or the amount is right but the photo shows
+ *             cash for money recorded as transfer / QRIS, or a receipt for money recorded as cash (the owner would count
+ *             it in the wrong place)
  *  unreadable anything else
  * A date far from every payment date keeps the status and is only mentioned.
  */
-export function decideProof(read: ProofRead, payments: readonly { amount: number; paid_at: string }[]): ProofDecision {
+export function decideProof(read: ProofRead, payments: readonly { amount: number; paid_at: string; method?: string }[]): ProofDecision {
   const expected = payments.reduce((sum, p) => sum + Number(p.amount), 0)
   const { kind, amount } = read
   let status: ProofResultStatus = 'unreadable'
@@ -196,7 +202,11 @@ export function decideProof(read: ProofRead, payments: readonly { amount: number
     // banknotes are never counted: only a written amount can confirm cash
     note = `Jumlah uang tunai tidak bisa dipastikan dari foto, pemilik perlu memeriksa (dicatat ${rupiah(expected)})`
   } else if (amount === null) note = `Jumlah di bukti transfer tidak terbaca (dicatat ${rupiah(expected)})`
-  else {
+  else if (payments.some((p) => otherWay(kind, p.method))) {
+    const recorded = payments.find((p) => otherWay(kind, p.method))!.method as keyof typeof METHOD_NAMES
+    status = 'mismatch'
+    note = `Foto menunjukkan ${kind === 'cash' ? 'uang tunai' : 'bukti transfer'} ${rupiah(amount)}, tetapi dicatat sebagai ${METHOD_NAMES[recorded]}`
+  } else {
     status = 'match'
     note =
       kind === 'transfer'
@@ -241,9 +251,13 @@ export interface SharedPayment {
   id: string
   amount: number
   paid_at: string
+  method: string
   proof_status: string | null
   proof_note: string | null
 }
+
+/** what the verdict is about; a row that changed in one of these has not been compared */
+type ComparedPayment = Pick<SharedPayment, 'id' | 'amount' | 'paid_at' | 'method'>
 
 /**
  * The rows a check may write. 'match' stays as it is. A caller who is not owner/admin only gets the first verdict of a
@@ -263,7 +277,7 @@ export interface ProofStore {
   /** an update of `payments` with the project's secret key; every filter is added by checkSharedPhoto */
   update(values: { proof_status: ProofResultStatus; proof_note: string; proof_checked_at: string }): ProofUpdate
   /** the payments that carry the photo now (org and path filtered), with the secret key */
-  current(): PromiseLike<{ data: readonly Pick<SharedPayment, 'id' | 'amount'>[] | null; error: { code?: string; message: string } | null }>
+  current(): PromiseLike<{ data: readonly ComparedPayment[] | null; error: { code?: string; message: string } | null }>
   /** the photo; 'missing' = storage has no such file, 'failed' = it could not be fetched this time */
   download(): Promise<Uint8Array | 'missing' | 'failed'>
 }
@@ -283,17 +297,18 @@ export function isMissingFile(error: unknown): boolean {
 export const PHOTO_MISSING_NOTE = 'Foto tidak ditemukan, pemilik perlu memeriksa.'
 export const GROUP_CHANGED_NOTE = 'Pembayaran pada foto ini berubah saat foto dibaca: belum ditandai.'
 
-/** whether the photo still stands for the same payments with the same amounts */
-function sameGroup(before: readonly Pick<SharedPayment, 'id' | 'amount'>[], now: readonly Pick<SharedPayment, 'id' | 'amount'>[]): boolean {
+/** whether the photo still stands for the same payments, with the same amounts, days and ways of paying */
+function sameGroup(before: readonly ComparedPayment[], now: readonly ComparedPayment[]): boolean {
   if (before.length !== now.length) return false
-  const amounts = new Map(now.map((p) => [p.id, Number(p.amount)]))
-  return before.every((p) => amounts.get(p.id) === Number(p.amount))
+  const compared = (p: ComparedPayment) => `${Number(p.amount)}|${p.paid_at}|${p.method}`
+  const rows = new Map(now.map((p) => [p.id, compared(p)]))
+  return before.every((p) => rows.get(p.id) === compared(p))
 }
 
 /**
  * One check of the payments that share a photo (at least one). The verdict is about their sum, so when any of them
- * changed amount, appeared or disappeared while the photo was read, nothing is written. Otherwise only the rows read
- * here are written, each only while its amount is still the one that was compared. When no row may be written the photo
+ * changed (amount, day, way of paying), appeared or disappeared while the photo was read, nothing is written. Otherwise
+ * only the rows read here are written, each only while it is still the one that was compared. When no row may be written the photo
  * is not read at all (nothing to pay for).
  */
 export async function checkSharedPhoto(input: {
@@ -331,6 +346,8 @@ export async function checkSharedPhoto(input: {
         .eq('proof_path', proofPath)
         .eq('id', row.id)
         .eq('amount', row.amount)
+        .eq('paid_at', row.paid_at)
+        .eq('method', row.method)
         .or(isAdmin ? 'proof_status.is.null,proof_status.neq.match' : 'proof_status.is.null,proof_status.eq.pending')
       if (error) {
         console.error('check-proof save', error.code ?? '', error.message)

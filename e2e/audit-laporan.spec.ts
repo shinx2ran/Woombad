@@ -31,8 +31,8 @@ test.describe('Belum ditagih (telat) (SPEC 7.33.7)', () => {
     const form = page.getByRole('dialog')
     await form.getByLabel('Nama penyewa').fill('Tamu Telat')
     await fillMoney(form.getByLabel('Total bayar'), total)
-    // an absurd price asks for a confirmation first
-    const sure = form.getByLabel('Harga ini memang benar')
+    // a price far from the room's rate asks for a confirmation first
+    const sure = form.getByLabel('Saya sudah periksa, tetap simpan')
     if (await sure.isVisible()) await sure.check()
     await form.getByRole('button', { name: 'Simpan check-in' }).click()
     await page.waitForURL(/\/sewa\/[^/]+$/)

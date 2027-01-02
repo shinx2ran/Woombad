@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Invoice } from '../../types/db'
 import { formatRupiah } from '../format'
+import { runAsOfflineAction } from './actionGroup'
 import { advance, expense, makeDevice, payment, setOnline, sent } from './outbox.testkit'
-import { HOLD_CHANGED_MESSAGE, HOLD_INVOICE_GONE_MESSAGE, holdOverpaidMessage } from './sync'
+import { HOLD_CHANGED_MESSAGE, HOLD_INVOICE_GONE_MESSAGE, HOLD_LEASE_CANCELLED_BILL_MESSAGE, HOLD_LEASE_CANCELLED_MESSAGE, HOLD_LEASE_CANCELLED_RENT_MESSAGE, holdOverpaidMessage } from './sync'
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] })
@@ -183,6 +184,87 @@ describe('a rent payment is not delivered on top of payments from another device
     setOnline(true)
     expect(await sync.run()).toMatchObject({ outcome: 'done', sent: 1 })
     expect(ctl.log.filter((l) => l.startsWith('get:invoices')).length).toBe(0)
+  })
+
+  it('a deposit for a stay cancelled on another phone is held, not recorded as received', async () => {
+    const { repo, server, sync, outbox, ctl } = await makeDevice()
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 300_000, { kind: 'deposit', invoice_id: null }))
+    await server.update('leases', 'L1', { status: 'cancelled' })
+    setOnline(true)
+    await sync.run()
+    expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdCode: 'gone', holdReason: HOLD_LEASE_CANCELLED_MESSAGE })
+    expect(sent(ctl, 'insert:payments')).toEqual([])
+  })
+
+  it('rent for the part-paid bill of a stay cancelled on another phone is held too (that bill is not void)', async () => {
+    const { repo, server, sync, outbox, ctl } = await makeDevice()
+    await server.insert('payments', payment('I1', 100_000))
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 500_000))
+    await server.update('leases', 'L1', { status: 'cancelled' })
+    setOnline(true)
+    await sync.run()
+    expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdCode: 'gone', holdReason: HOLD_LEASE_CANCELLED_RENT_MESSAGE })
+    expect(sent(ctl, 'insert:payments')).toEqual([])
+  })
+
+  it('also when the payment names no stay of its own: the stay is found through its bill', async () => {
+    const { repo, server, sync, outbox, ctl } = await makeDevice()
+    setOnline(false)
+    await repo.insert('payments', payment('I1', 500_000, { lease_id: null }))
+    await server.update('leases', 'L1', { status: 'cancelled' })
+    setOnline(true)
+    await sync.run()
+    expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdReason: HOLD_LEASE_CANCELLED_RENT_MESSAGE })
+    expect(sent(ctl, 'insert:payments')).toEqual([])
+  })
+
+  describe('a charge for a stay cancelled on another phone', () => {
+    const charge = { id: 'C1', org_id: 'org-1', property_id: 'P1', lease_id: 'L1', invoice_number: 'INV-202612-0009', invoice_type: 'charge', period_type: null, period_start: '2026-12-19', period_end: '2026-12-19', quantity: 1, base_amount: 0, addons_amount: 0, extra_amount: 50_000, discount_amount: 0, total_amount: 50_000, due_date: '2026-12-19', status: 'unpaid', notes: 'Kunci hilang' } as never
+
+    it('is held and not billed', async () => {
+      const { repo, server, sync, outbox, ctl } = await makeDevice()
+      setOnline(false)
+      await repo.insert('invoices', charge)
+      await server.update('leases', 'L1', { status: 'cancelled' })
+      setOnline(true)
+      expect(await sync.run()).toMatchObject({ outcome: 'held', sent: 0 })
+      expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdCode: 'gone', holdReason: HOLD_LEASE_CANCELLED_BILL_MESSAGE })
+      expect(sent(ctl, 'insert:invoices')).toEqual([])
+    })
+
+    it('is held before the other entries of its action are sent', async () => {
+      const { rawRepo, server, sync, outbox, ctl } = await makeDevice()
+      setOnline(false)
+      await runAsOfflineAction('Biaya tambahan', async () => {
+        await rawRepo.update('expenses', 'E1', { description: 'Lampu teras' })
+        await rawRepo.insert('invoices', charge)
+      })
+      await server.update('leases', 'L1', { status: 'cancelled' })
+      setOnline(true)
+      await sync.run()
+      expect((await outbox.entries())[0]).toMatchObject({ state: 'held', holdReason: HOLD_LEASE_CANCELLED_BILL_MESSAGE })
+      expect(sent(ctl, 'update:')).toEqual([])
+    })
+
+    it('counts as delivered when it had arrived before the cancellation (the answer was lost)', async () => {
+      const { repo, server, sync, outbox, ctl } = await makeDevice()
+      ctl.lose = 'insert:invoices'
+      await repo.insert('invoices', charge)
+      await server.update('leases', 'L1', { status: 'cancelled' })
+      expect(await sync.run()).toMatchObject({ outcome: 'done' })
+      expect(await outbox.entries()).toEqual([])
+    })
+
+    it('an ended stay is still billed (damage found after the check-out)', async () => {
+      const { repo, server, sync } = await makeDevice()
+      setOnline(false)
+      await repo.insert('invoices', charge)
+      await server.update('leases', 'L1', { status: 'ended', checkout_date: '2026-12-19' })
+      setOnline(true)
+      expect(await sync.run()).toMatchObject({ outcome: 'done', sent: 1 })
+    })
   })
 
   it('a failed fetch during the check stops the run quietly: nothing held, nothing sent, tried again later', async () => {
