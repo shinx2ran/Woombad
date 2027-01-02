@@ -463,11 +463,13 @@ test.describe('Layar "Hanya input" (SPEC 7.38)', () => {
     expect(await tooClose(page.getByRole('main')), 'rows of stays').toEqual([])
   })
 
-  for (const font of [16, 18.4, 20.8]) {
-    test(`a check-in from the chat at text size ${font}px: the form keeps the screen, Simpan is on it`, async ({ page }) => {
+  // 'wide': a phone whose own font is wider than the one of the machine the tests run on (the title then wraps sooner)
+  for (const font of [16, 18.4, 20.8, 'wide'] as const) {
+    test(`a check-in from the chat at text size ${font === 'wide' ? '20.8px in a wide font' : `${font}px`}: the form keeps the screen, Simpan is on it`, async ({ page }) => {
       await page.setViewportSize({ width: 360, height: 800 })
       await startAsBibi(page)
-      const enlarge = () => page.addStyleTag({ content: `html { font-size: ${font}px }` })
+      const enlarge = () =>
+        page.addStyleTag({ content: font === 'wide' ? 'html { font-size: 20.8px } * { font-family: "DejaVu Sans", Verdana, sans-serif !important }' : `html { font-size: ${font}px }` })
       await enlarge()
       await page.getByLabel('Pesan', { exact: true }).fill('check in kamar a3\nimran\n3 hari bayar 200rb kurang 100rb cash')
       await page.getByRole('button', { name: /^Kirim( pesan)?$/ }).click()

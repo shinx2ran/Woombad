@@ -147,7 +147,8 @@ export function Modal({ open, onClose, title, children, footer, alert, onDiscard
               className={clsx(
                 'flex shrink-0 touch-pinch-zoom border-b border-slate-100 px-4 py-3',
                 // SPEC 7.38: the same place on every screen, "Kembali" top-left and then what the sheet is for, on one
-                // row while it fits (the keyboard leaves little height)
+                // row while it fits (the keyboard leaves little height). Two lines at most: on a phone with a wide font and
+                // large text a third line took the fields' room; the end of a long title (the kos name) is cut instead
                 simple ? 'flex-wrap items-center gap-x-3 gap-y-2' : 'items-center justify-between',
               )}
             >
@@ -156,7 +157,7 @@ export function Modal({ open, onClose, title, children, footer, alert, onDiscard
                   <ArrowLeft className="h-6 w-6" aria-hidden /> Kembali
                 </button>
               )}
-              <h2 className={clsx('modal-title text-base font-semibold text-slate-900', simple && 'min-w-0 flex-1 basis-32 break-words')}>{title}</h2>
+              <h2 className={clsx('modal-title text-base font-semibold text-slate-900', simple && 'line-clamp-2 min-w-0 flex-1 basis-32 break-words')}>{title}</h2>
               {!simple && (
                 <button type="button" onClick={onClose} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" aria-label="Tutup">
                   <X className="h-5 w-5" />
