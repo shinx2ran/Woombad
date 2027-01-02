@@ -10,6 +10,7 @@ import { downloadBackup, localBackupFile } from '../features/settings/data/backu
 /**
  * Gentle reminder when this device has no backup from the last 7 days. Dismissed for 3 days. Mode Demo: the data on
  * this device. Online (owner/admin, once there is a kos): the full online backup, since free Supabase keeps none.
+ * Never for staff, in either mode: the backup is the owner's job, and a helper's screen stays free of it.
  */
 export function BackupReminderBanner() {
   const { isLocalMode, repo, org, role, properties } = useOrg()
@@ -19,7 +20,7 @@ export function BackupReminderBanner() {
   const [snoozed, setSnoozed] = useState(() => isReminderSnoozed())
   const [downloading, setDownloading] = useState(false)
 
-  const relevant = isLocalMode || (role !== 'staff' && properties.length > 0)
+  const relevant = role !== 'staff' && (isLocalMode || properties.length > 0)
   // Pengaturan shows the same reminder inside the Data card.
   if (!relevant || snoozed || pathname.startsWith('/pengaturan') || !isBackupDue(last)) return null
   const days = daysSince(last)
