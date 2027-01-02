@@ -161,6 +161,8 @@ declare
   f text;
   secret text[] := array['app_settings', 'join_attempts', 'invitation_codes', 'keepalive_heartbeat'];
   rpc text[] := array['ensure_membership()', 'join_with_code(text)', 'create_invitation(uuid,text,text)', 'create_invitation_with_access(uuid,text,text,boolean,boolean)',
+    'create_invitation_for_kos(uuid,text,text,boolean,boolean,uuid)', 'set_member_property(uuid,uuid,uuid)',
+    'member_property(uuid)', 'can_use_property(uuid,uuid)', 'row_in_my_kos(uuid,uuid,uuid,uuid)',
     'set_member_role(uuid,uuid,text)', 'remove_member(uuid,uuid)', 'recalc_invoice_status(uuid)',
     'redate_lease(uuid,date,date,date,jsonb,text)',
     'is_org_member(uuid)', 'is_org_admin(uuid)', 'is_org_owner(uuid)', 'path_org_id(text)', 'invoice_status_for(bigint,bigint)',
@@ -269,6 +271,14 @@ begin
     and not has_table_privilege('service_role', 'public.scan_usage', 'UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'));
   perform zz.ok(p_grp, 'scan_usage is not audited', not exists (
     select 1 from pg_trigger where tgrelid = 'public.scan_usage'::regclass and not tgisinternal));
+  -- a staff member tied to one kos (SPEC 7.41): the restrictive policies, each once; an update is checked on both sides
+  perform zz.eq(p_grp, 'one-kos policies, all restrictive',
+    'expenses:DELETE,expenses:INSERT,expenses:UPDATE,invoices:DELETE,invoices:INSERT,invoices:UPDATE,lease_addons:DELETE,lease_addons:INSERT,lease_addons:UPDATE,'
+    'leases:DELETE,leases:INSERT,leases:UPDATE,payments:DELETE,payments:INSERT,payments:UPDATE,properties:SELECT,rooms:DELETE,rooms:INSERT,rooms:SELECT,rooms:UPDATE,'
+    'tenants:INSERT,tenants:UPDATE,waitlist:DELETE,waitlist:INSERT,waitlist:UPDATE',
+    (select string_agg(tablename || ':' || cmd, ',' order by tablename, cmd) from pg_policies
+      where schemaname = 'public' and policyname like '%\_one\_kos\_%' and permissive = 'RESTRICTIVE'
+        and (cmd = 'INSERT' or qual is not null) and (cmd in ('SELECT', 'DELETE') or with_check is not null)));
   -- audit triggers on all thirteen tables (waitlist since SPEC 7.7)
   perform zz.chk(p_grp, 'audit trigger on every audited table', '^13$', (select count(*)::text from pg_trigger where tgname = 'audit_row_change'));
 end $$;

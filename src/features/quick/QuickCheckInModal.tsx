@@ -13,6 +13,7 @@ import { normalizePlate } from '../../domain/plate'
 import { useOrg } from '../../hooks/useOrg'
 import { roomWithKos } from '../properties/roomUtils'
 import { useInvalidate, useTable } from '../../hooks/useTable'
+import { mayChangeTenant, TENANT_OF_OTHER_KOS_MESSAGE } from '../../hooks/kosLimit'
 import { checkoutISO, formatCheckout, formatDate, formatRupiah, formatStay, todayISO } from '../../lib/format'
 import { ID_TYPE_LABEL, PAYMENT_METHOD_LABEL, PERIOD_UNIT_LABEL, type PaymentMethod, type PeriodType, type Room, type Tenant } from '../../types/db'
 import { cashMethodOptions } from '../leases/leaseUtils'
@@ -211,7 +212,7 @@ function QuickCheckInForm({
   const waitlistNumber = waitlist ? ((waitlist.prefill && waitlist.prefill.id_type !== 'ktp' ? waitlist.prefill.id_number : waitlist.nik) ?? '') : ''
   const data = useBoardData()
   const actions = useRencanaActions()
-  const { repo, isLocalMode, inputOnly, properties, propertyFilterIds } = useOrg()
+  const { repo, isLocalMode, inputOnly, properties, propertyFilterIds, memberPropertyId } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
   const navigate = useNavigate()
@@ -344,7 +345,13 @@ function QuickCheckInForm({
   const tenantId = resolveScanTenant({ sameName, byDocument, choice: tenantChoice, newChoice: NEW_TENANT, scanned, typedIdType, named })
   const existing = tenantId ? data.tenantById.get(tenantId) ?? null : null
   // what the scan or the typed number adds to that tenant (matched by number or picked by hand): only what he lacks
-  const fill = existing && card ? scanFillsTenant(existing, card) : null
+  // (a limited member leaves the record of another kos' tenant as it is, SPEC 7.41)
+  const changeable = existing && mayChangeTenant(existing, memberPropertyId) ? existing : null
+  const missingOnRecord = existing && card ? scanFillsTenant(existing, card) : null
+  const fill = changeable ? missingOnRecord : null
+  /** something typed or scanned here stays out of that record: said, not dropped silently */
+  const notKept =
+    existing !== null && !changeable && ((missingOnRecord !== null && Object.keys(missingOnRecord).length > 0) || (scanned !== null && !identity.otherCard && scanImage !== null && !existing.ktp_image_path))
   const fillLabels = fill
     ? SCAN_PREFILL_ORDER.filter((k) => k in fill && fill[k as keyof typeof fill] != null).map((k) => (k === 'nik' ? 'NIK' : SCAN_FIELD_LABEL[k].toLowerCase()))
     : []
@@ -424,7 +431,7 @@ function QuickCheckInForm({
         toast.error(`Data penyewa lama gagal dilengkapi: ${err instanceof Error ? err.message : 'kesalahan tak dikenal'}. Check-in tetap tersimpan.`)
       }
     }
-    const photoFor = created ?? (existing && !existing.ktp_image_path ? existing : null)
+    const photoFor = created ?? (changeable && !changeable.ktp_image_path ? changeable : null)
     if (scanned && !identity.otherCard && photoFor && scanImage && !isLocalMode) {
       try {
         const path = await repo.uploadFile('ktp', ktpPhotoName(photoFor.id, inputOnly), scanImage, 'image/jpeg')
@@ -566,7 +573,7 @@ function QuickCheckInForm({
       const book = (proof?: Proof) =>
         actions.bookStay({
           ...input,
-          orgInvoices: data.invoices,
+          orgInvoices: data.orgInvoices,
           today,
           ...(entryId ? { waitlistId: entryId, actionLabel: 'Check-in dari daftar tunggu' } : {}),
           ...(proof ? { proof: { path: async () => (proofPath = await proof.path()) } } : {}),
@@ -649,7 +656,9 @@ function QuickCheckInForm({
     : idDigits === '' && existing && onFile
       ? `Penyewa lama ini tercatat dengan ${onFile}. Isi hanya bila tamunya orang lain.`
       : idDigits === '' && existing
-        ? `Penyewa lama ini belum punya ${identity.idType === 'ktp' ? 'NIK' : 'nomor identitas'}: isi untuk melengkapi datanya.`
+        ? changeable
+          ? `Penyewa lama ini belum punya ${identity.idType === 'ktp' ? 'NIK' : 'nomor identitas'}: isi untuk melengkapi datanya.`
+          : 'Boleh dikosongkan. Data penyewa lama ini hanya bisa dilengkapi pemilik atau admin.'
         : idDigits === ''
           ? 'Boleh dikosongkan. Ketik manual, atau isi lewat Scan KTP di atas.'
           : identity.idType === 'ktp' && /^\d+$/.test(idDigits) && idDigits.length < 16
@@ -863,16 +872,21 @@ function QuickCheckInForm({
               ]}
               hint={
                 scanned
-                  ? 'Hasil scan dianggap penyewa baru. Pilih penyewa lama bila orangnya sama; data yang masih kosong dilengkapi dari scan.'
+                  ? `Hasil scan dianggap penyewa baru. Pilih penyewa lama bila orangnya sama${sameName.every((t) => mayChangeTenant(t, memberPropertyId)) ? '; data yang masih kosong dilengkapi dari scan' : ''}.`
                   : card && existing && fill && (fill.nik || fill.id_number)
                     ? `${numberWord} ini ditambahkan ke data penyewa lama ini. Pilih "Orang lain" bila bukan dia.`
                     : card && existing && onFile
                       ? `Penyewa lama ini tercatat dengan ${onFile}; ${numberWord} yang diketik tidak disimpan. Pilih "Orang lain" bila bukan dia.`
                     : card && !existing
-                      ? `${numberWord} ini dianggap penyewa baru. Pilih penyewa lama bila orangnya sama${sameName.every((t) => !t.nik && !t.id_number) ? `; ${numberWord}-nya ditambahkan ke datanya` : ''}.`
+                      ? `${numberWord} ini dianggap penyewa baru. Pilih penyewa lama bila orangnya sama${sameName.every((t) => !t.nik && !t.id_number && mayChangeTenant(t, memberPropertyId)) ? `; ${numberWord}-nya ditambahkan ke datanya` : ''}.`
                       : 'Pilih penyewa lama supaya datanya tidak dobel.'
               }
             />
+          )}
+          {notKept && (
+            <p role="status" className="rounded-lg bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900" data-testid="quick-checkin-not-kept">
+              {TENANT_OF_OTHER_KOS_MESSAGE}
+            </p>
           )}
           {!existing && (
             <Input

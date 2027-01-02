@@ -73,12 +73,12 @@ export function RoomBoard() {
       room: openTile.room,
       property: data.propertyById.get(lease.property_id),
       invoices: data.invoices.filter((i) => i.lease_id === lease.id),
-      orgInvoices: data.invoices,
+      orgInvoices: data.orgInvoices,
       payments: data.payments,
       addons: data.leaseAddons.filter((a) => a.lease_id === lease.id),
     })
     return text ? whatsappLink(tenant.phone, text) : null
-  }, [openTile, data.propertyById, data.invoices, data.payments, data.leaseAddons])
+  }, [openTile, data.propertyById, data.invoices, data.orgInvoices, data.payments, data.leaseAddons])
 
   if (data.isPending || data.error || groups.length === 0) return null
 

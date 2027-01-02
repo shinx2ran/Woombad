@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { MemberRole } from '../../../types/db'
-import { CAN_CORRECT_HELP, INPUT_ONLY_HELP, ROLE_OPTION, canChangeRole, canRemoveMember, canSetCanCorrect, canSetInputOnly, isInvitationExpired } from './permissions'
+import { CAN_CORRECT_HELP, INPUT_ONLY_HELP, ROLE_OPTION, canChangeRole, canRemoveMember, canSetCanCorrect, canSetInputOnly, canSetMemberProperty, invitationAccessText, isInvitationExpired } from './permissions'
 
 const m = (user_id: string, role: MemberRole) => ({ user_id, role })
 
@@ -61,6 +61,23 @@ describe('canSetCanCorrect', () => {
 
   it('the staff role says saved prices are fixed unless the owner allows a correction', () => {
     expect(ROLE_OPTION.staff.description).toContain('Harga yang sudah disimpan tidak bisa diubah, kecuali pemilik mengizinkan koreksi.')
+  })
+})
+
+describe('canSetMemberProperty (SPEC 7.41)', () => {
+  it('owners and admins tie staff members to a kos, never themselves, admins or owners', () => {
+    expect(canSetMemberProperty('owner', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetMemberProperty('admin', m('s', 'staff'), 'me')).toBe(true)
+    expect(canSetMemberProperty('staff', m('s2', 'staff'), 'me')).toBe(false)
+    expect(canSetMemberProperty('owner', m('a', 'admin'), 'me')).toBe(false)
+    expect(canSetMemberProperty('admin', m('me', 'staff'), 'me')).toBe(false)
+  })
+
+  it('names the kos of a code after its other choices, and nothing without a known kos', () => {
+    expect(invitationAccessText({ inputOnly: true }, 'Kos Melati')).toBe(' · Hanya input · Kos Melati')
+    expect(invitationAccessText({}, 'Kos Melati')).toBe(' · Kos Melati')
+    expect(invitationAccessText({}, undefined)).toBe('')
+    expect(invitationAccessText({}, null)).toBe('')
   })
 })
 

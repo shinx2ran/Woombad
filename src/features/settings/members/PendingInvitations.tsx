@@ -1,16 +1,19 @@
 import { useState } from 'react'
 import { Badge, ConfirmDialog, useToast } from '../../../components/ui'
 import { formatDate } from '../../../lib/format'
-import { MEMBER_ROLE_LABEL, type Invitation } from '../../../types/db'
+import { MEMBER_ROLE_LABEL, type Invitation, type Property } from '../../../types/db'
 import { errorMessage } from '../../auth/networkError'
 import { NO_LABEL, invitationAccessText, isInvitationExpired } from './permissions'
 
 /** Invitations not used yet. The codes themselves cannot be shown again (only a hash is stored). */
 export function PendingInvitations({
   invitations,
+  properties,
   onCancel,
 }: {
   invitations: Invitation[]
+  /** to name the one kos of a code (SPEC 7.41) */
+  properties: Property[]
   onCancel: (invitation: Invitation) => Promise<void>
 }) {
   const toast = useToast()
@@ -46,7 +49,7 @@ export function PendingInvitations({
                 <p className="flex flex-wrap items-center gap-x-1.5 text-xs text-slate-500">
                   <span>
                     {MEMBER_ROLE_LABEL[inv.role]}
-                    {invitationAccessText({ inputOnly: inv.input_only, canCorrect: inv.can_correct })}
+                    {invitationAccessText({ inputOnly: inv.input_only, canCorrect: inv.can_correct }, properties.find((p) => p.id === inv.property_id)?.name)}
                   </span>
                   <span aria-hidden>·</span>
                   {expired ? <Badge tone="danger">Kedaluwarsa</Badge> : <span>berlaku s/d {formatDate(inv.expires_at)}</span>}

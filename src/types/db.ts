@@ -132,6 +132,10 @@ export interface OrganizationMember extends BaseRow {
    * as input_only.
    */
   can_correct?: boolean
+  /**
+   * staff only ("Staf untuk satu kos", SPEC 7.41): the one kos the member sees and records; null or absent = all kos.
+   */
+  property_id?: string | null
 }
 
 /**
@@ -148,6 +152,8 @@ export interface Invitation extends BaseRow {
   input_only?: boolean
   /** a staff code: the member may correct prices and dates from the moment of joining */
   can_correct?: boolean
+  /** a staff code: the member is limited to this kos from the moment of joining (SPEC 7.41); null or absent = all kos */
+  property_id?: string | null
   invited_by: string | null
   expires_at: string
   accepted_at: string | null

@@ -7,10 +7,10 @@ import { useTable } from '../../hooks/useTable'
 import { todayISO } from '../../lib/format'
 import type { Lease, Property, Room, Tenant } from '../../types/db'
 import { TenantFormModal } from './TenantFormModal'
-import { currentStayFor, describeIdentity, describeRoom, filterTenantsByProperty, initials, matchesTenantSearch } from './tenantUtils'
+import { currentStayFor, describeIdentity, describeRoom, filterTenantsByProperty, initials, matchesTenantSearch, tenantsForOneKos } from './tenantUtils'
 
 export function TenantsPage() {
-  const { properties, propertyFilterIds, selectedPropertyId } = useOrg()
+  const { properties, propertyFilterIds, selectedPropertyId, memberPropertyId } = useOrg()
   const tenants = useTable('tenants', { orderBy: { column: 'full_name', ascending: true } })
   const leases = useTable('leases')
   const rooms = useTable('rooms')
@@ -34,15 +34,18 @@ export function TenantsPage() {
   }, [searchParams, setSearchParams])
 
   const today = todayISO()
-  const visible = useMemo(() => {
-    const scoped = filterTenantsByProperty(tenants.data ?? [], propertyFilterIds, selectedPropertyId)
-    return scoped.filter((t) => matchesTenantSearch(t, search)).sort((a, b) => a.full_name.localeCompare(b.full_name, 'id'))
-  }, [tenants.data, propertyFilterIds, selectedPropertyId, search])
-
-  const total = useMemo(
-    () => filterTenantsByProperty(tenants.data ?? [], propertyFilterIds, selectedPropertyId).length,
-    [tenants.data, propertyFilterIds, selectedPropertyId],
+  const scoped = useMemo(
+    () =>
+      memberPropertyId
+        ? tenantsForOneKos(tenants.data ?? [], leases.data ?? [], memberPropertyId)
+        : filterTenantsByProperty(tenants.data ?? [], propertyFilterIds, selectedPropertyId),
+    [tenants.data, leases.data, memberPropertyId, propertyFilterIds, selectedPropertyId],
   )
+  const visible = useMemo(
+    () => scoped.filter((t) => matchesTenantSearch(t, search)).sort((a, b) => a.full_name.localeCompare(b.full_name, 'id')),
+    [scoped, search],
+  )
+  const total = scoped.length
 
   const kosName = selectedPropertyId === 'all' ? 'semua kos' : properties.find((p) => p.id === selectedPropertyId)?.name ?? 'kos terpilih'
 

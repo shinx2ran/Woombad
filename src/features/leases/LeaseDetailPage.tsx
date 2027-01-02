@@ -242,7 +242,7 @@ export function LeaseDetailPage() {
   const sharedInvoice = shareInvoice ? (leaseInvoices.find((i) => i.id === shareInvoice.id) ?? shareInvoice) : null
 
   // WhatsApp reminder: the oldest open invoice, or the next period when nothing is open (shared with the list rows).
-  const reminder = leaseReminderText({ lease, tenant, room, property, invoices: leaseInvoices, orgInvoices: data.invoices, payments: data.payments, addons })
+  const reminder = leaseReminderText({ lease, tenant, room, property, invoices: leaseInvoices, orgInvoices: data.orgInvoices, payments: data.payments, addons })
   const waLink = reminder ? whatsappLink(tenant?.phone, reminder) : null
 
   const openPay = (invoiceId?: string) => {
@@ -808,7 +808,7 @@ export function LeaseDetailPage() {
         room={namedRoom}
         addons={addons}
         leaseInvoices={leaseInvoices}
-        orgInvoices={data.invoices}
+        orgInvoices={data.orgInvoices}
         payments={data.payments}
         expenses={data.expenses}
         actions={actions}
@@ -912,7 +912,7 @@ export function LeaseDetailPage() {
           lease={lease}
           tenantName={tenant?.full_name ?? 'Penyewa'}
           roomName={roomName ?? '?'}
-          orgInvoices={data.invoices}
+          orgInvoices={data.orgInvoices}
           payments={data.payments}
           expenses={data.expenses}
           actions={actions}

@@ -45,6 +45,19 @@ const payment = {
 }
 
 describe('summarizeAuditEntry', () => {
+  it('reads a change of the one kos of a member or a code (SPEC 7.41)', () => {
+    const resolve: RefResolver = (column, id) => (column === 'property_id' && id === 'k1' ? 'Kos Melati' : null)
+    const before = { id: 'm1', email: 'bibi@contoh.id', role: 'staff', property_id: null }
+    const limited = summarizeAuditEntry(entry({ table_name: 'organization_members', old_data: before, new_data: { ...before, property_id: 'k1' } }), resolve)
+    expect(limited.subject).toBe('bibi@contoh.id · Staf · Kos Melati')
+    expect(limited.changes).toEqual(['Kos: Semua kos → Kos Melati'])
+    const lifted = summarizeAuditEntry(entry({ table_name: 'organization_members', old_data: { ...before, property_id: 'k1' }, new_data: before }), resolve)
+    expect(lifted.changes).toEqual(['Kos: Kos Melati → Semua kos'])
+    // other tables keep the dash for an empty kos
+    expect(formatAuditValue('expenses', 'property_id', null, resolve)).toBe('–')
+    expect(formatAuditValue('invitations', 'property_id', null, resolve)).toBe('Semua kos')
+  })
+
   it('describes a changed payment amount in Rupiah', () => {
     const s = summarizeAuditEntry(
       entry({ old_data: payment, new_data: { ...payment, amount: 1_000_000 } }),

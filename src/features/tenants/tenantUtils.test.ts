@@ -7,6 +7,7 @@ import {
   describeRoom,
   EMPTY_TENANT_FORM,
   filterTenantsByProperty,
+  tenantsForOneKos,
   findFormTenantMatches,
   findTenantMatches,
   firstMatchPerTenant,
@@ -167,6 +168,14 @@ describe('filterTenantsByProperty', () => {
   it('shows unassigned tenants only with "Semua kos"', () => {
     expect(filterTenantsByProperty(rows, ['a', 'b'], 'all').map((t) => t.id)).toEqual(['1', '2', '3'])
     expect(filterTenantsByProperty(rows, ['a'], 'a').map((t) => t.id)).toEqual(['1'])
+  })
+})
+
+describe('tenantsForOneKos (SPEC 7.41)', () => {
+  it('her kos, no kos, and who has a stay in her kos; not a tenant who only stays elsewhere', () => {
+    const rows = [{ id: 'own', property_id: 'a' }, { id: 'back', property_id: 'b' }, { id: 'other', property_id: 'b' }, { id: 'none', property_id: null }]
+    const stays = [{ tenant_id: 'back', property_id: 'a' }, { tenant_id: 'other', property_id: 'b' }]
+    expect(tenantsForOneKos(rows, stays, 'a').map((t) => t.id)).toEqual(['own', 'back', 'none'])
   })
 })
 

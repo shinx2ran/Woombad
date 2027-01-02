@@ -21,6 +21,7 @@ import {
 } from '../../components/ui'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate, useRemove, useRow, useTable } from '../../hooks/useTable'
+import { mayChangeTenant } from '../../hooks/kosLimit'
 import { useRestoreDeleted } from '../settings/audit/useRestoreDeleted'
 import { formatDate, formatRupiah, todayISO, whatsappLink } from '../../lib/format'
 import { GENDER_LABEL, PAYMENT_METHOD_LABEL, PERIOD_TYPE_LABEL, type Lease, type Payment } from '../../types/db'
@@ -50,7 +51,7 @@ export function TenantDetailPage() {
   const navigate = useNavigate()
   const toast = useToast()
   const undo = useRestoreDeleted()
-  const { properties, role, repo } = useOrg()
+  const { properties, role, repo, memberPropertyId } = useOrg()
   const tenant = useRow('tenants', id)
   const leases = useTable('leases')
   const rooms = useTable('rooms')
@@ -108,6 +109,8 @@ export function TenantDetailPage() {
   const t = tenant.data
   const roomList = rooms.data ?? []
   const kos = t.property_id ? properties.find((p) => p.id === t.property_id) : null
+  // SPEC 7.41: a limited member cannot change the record of another kos' tenant
+  const mayChange = mayChangeTenant(t, memberPropertyId)
   const wa = whatsappLink(t.phone, `Halo ${t.full_name}, `)
   const identity = describeIdentity(t)
 
@@ -217,9 +220,11 @@ export function TenantDetailPage() {
                 WhatsApp
               </Button>
             )}
-            <Button variant="outline" icon={<Pencil className="h-4 w-4" />} onClick={() => setEditOpen(true)}>
-              Ubah
-            </Button>
+            {mayChange && (
+              <Button variant="outline" icon={<Pencil className="h-4 w-4" />} onClick={() => setEditOpen(true)}>
+                Ubah
+              </Button>
+            )}
             {canDelete && (
               <Button variant="outline" icon={<Trash2 className="h-4 w-4" />} className="text-red-700 hover:bg-red-50" onClick={() => setDeleteOpen(true)}>
                 Hapus
@@ -228,6 +233,8 @@ export function TenantDetailPage() {
           </>
         }
       />
+
+      {!mayChange && <p className="mb-3 text-sm text-slate-600">Data penyewa ini hanya bisa diubah pemilik atau admin.</p>}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-1">
@@ -354,7 +361,7 @@ export function TenantDetailPage() {
         </div>
       </div>
 
-      <TenantFormModal open={editOpen} onClose={closeEdit} tenant={t} focusPhone={askPhone} />
+      <TenantFormModal open={editOpen && mayChange} onClose={closeEdit} tenant={t} focusPhone={askPhone} />
 
       {myLeases.length === 0 ? (
         <ConfirmDialog

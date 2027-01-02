@@ -13,7 +13,8 @@ import { BookingSheet } from './BookingSheet'
 const bookStay = vi.fn()
 const update = vi.fn()
 vi.mock('./useRencanaActions', () => ({ useRencanaActions: () => ({ bookStay }) }))
-vi.mock('../../hooks/useOrg', () => ({ useOrg: () => ({ repo: { update }, inputOnly: false }) }))
+const who = vi.hoisted(() => ({ memberPropertyId: null as string | null }))
+vi.mock('../../hooks/useOrg', () => ({ useOrg: () => ({ repo: { update }, inputOnly: false, memberPropertyId: who.memberPropertyId }) }))
 vi.mock('../../hooks/useTable', () => ({ useInvalidate: () => async () => undefined }))
 
 const NIK = '6171000000000001'
@@ -28,6 +29,7 @@ const entry = {
 } as unknown as WaitlistEntry
 
 beforeEach(() => {
+  who.memberPropertyId = null
   bookStay.mockReset().mockResolvedValue({ lease: { id: 'L1' }, invoice: { invoice_number: 'INV-1', total_amount: 300_000 }, waitlistError: null })
   update.mockReset().mockResolvedValue({})
 })
@@ -69,6 +71,29 @@ describe('BookingSheet from a daftar tunggu entry', () => {
     save()
     await waitFor(() => expect(bookStay).toHaveBeenCalledTimes(1))
     expect(bookStay.mock.calls[0][0]).toMatchObject({ tenantId: 'T1' })
+    await waitFor(() => expect(update).toHaveBeenCalledWith('tenants', 'T1', expect.objectContaining({ address: 'Jl. Contoh 1' })))
+  })
+})
+
+describe('BookingSheet for a staff member tied to one kos (SPEC 7.41)', () => {
+  const old = (property_id: string) => ({ id: 'T1', property_id, full_name: 'Tamu Lama', phone: null, nik: NIK, id_number: null, id_type: 'ktp', address: null, ktp_image_path: null }) as unknown as Tenant
+
+  it('says that the record of another kos’ tenant stays as it is, and does not write to it', async () => {
+    who.memberPropertyId = 'P1'
+    show([old('P2')])
+    expect(screen.getByTestId('booking-not-kept').textContent).toContain('tidak disimpan')
+    save()
+    await waitFor(() => expect(bookStay).toHaveBeenCalledTimes(1))
+    expect(bookStay.mock.calls[0][0]).toMatchObject({ tenantId: 'T1' })
+    await waitFor(() => expect(screen.getByText(/dipesan/)).toBeTruthy())
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('a tenant of the own kos is filled in, without that message', async () => {
+    who.memberPropertyId = 'P1'
+    show([old('P1')])
+    expect(screen.queryByTestId('booking-not-kept')).toBeNull()
+    save()
     await waitFor(() => expect(update).toHaveBeenCalledWith('tenants', 'T1', expect.objectContaining({ address: 'Jl. Contoh 1' })))
   })
 })

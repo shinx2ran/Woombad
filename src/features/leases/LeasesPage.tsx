@@ -100,7 +100,7 @@ export function LeasesPage() {
       room: item.room,
       property: data.propertyById.get(lease.property_id),
       invoices: data.invoices.filter((i) => i.lease_id === lease.id),
-      orgInvoices: data.invoices,
+      orgInvoices: data.orgInvoices,
       payments: data.payments,
       addons: data.leaseAddons.filter((a) => a.lease_id === lease.id),
     })
@@ -257,7 +257,7 @@ export function LeasesPage() {
             room={data.roomById.get(modalLease.room_id)}
             addons={modalAddons}
             leaseInvoices={modalInvoices}
-            orgInvoices={data.invoices}
+            orgInvoices={data.orgInvoices}
             payments={data.payments}
             expenses={data.expenses}
             actions={actions}

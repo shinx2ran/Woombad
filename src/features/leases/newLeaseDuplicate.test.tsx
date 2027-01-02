@@ -12,7 +12,7 @@ import { NewLeasePage } from './NewLeasePage'
 const ORG = 'org-1'
 const NIK = '3273012505900002'
 let repo: OrgRepo
-const who = vi.hoisted(() => ({ inputOnly: false, isLocalMode: true }))
+const who = vi.hoisted(() => ({ inputOnly: false, isLocalMode: true, memberPropertyId: null as string | null }))
 const uploadFile = vi.fn(async (_bucket: string, path: string) => `${ORG}/${path}`)
 
 vi.mock('../../hooks/useOrg', () => ({
@@ -23,6 +23,7 @@ vi.mock('../../hooks/useOrg', () => ({
     inputOnly: who.inputOnly,
     canCorrect: !who.inputOnly,
     isLocalMode: who.isLocalMode,
+    memberPropertyId: who.memberPropertyId,
     properties: [{ id: 'P1', org_id: ORG, name: 'Kos Contoh' }],
     selectedPropertyId: 'P1',
     propertyFilterIds: ['P1'],
@@ -35,7 +36,7 @@ vi.mock('../scanner/useScanEngine', () => ({
 }))
 
 beforeEach(async () => {
-  Object.assign(who, { inputOnly: false, isLocalMode: true })
+  Object.assign(who, { inputOnly: false, isLocalMode: true, memberPropertyId: null })
   uploadFile.mockClear()
   vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() }))
   const bound = bindOrg(new LocalRepo(emptyLocalDb()), ORG)
@@ -119,5 +120,21 @@ describe('Sewa baru: a NIK that an existing tenant has', () => {
     expect(filled.full_name).toBe('Imran Lama')
     expect(filled.birth_date).toBe('1990-05-25')
     expect(uploadFile).toHaveBeenCalledTimes(1)
+  })
+
+  it('of another kos than the one a staff member is tied to: says the scan is not kept, and writes nothing (SPEC 7.41)', async () => {
+    Object.assign(who, { inputOnly: true, isLocalMode: false, memberPropertyId: 'P1' })
+    await repo.insert('properties', { id: 'P2', name: 'Kos Lain', address: null, notes: null, payment_info: null } as never)
+    await repo.update('tenants', 'T1', { property_id: 'P2' })
+    await open()
+    fireEvent.click(screen.getByRole('button', { name: /Scan KTP/ }))
+    fireEvent.change(screen.getByTestId('scanner-file-input'), { target: { files: [new File(['x'], 'ktp.jpg', { type: 'image/jpeg' })] } })
+    fireEvent.click(await screen.findByRole('button', { name: 'Pakai data ini' }))
+    expect(screen.getByTestId('new-lease-not-kept').textContent).toContain('tidak disimpan')
+    const lease = await save()
+    expect(lease.tenant_id).toBe('T1')
+    await waitFor(async () => expect(await repo.list('invoices')).toHaveLength(1))
+    expect(await repo.get('tenants', 'T1')).toMatchObject({ birth_date: null, ktp_image_path: null })
+    expect(uploadFile).not.toHaveBeenCalled()
   })
 })

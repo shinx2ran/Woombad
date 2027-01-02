@@ -262,6 +262,8 @@ function columnLabel(column: string): string {
 
 /** One value as the owner would say it; null when it cannot be shown (an unresolved id). */
 export function formatAuditValue(table: string, column: string, value: unknown, resolve?: RefResolver): string | null {
+  // SPEC 7.41: a member or a code without a kos is for all of them
+  if (column === 'property_id' && (table === 'organization_members' || table === 'invitations') && isEmpty(value)) return 'Semua kos'
   if (isEmpty(value)) return '–'
   if (MONEY_COLUMNS.has(column)) {
     const n = asMoney(value)
@@ -377,11 +379,12 @@ export function auditSubject(table: string, data: Data | null, resolve?: RefReso
       return join(str(data, 'name'), money(data, 'default_price'))
     case 'tenants':
       return str(data, 'full_name')
-    // a code, and the member who joins with it, can carry "Hanya input" and "Boleh koreksi" from the start (SPEC 7.40)
+    // a code, and the member who joins with it, can carry "Hanya input" and "Boleh koreksi" from the start (SPEC 7.40),
+    // and one kos (SPEC 7.41)
     case 'organization_members':
-      return join(str(data, 'email') ?? ref('user_id'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')), ...staffAccess(data))
+      return join(str(data, 'email') ?? ref('user_id'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')), ...staffAccess(data), ref('property_id'))
     case 'invitations':
-      return join(str(data, 'label') ?? str(data, 'email'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')), ...staffAccess(data))
+      return join(str(data, 'label') ?? str(data, 'email'), enumText(MEMBER_ROLE_LABEL, str(data, 'role')), ...staffAccess(data), ref('property_id'))
     case 'waitlist': {
       const qty = asMoney(data.quantity)
       const type = str(data, 'period_type')

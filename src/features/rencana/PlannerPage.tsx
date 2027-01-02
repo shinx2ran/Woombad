@@ -40,14 +40,16 @@ const CARD_ACTION = 'inline-flex min-h-11 min-w-0 items-center justify-center ga
  * in the address (rencanaParams), so the room board and the daftar tunggu can open it filled in.
  */
 export function PlannerPage() {
-  const { properties, propertyFilterIds, selectedPropertyId } = useOrg()
+  const { properties, propertyFilterIds, selectedPropertyId, memberPropertyId } = useOrg()
   const data = useLeaseData()
   const waitlist = useTable('waitlist')
   const leaseActions = useLeaseActions()
   const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const today = todayISO()
-  const p = parsePlannerParams(params, today)
+  const parsed = parsePlannerParams(params, today)
+  // SPEC 7.41: a link that names another kos does not widen a limited member's search
+  const p = memberPropertyId ? { ...parsed, kosId: null } : parsed
   const [booking, setBooking] = useState<FreeRoom | null>(null)
   const [waitlistOpen, setWaitlistOpen] = useState(false)
   /** the "Bisa kosong" room whose tenant is being marked as leaving (Rencana keluar sheet) */
@@ -370,7 +372,7 @@ export function PlannerPage() {
           entry={entry && entry.status === 'waiting' ? entry : null}
           tenants={data.tenants}
           tenantById={data.tenantById}
-          orgInvoices={data.invoices}
+          orgInvoices={data.orgInvoices}
           onClose={() => setBooking(null)}
         />
       )}

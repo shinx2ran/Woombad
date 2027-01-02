@@ -2,7 +2,8 @@ import type { MemberRole } from '../../../types/db'
 
 /**
  * Which member actions to offer. These mirror the database functions (set_member_role, remove_member,
- * set_member_input_only, set_member_can_correct), which enforce the same rules; the UI only hides what would be refused anyway.
+ * set_member_input_only, set_member_can_correct, set_member_property), which enforce the same rules; the UI only hides what would
+ * be refused anyway.
  */
 export interface MemberLike {
   user_id: string
@@ -38,13 +39,25 @@ export function canSetCanCorrect(myRole: MemberRole, target: MemberLike, selfId:
   return canSetInputOnly(myRole, target, selfId)
 }
 
+/** Owners and admins tie a staff member to one kos (SPEC 7.41); never themselves. */
+export function canSetMemberProperty(myRole: MemberRole, target: MemberLike, selfId: string): boolean {
+  return canSetInputOnly(myRole, target, selfId)
+}
+
+export const ONE_KOS_LABEL = 'Kos'
+export const ALL_KOS_LABEL = 'Semua kos'
+export const ONE_KOS_HELP = 'Hanya melihat dan mencatat untuk kos ini.'
+
 export const CAN_CORRECT_LABEL = 'Boleh koreksi harga & tanggal'
 export const CAN_CORRECT_HELP =
   'Boleh membetulkan harga, deposit, tanggal masuk dan tanggal keluar yang sudah tersimpan. Juga uang yang sudah tercatat diterima (hanya selama sewanya masih berjalan), dan membatalkan check-in yang salah (paling lama 7 hari). Setiap koreksi tercatat di Riwayat perubahan dan di Cek uang.'
 
-/** " · Hanya input · Boleh koreksi harga & tanggal" after the role of a staff code; '' when it carries neither */
-export function invitationAccessText(access: { inputOnly?: boolean; canCorrect?: boolean }): string {
-  return [access.inputOnly && INPUT_ONLY_LABEL, access.canCorrect && CAN_CORRECT_LABEL].filter(Boolean).map((t) => ` · ${t}`).join('')
+/**
+ * " · Hanya input · Boleh koreksi harga & tanggal · Kos Melati" after the role of a staff code; '' when it carries none.
+ * `kosName` is the name of the code's one kos; nothing is shown for a code for all kos or an id that is not known.
+ */
+export function invitationAccessText(access: { inputOnly?: boolean; canCorrect?: boolean }, kosName?: string | null): string {
+  return [access.inputOnly && INPUT_ONLY_LABEL, access.canCorrect && CAN_CORRECT_LABEL, kosName].filter(Boolean).map((t) => ` · ${t}`).join('')
 }
 
 export const INPUT_ONLY_LABEL = 'Hanya input'

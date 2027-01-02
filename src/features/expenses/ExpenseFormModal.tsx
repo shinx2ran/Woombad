@@ -77,7 +77,7 @@ function initialPropertyValue(initial: ExpenseDraft, mode: ExpenseFormMode, sele
  * so state can be initialised from props without sync effects.
  */
 export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onSaved, onScan, confirmAmount = false, keepDraft = false }: ExpenseFormModalProps) {
-  const { repo, org, role, properties, selectedPropertyId, isLocalMode } = useOrg()
+  const { repo, org, role, properties, selectedPropertyId, memberPropertyId, isLocalMode } = useOrg()
   const invalidate = useInvalidate()
   const toast = useToast()
   const leasesQuery = useTable('leases')
@@ -85,19 +85,25 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const roomsQuery = useTable('rooms')
   const paymentsQuery = useTable('payments')
   const expensesQuery = useTable('expenses')
+  // only for "was the kept form saved after all?": it may have been saved as "Bersama" before she was tied to one kos
+  const everyExpense = useTable('expenses', undefined, { everyKos: true })
   const { simple, showSaved } = useSimpleUi()
 
   // SPEC 7.38: what a "Hanya input" member types stays on the phone until it is saved or thrown away
   const draftKey = keepDraft && simple && mode === 'create' ? expenseDraftKey(org.id) : null
   const [kept, setKept] = useState(() => {
     const stored = draftKey ? readDraft<ExpenseKept>(draftKey) : null
-    return stored && !(expensesQuery.data && expenseDraftSaved(stored, expensesQuery.data)) ? stored : null
+    return stored && !(everyExpense.data && expenseDraftSaved(stored, everyExpense.data)) ? stored : null
   })
 
   const [expenseDate, setExpenseDate] = useState(kept?.expenseDate ?? initial.expense_date)
-  const [property, setProperty] = useState(() => kept?.property ?? initialPropertyValue(initial, mode, selectedPropertyId))
+  const [chosenProperty, setProperty] = useState(() => kept?.property ?? initialPropertyValue(initial, mode, selectedPropertyId))
+  // SPEC 7.41: a limited member records for her kos only, whatever a restored note or the row says
+  const property = memberPropertyId ?? chosenProperty
   const [category, setCategory] = useState<ExpenseCategory>(kept?.category ?? initial.category)
-  const [leaseId, setLeaseId] = useState(kept?.leaseId ?? initial.lease_id ?? '')
+  const [chosenLeaseId, setLeaseId] = useState(kept?.leaseId ?? initial.lease_id ?? '')
+  // SPEC 7.41: a restored note can name a stay of another kos; her lists do not hold it, so it is picked again
+  const leaseId = memberPropertyId && leasesQuery.data && !leasesQuery.data.some((l) => l.id === chosenLeaseId) ? '' : chosenLeaseId
   const [amount, setAmount] = useState(kept?.amount ?? initial.amount)
   /** the amount the person ticked, null while unticked */
   const [confirmedAmount, setConfirmedAmount] = useState<number | null>(null)
@@ -137,11 +143,11 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   const done = useRef(false)
   useEffect(() => {
     if (!draftKey || done.current) return
-    before.current ??= expensesQuery.data?.map((e) => e.id) ?? null
+    before.current ??= everyExpense.data?.map((e) => e.id) ?? null
     if (amount > 0 || description.trim() || vendor.trim()) {
       saveDraft(draftKey, { expenseDate, property, category, leaseId, amount, description, vendor, split, before: before.current } satisfies ExpenseKept)
     } else removeDraft(draftKey)
-  }, [draftKey, expenseDate, property, category, leaseId, amount, description, vendor, split, expensesQuery.data])
+  }, [draftKey, expenseDate, property, category, leaseId, amount, description, vendor, split, everyExpense.data])
   const forget = () => {
     done.current = true
     if (draftKey) removeDraft(draftKey)
@@ -212,7 +218,8 @@ export function ExpenseFormModal({ mode, title, initial, editingId, onClose, onS
   )
 
   const propertyOptions = [
-    { value: SHARED_VALUE, label: 'Bersama (semua kos)' },
+    // SPEC 7.41: no shared expense from a member limited to one kos
+    ...(memberPropertyId ? [] : [{ value: SHARED_VALUE, label: 'Bersama (semua kos)' }]),
     ...properties.map((p) => ({ value: p.id, label: p.name })),
   ]
 

@@ -35,6 +35,9 @@ export const UPDATE_DENIED_MESSAGE = 'Data tidak ditemukan atau Anda tidak memil
 export const DELETE_DENIED_MESSAGE = 'Data tidak ditemukan atau Anda tidak memiliki izin untuk menghapusnya.'
 /** ON DELETE RESTRICT: another row still points at the one being deleted. */
 export const IN_USE_MESSAGE = 'Data ini masih dipakai oleh data lain (mis. sewa/tagihan/pembayaran) dan tidak dapat dihapus.'
+/** The same for a kos that only a limited staff member or a waiting invitation code still holds (SPEC 7.41). */
+export const KOS_HELD_BY_MEMBER_MESSAGE =
+  'Kos ini tidak dapat dihapus: masih ada staf atau kode undangan yang dibatasi ke kos ini. Ganti kos staf itu atau hapus kodenya dulu di Pengaturan, bagian Anggota.'
 /**
  * Same text as the leases_overlap_guard trigger in supabase/schema.sql (SQLSTATE WB003, SPEC 7.7): a new booking or an
  * extension would take a future night another lease of the room already holds.
@@ -201,10 +204,12 @@ export interface RedateLeaseInput {
   note: string | null
 }
 
-/** What a staff invitation code gives the member on joining (both false for an admin code). */
+/** What a staff invitation code gives the member on joining (nothing for an admin code). */
 export interface InvitationAccess {
   inputOnly: boolean
   canCorrect: boolean
+  /** "Staf untuk satu kos" (SPEC 7.41): the only kos the member will see; null or absent = all kos */
+  propertyId?: string | null
 }
 
 export interface CreatedInvitation {
@@ -263,7 +268,7 @@ export interface Repo {
 
   /**
    * Admin only. Creates a one-time invitation code for the role; `label` says who it is for. `access` (staff only) is
-   * what the member is given on joining: "Hanya input" and "Boleh koreksi harga & tanggal".
+   * what the member is given on joining: "Hanya input", "Boleh koreksi harga & tanggal" and the one kos (SPEC 7.41).
    */
   createInvitation(orgId: string, role: 'admin' | 'staff', label: string | null, access?: InvitationAccess): Promise<CreatedInvitation>
   /** Owner only. Refuses to demote the last owner. */
@@ -272,6 +277,8 @@ export interface Repo {
   setMemberInputOnly(orgId: string, userId: string, inputOnly: boolean): Promise<void>
   /** Owner/admin only, staff members only, never yourself: let a member correct saved prices, dates and money. */
   setMemberCanCorrect(orgId: string, userId: string, value: boolean): Promise<void>
+  /** Owner/admin only, staff members only, never yourself: tie a member to one kos; null = all kos again (SPEC 7.41). */
+  setMemberProperty(orgId: string, userId: string, propertyId: string | null): Promise<void>
   removeMember(orgId: string, userId: string): Promise<void>
 
   /**
@@ -321,6 +328,7 @@ export interface OrgRepo {
   setMemberRole(userId: string, role: MemberRole): Promise<void>
   setMemberInputOnly(userId: string, inputOnly: boolean): Promise<void>
   setMemberCanCorrect(userId: string, value: boolean): Promise<void>
+  setMemberProperty(userId: string, propertyId: string | null): Promise<void>
   removeMember(userId: string): Promise<void>
   /** see Repo.redateLease; scoped to this organisation */
   redateLease(input: RedateLeaseInput): Promise<void>
@@ -373,6 +381,7 @@ export function bindOrg(repo: Repo, orgId: string): OrgRepo {
     setMemberRole: (userId, role) => repo.setMemberRole(orgId, userId, role),
     setMemberInputOnly: (userId, inputOnly) => repo.setMemberInputOnly(orgId, userId, inputOnly),
     setMemberCanCorrect: (userId, value) => repo.setMemberCanCorrect(orgId, userId, value),
+    setMemberProperty: (userId, propertyId) => repo.setMemberProperty(orgId, userId, propertyId),
     removeMember: (userId) => repo.removeMember(orgId, userId),
     redateLease: (input) => repo.redateLease(input, orgId),
     reviseCheckout: (leaseId, expectedCheckout, newCheckout) => repo.reviseCheckout(leaseId, expectedCheckout, newCheckout, orgId),

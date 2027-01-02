@@ -5,6 +5,7 @@ import { Button, Input, Modal, MoneyInput, Select, useToast } from '../../compon
 import { useAuth } from '../../hooks/useAuth'
 import { useOrg } from '../../hooks/useOrg'
 import { useInvalidate } from '../../hooks/useTable'
+import { ownKosRows } from '../../hooks/kosLimit'
 import { formatDate, formatRupiah, formatUsd, todayISO } from '../../lib/format'
 import { EXPENSE_CATEGORY_LABEL, type ExpenseCategory } from '../../types/db'
 import { ORDERED_CATEGORIES, SHARED_VALUE, canEditExpenses, isRefundCategory, saveErrorMessage } from './expenseUtils'
@@ -108,7 +109,7 @@ const demoScan = () =>
  * reading the photo, and says so.
  */
 export function ScanNotaModal({ onClose, onSaved }: { onClose: () => void; onSaved?: (date: string) => void }) {
-  const { org, repo, role, properties, selectedPropertyId, isLocalMode } = useOrg()
+  const { org, repo, role, properties, selectedPropertyId, memberPropertyId, isLocalMode } = useOrg()
   const { session } = useAuth()
   const invalidate = useInvalidate()
   const toast = useToast()
@@ -122,7 +123,9 @@ export function ScanNotaModal({ onClose, onSaved }: { onClose: () => void; onSav
   const [rows, setRows] = useState<ScanRow[]>([])
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   // the global kos filter when it is one kos, the only kos when there is one, else an explicit choice
-  const [property, setProperty] = useState(() => (selectedPropertyId !== 'all' ? selectedPropertyId : properties.length === 1 ? properties[0].id : ''))
+  const [chosenProperty, setProperty] = useState(() => (selectedPropertyId !== 'all' ? selectedPropertyId : properties.length === 1 ? properties[0].id : ''))
+  // SPEC 7.41: a limited member records for her kos only
+  const property = memberPropertyId ?? chosenProperty
   const [attachPhoto, setAttachPhoto] = useState(true)
   /** the recorded expenses could not be read, so no line could be checked against them */
   const [duplicatesUnchecked, setDuplicatesUnchecked] = useState(false)
@@ -174,7 +177,8 @@ export function ScanNotaModal({ onClose, onSaved }: { onClose: () => void; onSav
       // the expenses as recorded now (another phone may have saved some meanwhile), for "mungkin sudah tercatat"
       const existing = await repo.list('expenses').catch(() => null)
       if (id !== attempt.current) return
-      const built = buildScanRows(scanned, todayISO(), existing ?? [])
+      // a limited member is told about her own kos' expenses only (SPEC 7.41)
+      const built = buildScanRows(scanned, todayISO(), ownKosRows('expenses', existing ?? [], memberPropertyId ?? null))
       // the earlier result stays until a new one is complete ("Kembali ke hasil" after a failed re-take)
       setPhoto(prepared)
       setDuplicatesUnchecked(existing === null)
@@ -236,7 +240,7 @@ export function ScanNotaModal({ onClose, onSaved }: { onClose: () => void; onSav
     }
   }
 
-  const propertyOptions = [{ value: SHARED_VALUE, label: 'Bersama (semua kos)' }, ...properties.map((p) => ({ value: p.id, label: p.name }))]
+  const propertyOptions = [...(memberPropertyId ? [] : [{ value: SHARED_VALUE, label: 'Bersama (semua kos)' }]), ...properties.map((p) => ({ value: p.id, label: p.name }))]
 
   return (
     <Modal

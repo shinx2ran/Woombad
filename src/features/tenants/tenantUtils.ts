@@ -303,6 +303,15 @@ export function filterTenantsByProperty<T extends Pick<Tenant, 'property_id'>>(
   return tenants.filter((t) => (t.property_id === null ? selectedPropertyId === 'all' : ids.has(t.property_id)))
 }
 
+/**
+ * The tenant list of a staff member tied to one kos (SPEC 7.41), who has no "Semua kos" to look further: besides the
+ * tenants registered in that kos, those without a kos and those with a stay in it (a guest first registered in another kos).
+ */
+export function tenantsForOneKos<T extends Pick<Tenant, 'id' | 'property_id'>>(tenants: T[], leases: readonly Pick<Lease, 'tenant_id' | 'property_id'>[], propertyId: string): T[] {
+  const staying = new Set(leases.filter((l) => l.property_id === propertyId).map((l) => l.tenant_id))
+  return tenants.filter((t) => t.property_id === null || t.property_id === propertyId || staying.has(t.id))
+}
+
 export interface CurrentStay {
   lease: Lease
   /** 'occupied' = in the room today; 'reserved' = active lease starting in the future */
