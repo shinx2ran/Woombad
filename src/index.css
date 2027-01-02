@@ -343,6 +343,10 @@ input[type="number"]::-webkit-inner-spin-button {
   font-size: 1.375rem;
   line-height: 1.35;
 }
+/* the title of a sheet can take three lines on a phone with a wide font: closer lines leave the fields their room */
+[data-input-only] .modal-title {
+  line-height: 1.2;
+}
 
 /* the amounts and dates of the stat cards: 22px at least, one card under the other so they fit */
 [data-input-only] [data-testid='stat-value'] {
